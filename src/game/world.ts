@@ -606,6 +606,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   );
   ammoCradleRing.rotation.x = -Math.PI / 2;
   ammoCradleRing.position.set(0, 0.795, 0);
+  ammoCradleRing.visible = false;
   ammoBenchGroup.add(ammoCradleRing);
 
   // --- 3D In-Cart Floating Shop Board (only shop UI for both Desktop & VR) ---
@@ -812,15 +813,13 @@ export function createWorld(scene: THREE.Scene): WorldController {
     interactables,
     ammoRefillAnchor,
     setAmmoBoxHighlight(highlighted: boolean, refilling: boolean) {
+      ammoCradleRing.visible = highlighted || refilling;
       if (refilling) {
         ammoRingMat.color.setHex(0x34d399);
         ammoRingMat.opacity = 0.92;
       } else if (highlighted) {
         ammoRingMat.color.setHex(0xfbbf24);
         ammoRingMat.opacity = 0.88;
-      } else {
-        ammoRingMat.color.setHex(0x64748b);
-        ammoRingMat.opacity = 0.4;
       }
     },
     setHoveredInteractable(obj: THREE.Object3D | null) {

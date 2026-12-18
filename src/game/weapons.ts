@@ -27,12 +27,14 @@ interface MagVisual {
 export interface BeltSlotRefs {
   slot: BeltMagSlot;
   anchor: THREE.Object3D;
+  ring: THREE.Mesh;
   ringMat: THREE.MeshBasicMaterial;
 }
 
 export interface HolsterSlotRefs {
   slot: HolsterSlot;
   anchor: THREE.Object3D;
+  ring: THREE.Mesh;
   ringMat: THREE.MeshBasicMaterial;
 }
 
@@ -305,18 +307,19 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
 
     const ringMat = track(
       new THREE.MeshBasicMaterial({
-        color: 0x64748b,
+        color: 0x34d399,
         transparent: true,
-        opacity: 0.3,
+        opacity: 0.92,
         side: THREE.DoubleSide,
       }),
     );
     const ring = new THREE.Mesh(beltRingGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(0, 0.012, 0);
+    ring.visible = false;
     slotGroup.add(ring);
 
-    beltSlots.push({ slot: fp.slot, anchor, ringMat });
+    beltSlots.push({ slot: fp.slot, anchor, ring, ringMat });
   }
 
   const holsterSlots: HolsterSlotRefs[] = [];
@@ -347,18 +350,19 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
 
     const ringMat = track(
       new THREE.MeshBasicMaterial({
-        color: 0x64748b,
+        color: 0xfbbf24,
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.9,
         side: THREE.DoubleSide,
       }),
     );
     const ring = new THREE.Mesh(holsterRingGeo, ringMat);
     ring.rotation.y = Math.PI / 2;
     ring.position.set(hd.x < 0 ? -0.04 : 0.04, 0.02, 0);
+    ring.visible = false;
     hGroup.add(ring);
 
-    holsterSlots.push({ slot: hd.slot, anchor, ringMat });
+    holsterSlots.push({ slot: hd.slot, anchor, ring, ringMat });
   }
 
   // --- Magazine Visual Meshes (keyed by MagazineData.id) ---
@@ -470,6 +474,8 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       leftHandGlove.visible = false;
       rightHandGlove.visible = false;
       magWellRing.visible = false;
+      for (const b of beltSlots) b.ring.visible = false;
+      for (const h of holsterSlots) h.ring.visible = false;
     },
 
     setVRControllers(
@@ -513,15 +519,21 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     setBeltSlotHighlight(slot: BeltMagSlot, active: boolean) {
       const found = beltSlots.find((b) => b.slot === slot);
       if (!found) return;
-      found.ringMat.color.setHex(active ? 0x34d399 : 0x64748b);
-      found.ringMat.opacity = active ? 0.92 : 0.3;
+      found.ring.visible = active;
+      if (active) {
+        found.ringMat.color.setHex(0x34d399);
+        found.ringMat.opacity = 0.92;
+      }
     },
 
     setHolsterHighlight(slot: HolsterSlot, active: boolean) {
       const found = holsterSlots.find((h) => h.slot === slot);
       if (!found) return;
-      found.ringMat.color.setHex(active ? 0xfbbf24 : 0x64748b);
-      found.ringMat.opacity = active ? 0.9 : 0.28;
+      found.ring.visible = active;
+      if (active) {
+        found.ringMat.color.setHex(0xfbbf24);
+        found.ringMat.opacity = 0.9;
+      }
     },
 
     getMuzzleRay(outOrigin: THREE.Vector3, outDir: THREE.Vector3) {

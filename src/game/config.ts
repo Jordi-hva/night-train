@@ -180,7 +180,7 @@ export const AMMO_BOX_CONFIG = {
   localX: 0,
   localY: CART_CONFIG.deckY,
   localZ: 1.38,
-  refillRate: 2.0, // bullets per second
+  refillRate: 3.0, // bullets per second
   interactRadius: 0.28,
 } as const;
 

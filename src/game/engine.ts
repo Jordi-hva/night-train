@@ -16,7 +16,9 @@ import {
 } from './config';
 import { createInputManager, parseInteractAction } from './input';
 import {
+  BeltMagSlot,
   HandSide,
+  HolsterSlot,
   HudSnapshot,
   buildHudSnapshot,
   gameState,
@@ -222,146 +224,161 @@ export function createGameEngine(
     emitHudNow();
   };
 
+  type HandInteractTarget =
+    | { kind: 'magWell'; canInsert: boolean; dist: number }
+    | { kind: 'belt'; slot: BeltMagSlot; dist: number }
+    | { kind: 'holster'; slot: HolsterSlot; dist: number }
+    | { kind: 'ammobox'; dist: number };
+
+  const resolveHandTarget = (
+    hand: HandSide,
+    handPos: THREE.Vector3,
+  ): HandInteractTarget | null => {
+    const heldGun = getGunInHand(gameState, hand);
+    const heldMag = getMagInHand(gameState, hand);
+    const primaryGun = getPrimaryGun(gameState);
+    const gunIsHeld =
+      Boolean(primaryGun) &&
+      (primaryGun!.location === 'hand-left' ||
+        primaryGun!.location === 'hand-right');
+
+    let best: HandInteractTarget | null = null;
+    const consider = (candidate: HandInteractTarget) => {
+      if (!best || candidate.dist < best.dist) {
+        best = candidate;
+      }
+    };
+
+    // 1. Gun mag well (only when the gun is held in hand, never when holstered)
+    if (
+      !heldGun &&
+      primaryGun &&
+      gunIsHeld &&
+      (Boolean(heldMag) || primaryGun.loadedMagId !== null)
+    ) {
+      weapons.getMagWellWorldPosition(_magWellPos);
+      const d = handPos.distanceTo(_magWellPos);
+      if (d <= BELT_CONFIG.gunMagWellRadius) {
+        consider({ kind: 'magWell', canInsert: Boolean(heldMag), dist: d });
+      }
+    }
+
+    // 2. Front belt clip slots
+    if (!heldGun) {
+      for (const b of weapons.beltSlots) {
+        const occupied = Boolean(getMagAtLocation(gameState, b.slot));
+        if (!heldMag && !occupied) continue;
+        b.anchor.getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= BELT_CONFIG.magGrabRadius) {
+          consider({ kind: 'belt', slot: b.slot, dist: d });
+        }
+      }
+    }
+
+    // 3. Hip holsters
+    if (!heldMag) {
+      for (const h of weapons.holsterSlots) {
+        const occupied = Boolean(getGunInHolster(gameState, h.slot));
+        if (heldGun && occupied) continue;
+        if (!heldGun && !occupied) continue;
+        h.anchor.getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= BELT_CONFIG.holsterGrabRadius) {
+          consider({ kind: 'holster', slot: h.slot, dist: d });
+        }
+      }
+    }
+
+    // 4. Rear ammo box
+    if (!heldGun) {
+      const hasBoxMag = Boolean(getMagAtLocation(gameState, 'ammobox'));
+      if (heldMag || hasBoxMag) {
+        world.ammoRefillAnchor.getWorldPosition(_ammoBoxPos);
+        const d = handPos.distanceTo(_ammoBoxPos);
+        if (d <= AMMO_BOX_CONFIG.interactRadius) {
+          consider({ kind: 'ammobox', dist: d });
+        }
+      }
+    }
+
+    return best;
+  };
+
   const handleVRGripToggle = (hand: HandSide) => {
     if (!gameState.inVR) return;
     if (gameState.phase === 'title' || gameState.phase === 'gameover') return;
     if (!weapons.getHandWorldPosition(hand, _handPos)) return;
 
+    const target = resolveHandTarget(hand, _handPos);
+    if (!target) return;
+
     const heldGun = getGunInHand(gameState, hand);
     const heldMag = getMagInHand(gameState, hand);
     const primaryGun = getPrimaryGun(gameState);
 
-    // 1. Holding a gun -> holster into nearest empty hip holster
-    if (heldGun) {
-      let bestDist: number = BELT_CONFIG.holsterGrabRadius;
-      let targetSlot: (typeof weapons.holsterSlots)[number] | null = null;
-      for (const h of weapons.holsterSlots) {
-        if (getGunInHolster(gameState, h.slot)) continue;
-        h.anchor.getWorldPosition(_slotPos);
-        const d = _handPos.distanceTo(_slotPos);
-        if (d <= bestDist) {
-          bestDist = d;
-          targetSlot = h;
+    if (target.kind === 'magWell' && primaryGun) {
+      if (heldMag) {
+        const oldMag = getLoadedMagForGun(gameState, primaryGun);
+        if (oldMag) {
+          oldMag.location = hand;
         }
-      }
-      if (targetSlot) {
-        heldGun.location = targetSlot.slot;
-        audio.playHolster();
+        heldMag.location = 'gun';
+        primaryGun.loadedMagId = heldMag.id;
+        audio.playMagIn();
         dirtyHud = true;
-      }
-      return;
-    }
-
-    // 2. Holding a magazine -> insert/swap into gun, belt slot, or ammo box
-    if (heldMag) {
-      if (primaryGun) {
-        weapons.getMagWellWorldPosition(_magWellPos);
-        if (_handPos.distanceTo(_magWellPos) <= BELT_CONFIG.gunMagWellRadius) {
-          const oldMag = getLoadedMagForGun(gameState, primaryGun);
-          if (oldMag) {
-            oldMag.location = hand;
-          }
-          heldMag.location = 'gun';
-          primaryGun.loadedMagId = heldMag.id;
-          audio.playMagIn();
-          dirtyHud = true;
-          return;
-        }
-      }
-
-      let bestBeltDist: number = BELT_CONFIG.magGrabRadius;
-      let targetBelt: (typeof weapons.beltSlots)[number] | null = null;
-      for (const b of weapons.beltSlots) {
-        b.anchor.getWorldPosition(_slotPos);
-        const d = _handPos.distanceTo(_slotPos);
-        if (d <= bestBeltDist) {
-          bestBeltDist = d;
-          targetBelt = b;
-        }
-      }
-      if (targetBelt) {
-        const existing = getMagAtLocation(gameState, targetBelt.slot);
-        if (existing) {
-          existing.location = hand;
-        }
-        heldMag.location = targetBelt.slot;
-        audio.playHolster();
-        dirtyHud = true;
-        return;
-      }
-
-      world.ammoRefillAnchor.getWorldPosition(_ammoBoxPos);
-      if (_handPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius) {
-        const existing = getMagAtLocation(gameState, 'ammobox');
-        if (existing) {
-          existing.location = hand;
-        }
-        heldMag.location = 'ammobox';
-        audio.playHolster();
-        dirtyHud = true;
-        return;
-      }
-      return;
-    }
-
-    // 3. Empty hand -> pull mag from gun, grab mag from belt, grab gun from holster, or grab mag from ammo box
-    if (primaryGun && primaryGun.loadedMagId !== null) {
-      weapons.getMagWellWorldPosition(_magWellPos);
-      if (_handPos.distanceTo(_magWellPos) <= BELT_CONFIG.gunMagWellRadius) {
+      } else if (primaryGun.loadedMagId !== null) {
         const loaded = getLoadedMagForGun(gameState, primaryGun);
         if (loaded) {
           loaded.location = hand;
           primaryGun.loadedMagId = null;
           audio.playMagOut();
           dirtyHud = true;
-          return;
         }
       }
-    }
-
-    let bestBeltDist: number = BELT_CONFIG.magGrabRadius;
-    let grabBeltMag: ReturnType<typeof getMagAtLocation> = undefined;
-    for (const b of weapons.beltSlots) {
-      const mag = getMagAtLocation(gameState, b.slot);
-      if (!mag) continue;
-      b.anchor.getWorldPosition(_slotPos);
-      const d = _handPos.distanceTo(_slotPos);
-      if (d <= bestBeltDist) {
-        bestBeltDist = d;
-        grabBeltMag = mag;
-      }
-    }
-    if (grabBeltMag) {
-      grabBeltMag.location = hand;
-      audio.playHolster();
-      dirtyHud = true;
       return;
     }
 
-    let bestHolsterDist: number = BELT_CONFIG.holsterGrabRadius;
-    let grabHolsterGun: ReturnType<typeof getGunInHolster> = undefined;
-    for (const h of weapons.holsterSlots) {
-      const gun = getGunInHolster(gameState, h.slot);
-      if (!gun) continue;
-      h.anchor.getWorldPosition(_slotPos);
-      const d = _handPos.distanceTo(_slotPos);
-      if (d <= bestHolsterDist) {
-        bestHolsterDist = d;
-        grabHolsterGun = gun;
+    if (target.kind === 'belt') {
+      const existing = getMagAtLocation(gameState, target.slot);
+      if (heldMag) {
+        if (existing) existing.location = hand;
+        heldMag.location = target.slot;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (existing) {
+        existing.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
       }
-    }
-    if (grabHolsterGun) {
-      grabHolsterGun.location = hand;
-      audio.playHolster();
-      dirtyHud = true;
       return;
     }
 
-    world.ammoRefillAnchor.getWorldPosition(_ammoBoxPos);
-    if (_handPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius) {
-      const boxMag = getMagAtLocation(gameState, 'ammobox');
-      if (boxMag) {
-        boxMag.location = hand;
+    if (target.kind === 'holster') {
+      if (heldGun && !getGunInHolster(gameState, target.slot)) {
+        heldGun.location = target.slot;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (!heldGun) {
+        const holsteredGun = getGunInHolster(gameState, target.slot);
+        if (holsteredGun) {
+          holsteredGun.location = hand;
+          audio.playHolster();
+          dirtyHud = true;
+        }
+      }
+      return;
+    }
+
+    if (target.kind === 'ammobox') {
+      const existing = getMagAtLocation(gameState, 'ammobox');
+      if (heldMag) {
+        if (existing) existing.location = hand;
+        heldMag.location = 'ammobox';
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (existing) {
+        existing.location = hand;
         audio.playHolster();
         dirtyHud = true;
       }
@@ -379,12 +396,8 @@ export function createGameEngine(
 
     const hasLeft = weapons.getHandWorldPosition('hand-left', _leftHandPos);
     const hasRight = weapons.getHandWorldPosition('hand-right', _rightHandPos);
-    const leftGun = getGunInHand(gameState, 'hand-left');
-    const rightGun = getGunInHand(gameState, 'hand-right');
-    const leftMag = getMagInHand(gameState, 'hand-left');
-    const rightMag = getMagInHand(gameState, 'hand-right');
 
-    // Ammo Box refilling (2 bullets/sec for clip inside box OR held right over box)
+    // Ammo Box refilling (3 bullets/sec for clip inside box OR held right over box)
     world.ammoRefillAnchor.getWorldPosition(_ammoBoxPos);
     let anyRefilling = false;
     for (const mag of gameState.magazines) {
@@ -412,76 +425,32 @@ export function createGameEngine(
       }
     }
 
+    const leftTarget = hasLeft ? resolveHandTarget('hand-left', _leftHandPos) : null;
+    const rightTarget = hasRight ? resolveHandTarget('hand-right', _rightHandPos) : null;
+
     const handNearAmmoBox =
-      (hasLeft &&
-        !leftGun &&
-        (Boolean(leftMag) || Boolean(getMagAtLocation(gameState, 'ammobox'))) &&
-        _leftHandPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius) ||
-      (hasRight &&
-        !rightGun &&
-        (Boolean(rightMag) || Boolean(getMagAtLocation(gameState, 'ammobox'))) &&
-        _rightHandPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius);
+      leftTarget?.kind === 'ammobox' || rightTarget?.kind === 'ammobox';
     world.setAmmoBoxHighlight(handNearAmmoBox, anyRefilling);
 
-    // Gun Mag Well proximity ring
-    const primaryGun = getPrimaryGun(gameState);
-    let magWellActive = false;
-    let magWellCanInsert = false;
-    if (primaryGun) {
-      weapons.getMagWellWorldPosition(_magWellPos);
-      const checkHand = (
-        hasHand: boolean,
-        pos: THREE.Vector3,
-        gunInHand: typeof leftGun,
-        magInHand: typeof leftMag,
-      ) => {
-        if (!hasHand || gunInHand) return;
-        if (pos.distanceTo(_magWellPos) <= BELT_CONFIG.gunMagWellRadius) {
-          if (magInHand) {
-            magWellActive = true;
-            magWellCanInsert = true;
-          } else if (primaryGun.loadedMagId !== null) {
-            magWellActive = true;
-          }
-        }
-      };
-      checkHand(hasLeft, _leftHandPos, leftGun, leftMag);
-      checkHand(hasRight, _rightHandPos, rightGun, rightMag);
-    }
+    const magWellCanInsert =
+      (leftTarget?.kind === 'magWell' && leftTarget.canInsert) ||
+      (rightTarget?.kind === 'magWell' && rightTarget.canInsert);
+    const magWellActive =
+      leftTarget?.kind === 'magWell' || rightTarget?.kind === 'magWell';
     weapons.setMagWellHighlight(magWellActive, magWellCanInsert);
 
-    // Belt clip slots proximity rings
     for (const b of weapons.beltSlots) {
-      b.anchor.getWorldPosition(_slotPos);
-      const occupied = Boolean(getMagAtLocation(gameState, b.slot));
-      const leftCan =
-        hasLeft &&
-        !leftGun &&
-        (Boolean(leftMag) || occupied) &&
-        _leftHandPos.distanceTo(_slotPos) <= BELT_CONFIG.magGrabRadius;
-      const rightCan =
-        hasRight &&
-        !rightGun &&
-        (Boolean(rightMag) || occupied) &&
-        _rightHandPos.distanceTo(_slotPos) <= BELT_CONFIG.magGrabRadius;
-      weapons.setBeltSlotHighlight(b.slot, leftCan || rightCan);
+      const active =
+        (leftTarget?.kind === 'belt' && leftTarget.slot === b.slot) ||
+        (rightTarget?.kind === 'belt' && rightTarget.slot === b.slot);
+      weapons.setBeltSlotHighlight(b.slot, active);
     }
 
-    // Hip holster proximity rings
     for (const h of weapons.holsterSlots) {
-      h.anchor.getWorldPosition(_slotPos);
-      const occupied = Boolean(getGunInHolster(gameState, h.slot));
-      const leftCan =
-        hasLeft &&
-        !leftMag &&
-        ((Boolean(leftGun) && !occupied) || (!leftGun && occupied)) &&
-        _leftHandPos.distanceTo(_slotPos) <= BELT_CONFIG.holsterGrabRadius;
-      const rightCan =
-        hasRight &&
-        !rightMag &&
-        ((Boolean(rightGun) && !occupied) || (!rightGun && occupied)) &&
-        _rightHandPos.distanceTo(_slotPos) <= BELT_CONFIG.holsterGrabRadius;
-      weapons.setHolsterHighlight(h.slot, leftCan || rightCan);
+      const active =
+        (leftTarget?.kind === 'holster' && leftTarget.slot === h.slot) ||
+        (rightTarget?.kind === 'holster' && rightTarget.slot === h.slot);
+      weapons.setHolsterHighlight(h.slot, active);
     }
   };
 
