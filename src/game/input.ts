@@ -1,0 +1,405 @@
+import * as THREE from 'three';
+import { audio } from './audio';
+import { CART_CONFIG, UpgradeId } from './config';
+import { GameState } from './state';
+import { WeaponSystem } from './weapons';
+import { WorldInteractAction } from './world';
+
+export interface GameActions {
+  shootFromRay: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  reload: () => void;
+  interactWithObject: (obj: THREE.Object3D) => boolean;
+  buyUpgrade: (id: UpgradeId) => void;
+  startNextWave: () => void;
+  toggleMute: () => void;
+  getInteractables: () => THREE.Object3D[];
+  getLaserTargetDistance: (origin: THREE.Vector3, direction: THREE.Vector3) => {
+    distance: number;
+    hoveredInteractable: THREE.Object3D | null;
+  };
+  onHoverInteractable: (obj: THREE.Object3D | null) => void;
+  onPointerLockChange: (locked: boolean) => void;
+}
+
+export interface InputManager {
+  update: (dt: number) => void;
+  togglePointerLock: () => void;
+  exitPointerLock: () => void;
+  setupVRControllers: (cameraRig: THREE.Group, renderer: THREE.WebGLRenderer) => void;
+  onEnterVRSession: () => void;
+  onExitVRSession: () => void;
+  dispose: () => void;
+}
+
+const _origin = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _move = new THREE.Vector3();
+const _ndc = new THREE.Vector2();
+const _rotMatrix = new THREE.Matrix4();
+const _raycaster = new THREE.Raycaster();
+
+export function createInputManager(
+  canvas: HTMLCanvasElement,
+  camera: THREE.PerspectiveCamera,
+  state: GameState,
+  weapons: WeaponSystem,
+  actions: GameActions,
+): InputManager {
+  const keys = new Set<string>();
+  let isRightDragging = false;
+  let lastMouseX = 0;
+  let lastMouseY = 0;
+  let hoveredShopObj: THREE.Object3D | null = null;
+  let cursorHoveredObj: THREE.Object3D | null = null;
+
+  let vrController0: THREE.XRTargetRaySpace | null = null;
+  let vrController1: THREE.XRTargetRaySpace | null = null;
+  let rightController: THREE.XRTargetRaySpace | null = null;
+  let rightInputSource: XRInputSource | null = null;
+  let prevReloadButtonDown = false;
+
+  const getCenterRay = () => {
+    camera.getWorldPosition(_origin);
+    camera.getWorldDirection(_dir);
+  };
+
+  const getCursorRay = (clientX: number, clientY: number) => {
+    const rect = canvas.getBoundingClientRect();
+    _ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    _ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    _raycaster.setFromCamera(_ndc, camera);
+    _origin.copy(_raycaster.ray.origin);
+    _dir.copy(_raycaster.ray.direction);
+  };
+
+  const tryInteractFromRay = (origin: THREE.Vector3, direction: THREE.Vector3): boolean => {
+    const interactables = actions.getInteractables();
+    if (interactables.length === 0) return false;
+    _raycaster.set(origin, direction);
+    _raycaster.far = 12;
+    const hits = _raycaster.intersectObjects(interactables, false);
+    if (hits.length > 0) {
+      return actions.interactWithObject(hits[0].object);
+    }
+    return false;
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    audio.unlock();
+    keys.add(e.code);
+
+    if (e.code === 'KeyR') {
+      actions.reload();
+    } else if (e.code === 'KeyM') {
+      actions.toggleMute();
+    } else if (
+      !e.repeat &&
+      state.phase === 'shop' &&
+      (e.code === 'KeyE' || e.code === 'KeyF')
+    ) {
+      const target = hoveredShopObj ?? cursorHoveredObj;
+      if (target) {
+        actions.interactWithObject(target);
+      }
+    }
+  };
+
+  const onKeyUp = (e: KeyboardEvent) => {
+    keys.delete(e.code);
+  };
+
+  const onMouseDown = (e: MouseEvent) => {
+    audio.unlock();
+    if (state.inVR) return;
+    if (state.phase === 'title' || state.phase === 'gameover') return;
+
+    if (e.button === 2) {
+      isRightDragging = true;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+      return;
+    }
+
+    if (e.button === 0) {
+      if (state.phase === 'shop') {
+        if (state.pointerLocked) {
+          getCenterRay();
+          if (tryInteractFromRay(_origin, _dir)) return;
+        } else {
+          // Try cursor click first, then center crosshair
+          getCursorRay(e.clientX, e.clientY);
+          if (tryInteractFromRay(_origin, _dir)) return;
+          getCenterRay();
+          if (tryInteractFromRay(_origin, _dir)) return;
+        }
+        return;
+      }
+
+      if (state.phase === 'wave' || state.phase === 'driving') {
+        getCenterRay();
+        actions.shootFromRay(_origin, _dir);
+      }
+    }
+  };
+
+  const onMouseUp = (e: MouseEvent) => {
+    if (e.button === 2) {
+      isRightDragging = false;
+    }
+  };
+
+  const onMouseMove = (e: MouseEvent) => {
+    if (state.inVR) return;
+
+    if (state.pointerLocked) {
+      const sens = 0.0022;
+      state.playerYaw -= e.movementX * sens;
+      state.playerPitch = THREE.MathUtils.clamp(
+        state.playerPitch - e.movementY * sens,
+        -1.15,
+        1.15,
+      );
+      cursorHoveredObj = null;
+    } else if (isRightDragging) {
+      const dx = e.clientX - lastMouseX;
+      const dy = e.clientY - lastMouseY;
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+      const sens = 0.0042;
+      state.playerYaw -= dx * sens;
+      state.playerPitch = THREE.MathUtils.clamp(
+        state.playerPitch - dy * sens,
+        -1.15,
+        1.15,
+      );
+      cursorHoveredObj = null;
+    } else if (state.phase === 'shop') {
+      getCursorRay(e.clientX, e.clientY);
+      const interactables = actions.getInteractables();
+      _raycaster.set(_origin, _dir);
+      _raycaster.far = 12;
+      const hits = _raycaster.intersectObjects(interactables, false);
+      cursorHoveredObj = hits.length > 0 ? hits[0].object : null;
+    } else {
+      cursorHoveredObj = null;
+    }
+  };
+
+  const onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+  };
+
+  const onPointerLockChange = () => {
+    const locked = document.pointerLockElement === canvas;
+    state.pointerLocked = locked;
+    actions.onPointerLockChange(locked);
+  };
+
+  const onBlur = () => {
+    keys.clear();
+    isRightDragging = false;
+  };
+
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('mouseup', onMouseUp);
+  window.addEventListener('mousemove', onMouseMove);
+  window.addEventListener('blur', onBlur);
+  canvas.addEventListener('mousedown', onMouseDown);
+  canvas.addEventListener('contextmenu', onContextMenu);
+  document.addEventListener('pointerlockchange', onPointerLockChange);
+
+  const getControllerRay = (
+    controller: THREE.XRTargetRaySpace,
+    outOrigin: THREE.Vector3,
+    outDir: THREE.Vector3,
+  ) => {
+    _rotMatrix.identity().extractRotation(controller.matrixWorld);
+    outOrigin.setFromMatrixPosition(controller.matrixWorld);
+    outDir.set(0, 0, -1).applyMatrix4(_rotMatrix).normalize();
+  };
+
+  const handleVRSelectStart = (controller: THREE.XRTargetRaySpace) => {
+    audio.unlock();
+    if (!state.inVR) return;
+    getControllerRay(controller, _origin, _dir);
+
+    if (state.phase === 'shop') {
+      if (tryInteractFromRay(_origin, _dir)) {
+        return;
+      }
+    }
+
+    if (state.phase === 'wave' || state.phase === 'driving') {
+      actions.shootFromRay(_origin, _dir);
+    }
+  };
+
+  return {
+    setupVRControllers(cameraRig: THREE.Group, renderer: THREE.WebGLRenderer) {
+      vrController0 = renderer.xr.getController(0);
+      vrController1 = renderer.xr.getController(1);
+      cameraRig.add(vrController0);
+      cameraRig.add(vrController1);
+
+      const bindController = (ctrl: THREE.XRTargetRaySpace) => {
+        ctrl.addEventListener('connected', (event) => {
+          const source = (event as unknown as { data: XRInputSource }).data;
+          if (!source) return;
+          if (source.handedness === 'right' || !rightController) {
+            rightController = ctrl;
+            rightInputSource = source;
+            if (state.inVR) {
+              weapons.attachToVRController(ctrl);
+            }
+          }
+        });
+        ctrl.addEventListener('disconnected', (event) => {
+          const source = (event as unknown as { data: XRInputSource }).data;
+          if (source && source === rightInputSource) {
+            rightInputSource = null;
+          }
+        });
+        ctrl.addEventListener('selectstart', () => {
+          if (!rightController || ctrl === rightController) {
+            handleVRSelectStart(ctrl);
+          }
+        });
+      };
+
+      bindController(vrController0);
+      bindController(vrController1);
+    },
+
+    onEnterVRSession() {
+      state.inVR = true;
+      if (document.pointerLockElement === canvas) {
+        document.exitPointerLock();
+      }
+      const targetCtrl = rightController ?? vrController0;
+      if (targetCtrl) {
+        weapons.attachToVRController(targetCtrl);
+      }
+    },
+
+    onExitVRSession() {
+      state.inVR = false;
+      weapons.attachToDesktopCamera(camera);
+      weapons.setVRLaserDistance(null);
+      hoveredShopObj = null;
+      cursorHoveredObj = null;
+      actions.onHoverInteractable(null);
+    },
+
+    togglePointerLock() {
+      if (state.inVR) return;
+      if (document.pointerLockElement === canvas) {
+        document.exitPointerLock();
+      } else {
+        canvas.requestPointerLock?.();
+      }
+    },
+
+    exitPointerLock() {
+      if (document.pointerLockElement === canvas) {
+        document.exitPointerLock();
+      }
+    },
+
+    update(dt: number) {
+      if (state.inVR) {
+        const activeCtrl = rightController ?? vrController0;
+        if (activeCtrl) {
+          getControllerRay(activeCtrl, _origin, _dir);
+          const laser = actions.getLaserTargetDistance(_origin, _dir);
+          weapons.setVRLaserDistance(laser.distance);
+          actions.onHoverInteractable(laser.hoveredInteractable);
+        } else {
+          weapons.setVRLaserDistance(null);
+        }
+
+        if (rightInputSource?.gamepad) {
+          const btns = rightInputSource.gamepad.buttons;
+          const reloadDown = Boolean(btns[4]?.pressed || btns[5]?.pressed);
+          if (reloadDown && !prevReloadButtonDown) {
+            actions.reload();
+          }
+          prevReloadButtonDown = reloadDown;
+        }
+        return;
+      }
+
+      if (state.phase !== 'title' && state.phase !== 'gameover') {
+        // Center-crosshair hover check during shop so player can walk around & press E / Click
+        if (state.phase === 'shop') {
+          getCenterRay();
+          const interactables = actions.getInteractables();
+          _raycaster.set(_origin, _dir);
+          _raycaster.far = 12;
+          const hits = _raycaster.intersectObjects(interactables, false);
+          hoveredShopObj = hits.length > 0 ? hits[0].object : null;
+          actions.onHoverInteractable(hoveredShopObj ?? cursorHoveredObj);
+        } else {
+          hoveredShopObj = null;
+          cursorHoveredObj = null;
+          actions.onHoverInteractable(null);
+        }
+
+        // Desktop look via Q / E keys (E interacts instead of turning when hovering a shop button)
+        const turnSpeed = 2.05;
+        if (keys.has('KeyQ')) state.playerYaw += turnSpeed * dt;
+        if (keys.has('KeyE') && !(state.phase === 'shop' && (hoveredShopObj || cursorHoveredObj))) {
+          state.playerYaw -= turnSpeed * dt;
+        }
+
+        // Desktop walk via WASD / Arrow keys (clamped inside cart deck, active in wave, shop, driving)
+        let moveZ = 0;
+        let moveX = 0;
+        if (keys.has('KeyW') || keys.has('ArrowUp')) moveZ += 1;
+        if (keys.has('KeyS') || keys.has('ArrowDown')) moveZ -= 1;
+        if (keys.has('KeyD') || keys.has('ArrowRight')) moveX += 1;
+        if (keys.has('KeyA') || keys.has('ArrowLeft')) moveX -= 1;
+
+        if (moveX !== 0 || moveZ !== 0) {
+          _forward.set(-Math.sin(state.playerYaw), 0, -Math.cos(state.playerYaw));
+          _right.set(Math.cos(state.playerYaw), 0, -Math.sin(state.playerYaw));
+          _move
+            .set(0, 0, 0)
+            .addScaledVector(_forward, moveZ)
+            .addScaledVector(_right, moveX)
+            .normalize();
+
+          const walkSpeed = 2.65;
+          state.playerPos.x = THREE.MathUtils.clamp(
+            state.playerPos.x + _move.x * walkSpeed * dt,
+            -CART_CONFIG.walkHalfX,
+            CART_CONFIG.walkHalfX,
+          );
+          state.playerPos.z = THREE.MathUtils.clamp(
+            state.playerPos.z + _move.z * walkSpeed * dt,
+            -CART_CONFIG.walkHalfZ,
+            CART_CONFIG.walkHalfZ,
+          );
+        }
+      }
+    },
+
+    dispose() {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('blur', onBlur);
+      canvas.removeEventListener('mousedown', onMouseDown);
+      canvas.removeEventListener('contextmenu', onContextMenu);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+    },
+  };
+}
+
+export function parseInteractAction(obj: THREE.Object3D): WorldInteractAction | null {
+  const action = obj.userData?.interactAction as WorldInteractAction | undefined;
+  return action ?? null;
+}
