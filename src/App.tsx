@@ -264,7 +264,9 @@ export default function App() {
             <div className="text-right">
               <div className="text-[11px] text-slate-400">Service Pistol</div>
               <div className="font-display font-bold text-2xl font-mono-num text-slate-100">
-                {hud.isReloading ? (
+                {hud.infiniteAmmo ? (
+                  <span className="text-emerald-300">∞</span>
+                ) : hud.isReloading ? (
                   <span className="text-amber-400 text-lg">Reloading...</span>
                 ) : (
                   <>
@@ -276,14 +278,20 @@ export default function App() {
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => engineRef.current?.reload()}
-              disabled={hud.isReloading || hud.ammo >= hud.magSize}
-              className="px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-45 text-xs font-medium text-slate-200 border border-slate-600 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Reload [R]
-            </button>
+            {hud.infiniteAmmo ? (
+              <div className="px-2.5 py-1.5 rounded-md bg-slate-800/80 text-[11px] font-medium text-slate-300 border border-slate-700 whitespace-nowrap">
+                Infinite (PC)
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.reload()}
+                disabled={hud.isReloading || hud.ammo >= hud.magSize}
+                className="px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-45 text-xs font-medium text-slate-200 border border-slate-600 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Reload [R]
+              </button>
+            )}
           </div>
 
           {/* Subtle Bottom-Center Controls Hint */}
@@ -291,7 +299,7 @@ export default function App() {
             <div className="pointer-events-none hidden md:block absolute bottom-4 left-1/2 -translate-x-1/2 z-10 text-xs text-slate-400 bg-[#0b1120]/80 border border-slate-800 rounded-md px-3 py-1.5 whitespace-nowrap">
               {hud.phase === 'shop'
                 ? 'WASD Walk · Aim at 3D Shop Board or Red Lever · Press E or Left-Click'
-                : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · R Reload'}
+                : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot'}
             </div>
           )}
         </>
@@ -350,7 +358,7 @@ export default function App() {
                 <span>Desktop Controls</span>
               </div>
               <div>WASD / Arrows to walk · Right-Drag, Q/E, or FPS Look to aim</div>
-              <div>Left-Click to shoot · E or Click on 3D Shop · R to reload</div>
+              <div>Left-Click to shoot (infinite PC ammo) · E or Click on 3D Shop</div>
             </div>
           </div>
         </div>

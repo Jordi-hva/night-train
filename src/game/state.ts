@@ -11,6 +11,29 @@ export type GamePhase = 'title' | 'wave' | 'shop' | 'driving' | 'gameover';
 
 export type ZombieSide = 'left' | 'right';
 
+export type BeltMagSlot = 'belt-0' | 'belt-1' | 'belt-2';
+export type HolsterSlot = 'holster-left' | 'holster-right';
+export type HandSide = 'hand-left' | 'hand-right';
+
+export type GunLocation = HandSide | HolsterSlot;
+export type MagLocation = HandSide | BeltMagSlot | 'gun' | 'ammobox';
+export type AmmoTypeId = 'standard';
+
+export interface MagazineData {
+  id: number;
+  ammo: number;
+  maxAmmo: number;
+  ammoType: AmmoTypeId;
+  location: MagLocation;
+  refillAccum: number;
+}
+
+export interface GunData {
+  id: number;
+  location: GunLocation;
+  loadedMagId: number | null;
+}
+
 export interface ZombieData {
   id: number;
   type: ZombieTypeId;
@@ -63,6 +86,8 @@ export interface GameState {
   playerYaw: number;
   playerPitch: number;
   upgrades: UpgradeLevels;
+  guns: GunData[];
+  magazines: MagazineData[];
   zombies: ZombieData[];
   nextZombieId: number;
   waveTotalZombies: number;
@@ -91,6 +116,7 @@ export interface HudSnapshot {
   maxPlayerHp: number;
   ammo: number;
   magSize: number;
+  infiniteAmmo: boolean;
   isReloading: boolean;
   reloadProgress: number;
   upgrades: UpgradeLevels;
@@ -106,7 +132,50 @@ export interface HudSnapshot {
   driveProgress: number;
 }
 
+export function createInitialLoadout(): {
+  guns: GunData[];
+  magazines: MagazineData[];
+} {
+  const clipSize = WEAPONS.pistol.magSize;
+  return {
+    guns: [
+      {
+        id: 1,
+        location: 'hand-right',
+        loadedMagId: 1,
+      },
+    ],
+    magazines: [
+      {
+        id: 1,
+        ammo: clipSize,
+        maxAmmo: clipSize,
+        ammoType: 'standard',
+        location: 'gun',
+        refillAccum: 0,
+      },
+      {
+        id: 2,
+        ammo: clipSize,
+        maxAmmo: clipSize,
+        ammoType: 'standard',
+        location: 'belt-0',
+        refillAccum: 0,
+      },
+      {
+        id: 3,
+        ammo: clipSize,
+        maxAmmo: clipSize,
+        ammoType: 'standard',
+        location: 'belt-1',
+        refillAccum: 0,
+      },
+    ],
+  };
+}
+
 export function createInitialState(): GameState {
+  const loadout = createInitialLoadout();
   return {
     phase: 'title',
     wave: 1,
@@ -134,6 +203,8 @@ export function createInitialState(): GameState {
       leftLantern: 0,
       rightLantern: 0,
     },
+    guns: loadout.guns,
+    magazines: loadout.magazines,
     zombies: [],
     nextZombieId: 1,
     waveTotalZombies: 0,
@@ -163,6 +234,37 @@ export function resetGameState(state: GameState): void {
   state.pointerLocked = preservePointerLocked;
 }
 
+export function getPrimaryGun(state: GameState): GunData | undefined {
+  return state.guns[0];
+}
+
+export function getGunInHand(state: GameState, hand: HandSide): GunData | undefined {
+  return state.guns.find((g) => g.location === hand);
+}
+
+export function getGunInHolster(state: GameState, slot: HolsterSlot): GunData | undefined {
+  return state.guns.find((g) => g.location === slot);
+}
+
+export function getMagInHand(state: GameState, hand: HandSide): MagazineData | undefined {
+  return state.magazines.find((m) => m.location === hand);
+}
+
+export function getMagAtLocation(
+  state: GameState,
+  loc: MagLocation,
+): MagazineData | undefined {
+  return state.magazines.find((m) => m.location === loc);
+}
+
+export function getLoadedMagForGun(
+  state: GameState,
+  gun: GunData,
+): MagazineData | undefined {
+  if (gun.loadedMagId === null) return undefined;
+  return state.magazines.find((m) => m.id === gun.loadedMagId);
+}
+
 export function getEffectiveDamage(state: GameState): number {
   return WEAPONS.pistol.baseDamage + state.upgrades.damage * 8;
 }
@@ -190,6 +292,10 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
   const remainingAlive = state.zombies.filter((z) => z.state !== 'dying').length;
   const unspawned = Math.max(0, state.waveTotalZombies - state.waveSpawnedZombies);
   const fireInterval = getEffectiveFireInterval(state);
+  const primaryGun = getPrimaryGun(state);
+  const loadedMag = primaryGun ? getLoadedMagForGun(state, primaryGun) : undefined;
+  const currentAmmo = state.inVR ? (loadedMag?.ammo ?? 0) : state.magSize;
+  const currentMax = state.inVR ? (loadedMag?.maxAmmo ?? state.magSize) : state.magSize;
 
   return {
     phase: state.phase,
@@ -202,8 +308,9 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     maxCartHp: state.maxCartHp,
     playerHp: Math.ceil(state.playerHp),
     maxPlayerHp: state.maxPlayerHp,
-    ammo: state.ammo,
-    magSize: state.magSize,
+    ammo: currentAmmo,
+    magSize: currentMax,
+    infiniteAmmo: !state.inVR,
     isReloading: state.isReloading,
     reloadProgress:
       state.isReloading && state.reloadDuration > 0

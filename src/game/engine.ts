@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { audio } from './audio';
 import {
+  AMMO_BOX_CONFIG,
+  BELT_CONFIG,
   CART_CONFIG,
   COLORS,
   FOG_DENSITY,
@@ -14,12 +16,19 @@ import {
 } from './config';
 import { createInputManager, parseInteractAction } from './input';
 import {
+  HandSide,
   HudSnapshot,
   buildHudSnapshot,
   gameState,
   getEffectiveDamage,
   getEffectiveFireInterval,
   getEffectiveMagSize,
+  getGunInHand,
+  getGunInHolster,
+  getLoadedMagForGun,
+  getMagAtLocation,
+  getMagInHand,
+  getPrimaryGun,
   getUpgradeCost,
   resetGameState,
 } from './state';
@@ -43,6 +52,12 @@ const _raycaster = new THREE.Raycaster();
 const _muzzleWorld = new THREE.Vector3();
 const _hitPoint = new THREE.Vector3();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _handPos = new THREE.Vector3();
+const _leftHandPos = new THREE.Vector3();
+const _rightHandPos = new THREE.Vector3();
+const _slotPos = new THREE.Vector3();
+const _magWellPos = new THREE.Vector3();
+const _ammoBoxPos = new THREE.Vector3();
 
 function detectSoftwareGl(): boolean {
   try {
@@ -92,7 +107,7 @@ export function createGameEngine(
     (container.clientWidth || window.innerWidth) /
       (container.clientHeight || window.innerHeight),
     0.05,
-    160,
+    180,
   );
   camera.rotation.order = 'YXZ';
 
@@ -148,14 +163,7 @@ export function createGameEngine(
   };
 
   const reload = () => {
-    if (gameState.phase === 'title' || gameState.phase === 'gameover') return;
-    if (gameState.isReloading) return;
-    if (gameState.ammo >= gameState.magSize) return;
-    gameState.isReloading = true;
-    gameState.reloadDuration = WEAPONS.pistol.reloadTime;
-    gameState.reloadTimer = gameState.reloadDuration;
-    audio.playReload();
-    dirtyHud = true;
+    // Desktop uses infinite ammo for fast testing; VR uses manual clip reloads
   };
 
   const buyUpgrade = (id: UpgradeId) => {
@@ -189,6 +197,10 @@ export function createGameEngine(
     if (id === 'magSize') {
       gameState.magSize = getEffectiveMagSize(gameState);
       gameState.ammo = gameState.magSize;
+      for (const mag of gameState.magazines) {
+        mag.maxAmmo = gameState.magSize;
+        mag.ammo = gameState.magSize;
+      }
     }
 
     audio.playCashDing();
@@ -203,26 +215,299 @@ export function createGameEngine(
     gameState.driveSpeed = 0;
     gameState.hoveredPrompt = null;
     railClackAccum = 0;
-    if (gameState.ammo <= 0 && !gameState.isReloading) {
+    if (!gameState.inVR) {
       gameState.ammo = gameState.magSize;
     }
     audio.playRailClack(0.5);
     emitHudNow();
   };
 
-  const shootFromRay = (origin: THREE.Vector3, direction: THREE.Vector3) => {
+  const handleVRGripToggle = (hand: HandSide) => {
+    if (!gameState.inVR) return;
     if (gameState.phase === 'title' || gameState.phase === 'gameover') return;
-    if (gameState.isReloading) return;
-    if (gameState.shotCooldownTimer > 0) return;
+    if (!weapons.getHandWorldPosition(hand, _handPos)) return;
 
-    if (gameState.ammo <= 0) {
-      gameState.shotCooldownTimer = 0.22;
-      audio.playDryFire();
-      reload();
+    const heldGun = getGunInHand(gameState, hand);
+    const heldMag = getMagInHand(gameState, hand);
+    const primaryGun = getPrimaryGun(gameState);
+
+    // 1. Holding a gun -> holster into nearest empty hip holster
+    if (heldGun) {
+      let bestDist: number = BELT_CONFIG.holsterGrabRadius;
+      let targetSlot: (typeof weapons.holsterSlots)[number] | null = null;
+      for (const h of weapons.holsterSlots) {
+        if (getGunInHolster(gameState, h.slot)) continue;
+        h.anchor.getWorldPosition(_slotPos);
+        const d = _handPos.distanceTo(_slotPos);
+        if (d <= bestDist) {
+          bestDist = d;
+          targetSlot = h;
+        }
+      }
+      if (targetSlot) {
+        heldGun.location = targetSlot.slot;
+        audio.playHolster();
+        dirtyHud = true;
+      }
       return;
     }
 
-    gameState.ammo -= 1;
+    // 2. Holding a magazine -> insert/swap into gun, belt slot, or ammo box
+    if (heldMag) {
+      if (primaryGun) {
+        weapons.getMagWellWorldPosition(_magWellPos);
+        if (_handPos.distanceTo(_magWellPos) <= BELT_CONFIG.gunMagWellRadius) {
+          const oldMag = getLoadedMagForGun(gameState, primaryGun);
+          if (oldMag) {
+            oldMag.location = hand;
+          }
+          heldMag.location = 'gun';
+          primaryGun.loadedMagId = heldMag.id;
+          audio.playMagIn();
+          dirtyHud = true;
+          return;
+        }
+      }
+
+      let bestBeltDist: number = BELT_CONFIG.magGrabRadius;
+      let targetBelt: (typeof weapons.beltSlots)[number] | null = null;
+      for (const b of weapons.beltSlots) {
+        b.anchor.getWorldPosition(_slotPos);
+        const d = _handPos.distanceTo(_slotPos);
+        if (d <= bestBeltDist) {
+          bestBeltDist = d;
+          targetBelt = b;
+        }
+      }
+      if (targetBelt) {
+        const existing = getMagAtLocation(gameState, targetBelt.slot);
+        if (existing) {
+          existing.location = hand;
+        }
+        heldMag.location = targetBelt.slot;
+        audio.playHolster();
+        dirtyHud = true;
+        return;
+      }
+
+      world.ammoRefillAnchor.getWorldPosition(_ammoBoxPos);
+      if (_handPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius) {
+        const existing = getMagAtLocation(gameState, 'ammobox');
+        if (existing) {
+          existing.location = hand;
+        }
+        heldMag.location = 'ammobox';
+        audio.playHolster();
+        dirtyHud = true;
+        return;
+      }
+      return;
+    }
+
+    // 3. Empty hand -> pull mag from gun, grab mag from belt, grab gun from holster, or grab mag from ammo box
+    if (primaryGun && primaryGun.loadedMagId !== null) {
+      weapons.getMagWellWorldPosition(_magWellPos);
+      if (_handPos.distanceTo(_magWellPos) <= BELT_CONFIG.gunMagWellRadius) {
+        const loaded = getLoadedMagForGun(gameState, primaryGun);
+        if (loaded) {
+          loaded.location = hand;
+          primaryGun.loadedMagId = null;
+          audio.playMagOut();
+          dirtyHud = true;
+          return;
+        }
+      }
+    }
+
+    let bestBeltDist: number = BELT_CONFIG.magGrabRadius;
+    let grabBeltMag: ReturnType<typeof getMagAtLocation> = undefined;
+    for (const b of weapons.beltSlots) {
+      const mag = getMagAtLocation(gameState, b.slot);
+      if (!mag) continue;
+      b.anchor.getWorldPosition(_slotPos);
+      const d = _handPos.distanceTo(_slotPos);
+      if (d <= bestBeltDist) {
+        bestBeltDist = d;
+        grabBeltMag = mag;
+      }
+    }
+    if (grabBeltMag) {
+      grabBeltMag.location = hand;
+      audio.playHolster();
+      dirtyHud = true;
+      return;
+    }
+
+    let bestHolsterDist: number = BELT_CONFIG.holsterGrabRadius;
+    let grabHolsterGun: ReturnType<typeof getGunInHolster> = undefined;
+    for (const h of weapons.holsterSlots) {
+      const gun = getGunInHolster(gameState, h.slot);
+      if (!gun) continue;
+      h.anchor.getWorldPosition(_slotPos);
+      const d = _handPos.distanceTo(_slotPos);
+      if (d <= bestHolsterDist) {
+        bestHolsterDist = d;
+        grabHolsterGun = gun;
+      }
+    }
+    if (grabHolsterGun) {
+      grabHolsterGun.location = hand;
+      audio.playHolster();
+      dirtyHud = true;
+      return;
+    }
+
+    world.ammoRefillAnchor.getWorldPosition(_ammoBoxPos);
+    if (_handPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius) {
+      const boxMag = getMagAtLocation(gameState, 'ammobox');
+      if (boxMag) {
+        boxMag.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
+      }
+    }
+  };
+
+  const updateVRInteractions = (dt: number) => {
+    if (!gameState.inVR || gameState.phase === 'title' || gameState.phase === 'gameover') {
+      weapons.setMagWellHighlight(false, false);
+      for (const b of weapons.beltSlots) weapons.setBeltSlotHighlight(b.slot, false);
+      for (const h of weapons.holsterSlots) weapons.setHolsterHighlight(h.slot, false);
+      world.setAmmoBoxHighlight(false, false);
+      return;
+    }
+
+    const hasLeft = weapons.getHandWorldPosition('hand-left', _leftHandPos);
+    const hasRight = weapons.getHandWorldPosition('hand-right', _rightHandPos);
+    const leftGun = getGunInHand(gameState, 'hand-left');
+    const rightGun = getGunInHand(gameState, 'hand-right');
+    const leftMag = getMagInHand(gameState, 'hand-left');
+    const rightMag = getMagInHand(gameState, 'hand-right');
+
+    // Ammo Box refilling (2 bullets/sec for clip inside box OR held right over box)
+    world.ammoRefillAnchor.getWorldPosition(_ammoBoxPos);
+    let anyRefilling = false;
+    for (const mag of gameState.magazines) {
+      const inBox = mag.location === 'ammobox';
+      const heldNearBox =
+        (mag.location === 'hand-left' &&
+          hasLeft &&
+          _leftHandPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius) ||
+        (mag.location === 'hand-right' &&
+          hasRight &&
+          _rightHandPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius);
+
+      if ((inBox || heldNearBox) && mag.ammo < mag.maxAmmo) {
+        mag.refillAccum += AMMO_BOX_CONFIG.refillRate * dt;
+        const add = Math.floor(mag.refillAccum);
+        if (add > 0) {
+          mag.refillAccum -= add;
+          mag.ammo = Math.min(mag.maxAmmo, mag.ammo + add);
+          audio.playAmmoTick();
+          dirtyHud = true;
+        }
+        anyRefilling = true;
+      } else {
+        mag.refillAccum = 0;
+      }
+    }
+
+    const handNearAmmoBox =
+      (hasLeft &&
+        !leftGun &&
+        (Boolean(leftMag) || Boolean(getMagAtLocation(gameState, 'ammobox'))) &&
+        _leftHandPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius) ||
+      (hasRight &&
+        !rightGun &&
+        (Boolean(rightMag) || Boolean(getMagAtLocation(gameState, 'ammobox'))) &&
+        _rightHandPos.distanceTo(_ammoBoxPos) <= AMMO_BOX_CONFIG.interactRadius);
+    world.setAmmoBoxHighlight(handNearAmmoBox, anyRefilling);
+
+    // Gun Mag Well proximity ring
+    const primaryGun = getPrimaryGun(gameState);
+    let magWellActive = false;
+    let magWellCanInsert = false;
+    if (primaryGun) {
+      weapons.getMagWellWorldPosition(_magWellPos);
+      const checkHand = (
+        hasHand: boolean,
+        pos: THREE.Vector3,
+        gunInHand: typeof leftGun,
+        magInHand: typeof leftMag,
+      ) => {
+        if (!hasHand || gunInHand) return;
+        if (pos.distanceTo(_magWellPos) <= BELT_CONFIG.gunMagWellRadius) {
+          if (magInHand) {
+            magWellActive = true;
+            magWellCanInsert = true;
+          } else if (primaryGun.loadedMagId !== null) {
+            magWellActive = true;
+          }
+        }
+      };
+      checkHand(hasLeft, _leftHandPos, leftGun, leftMag);
+      checkHand(hasRight, _rightHandPos, rightGun, rightMag);
+    }
+    weapons.setMagWellHighlight(magWellActive, magWellCanInsert);
+
+    // Belt clip slots proximity rings
+    for (const b of weapons.beltSlots) {
+      b.anchor.getWorldPosition(_slotPos);
+      const occupied = Boolean(getMagAtLocation(gameState, b.slot));
+      const leftCan =
+        hasLeft &&
+        !leftGun &&
+        (Boolean(leftMag) || occupied) &&
+        _leftHandPos.distanceTo(_slotPos) <= BELT_CONFIG.magGrabRadius;
+      const rightCan =
+        hasRight &&
+        !rightGun &&
+        (Boolean(rightMag) || occupied) &&
+        _rightHandPos.distanceTo(_slotPos) <= BELT_CONFIG.magGrabRadius;
+      weapons.setBeltSlotHighlight(b.slot, leftCan || rightCan);
+    }
+
+    // Hip holster proximity rings
+    for (const h of weapons.holsterSlots) {
+      h.anchor.getWorldPosition(_slotPos);
+      const occupied = Boolean(getGunInHolster(gameState, h.slot));
+      const leftCan =
+        hasLeft &&
+        !leftMag &&
+        ((Boolean(leftGun) && !occupied) || (!leftGun && occupied)) &&
+        _leftHandPos.distanceTo(_slotPos) <= BELT_CONFIG.holsterGrabRadius;
+      const rightCan =
+        hasRight &&
+        !rightMag &&
+        ((Boolean(rightGun) && !occupied) || (!rightGun && occupied)) &&
+        _rightHandPos.distanceTo(_slotPos) <= BELT_CONFIG.holsterGrabRadius;
+      weapons.setHolsterHighlight(h.slot, leftCan || rightCan);
+    }
+  };
+
+  const shootFromRay = (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    vrHand?: HandSide,
+  ) => {
+    if (gameState.phase === 'title' || gameState.phase === 'gameover') return;
+    if (gameState.shotCooldownTimer > 0) return;
+
+    if (gameState.inVR) {
+      const gun = vrHand ? getGunInHand(gameState, vrHand) : getPrimaryGun(gameState);
+      if (!gun || (gun.location !== 'hand-left' && gun.location !== 'hand-right')) {
+        return;
+      }
+      const loadedMag = getLoadedMagForGun(gameState, gun);
+      if (!loadedMag || loadedMag.ammo <= 0) {
+        gameState.shotCooldownTimer = 0.22;
+        audio.playDryFire();
+        return;
+      }
+      loadedMag.ammo -= 1;
+    }
+    // Desktop (!inVR) has infinite ammo for quick testing
+
     gameState.shotCooldownTimer = getEffectiveFireInterval(gameState);
     weapons.triggerRecoilAndFlash();
     audio.playGunshot();
@@ -271,10 +556,6 @@ export function createGameEngine(
     }
 
     weapons.spawnTracer(_muzzleWorld, endPoint, wasHeadshot);
-
-    if (gameState.ammo === 0) {
-      reload();
-    }
     emitHudNow();
   };
 
@@ -301,6 +582,7 @@ export function createGameEngine(
     weapons,
     {
       shootFromRay,
+      onVRGripToggle: handleVRGripToggle,
       reload,
       interactWithObject,
       buyUpgrade,
@@ -489,11 +771,9 @@ export function createGameEngine(
       }
     });
 
-    const reloadProgress =
-      gameState.isReloading && gameState.reloadDuration > 0
-        ? Math.min(1, 1 - gameState.reloadTimer / gameState.reloadDuration)
-        : 0;
-    weapons.update(dt, gameState.isReloading, reloadProgress);
+    weapons.syncEquipmentAndBelt(dt, gameState, camera, world.ammoRefillAnchor);
+    updateVRInteractions(dt);
+    weapons.update(dt, gameState.isReloading, 0);
     world.update(dt, gameState);
 
     renderer.render(scene, camera);

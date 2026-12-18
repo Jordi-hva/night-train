@@ -1,12 +1,17 @@
 import * as THREE from 'three';
 import { audio } from './audio';
 import { CART_CONFIG, UpgradeId } from './config';
-import { GameState } from './state';
+import { GameState, HandSide, getGunInHand, getPrimaryGun } from './state';
 import { WeaponSystem } from './weapons';
 import { WorldInteractAction } from './world';
 
 export interface GameActions {
-  shootFromRay: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  shootFromRay: (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    vrHand?: HandSide,
+  ) => void;
+  onVRGripToggle: (hand: HandSide) => void;
   reload: () => void;
   interactWithObject: (obj: THREE.Object3D) => boolean;
   buyUpgrade: (id: UpgradeId) => void;
@@ -54,11 +59,24 @@ export function createInputManager(
   let hoveredShopObj: THREE.Object3D | null = null;
   let cursorHoveredObj: THREE.Object3D | null = null;
 
+  let cameraRigRef: THREE.Group | null = null;
   let vrController0: THREE.XRTargetRaySpace | null = null;
   let vrController1: THREE.XRTargetRaySpace | null = null;
+  let leftController: THREE.XRTargetRaySpace | null = null;
   let rightController: THREE.XRTargetRaySpace | null = null;
+  let leftInputSource: XRInputSource | null = null;
   let rightInputSource: XRInputSource | null = null;
-  let prevReloadButtonDown = false;
+
+  const getHandForController = (ctrl: THREE.XRTargetRaySpace): HandSide => {
+    if (ctrl === leftController) return 'hand-left';
+    if (ctrl === rightController) return 'hand-right';
+    return ctrl === vrController0 ? 'hand-right' : 'hand-left';
+  };
+
+  const syncWeaponsControllers = () => {
+    if (!cameraRigRef) return;
+    weapons.setVRControllers(cameraRigRef, leftController, rightController);
+  };
 
   const getCenterRay = () => {
     camera.getWorldPosition(_origin);
@@ -216,6 +234,11 @@ export function createInputManager(
     outOrigin: THREE.Vector3,
     outDir: THREE.Vector3,
   ) => {
+    if (weapons.pistolGroup.parent === controller) {
+      weapons.getMuzzleRay(outOrigin, outDir);
+      return;
+    }
+    controller.updateMatrixWorld(true);
     _rotMatrix.identity().extractRotation(controller.matrixWorld);
     outOrigin.setFromMatrixPosition(controller.matrixWorld);
     outDir.set(0, 0, -1).applyMatrix4(_rotMatrix).normalize();
@@ -224,6 +247,7 @@ export function createInputManager(
   const handleVRSelectStart = (controller: THREE.XRTargetRaySpace) => {
     audio.unlock();
     if (!state.inVR) return;
+    const hand = getHandForController(controller);
     getControllerRay(controller, _origin, _dir);
 
     if (state.phase === 'shop') {
@@ -233,12 +257,22 @@ export function createInputManager(
     }
 
     if (state.phase === 'wave' || state.phase === 'driving') {
-      actions.shootFromRay(_origin, _dir);
+      if (getGunInHand(state, hand)) {
+        actions.shootFromRay(_origin, _dir, hand);
+      }
     }
+  };
+
+  const handleVRSqueezeStart = (controller: THREE.XRTargetRaySpace) => {
+    audio.unlock();
+    if (!state.inVR) return;
+    const hand = getHandForController(controller);
+    actions.onVRGripToggle(hand);
   };
 
   return {
     setupVRControllers(cameraRig: THREE.Group, renderer: THREE.WebGLRenderer) {
+      cameraRigRef = cameraRig;
       vrController0 = renderer.xr.getController(0);
       vrController1 = renderer.xr.getController(1);
       cameraRig.add(vrController0);
@@ -248,24 +282,50 @@ export function createInputManager(
         ctrl.addEventListener('connected', (event) => {
           const source = (event as unknown as { data: XRInputSource }).data;
           if (!source) return;
-          if (source.handedness === 'right' || !rightController) {
+
+          if (source.handedness === 'left') {
+            if (rightController === ctrl) {
+              rightController = null;
+              rightInputSource = null;
+            }
+            leftController = ctrl;
+            leftInputSource = source;
+          } else if (source.handedness === 'right') {
+            if (leftController === ctrl) {
+              leftController = null;
+              leftInputSource = null;
+            }
             rightController = ctrl;
             rightInputSource = source;
-            if (state.inVR) {
-              weapons.attachToVRController(ctrl);
-            }
+          } else if (!rightController || rightController === ctrl) {
+            rightController = ctrl;
+            rightInputSource = source;
+          } else if (!leftController || leftController === ctrl) {
+            leftController = ctrl;
+            leftInputSource = source;
           }
+          syncWeaponsControllers();
         });
+
         ctrl.addEventListener('disconnected', (event) => {
           const source = (event as unknown as { data: XRInputSource }).data;
-          if (source && source === rightInputSource) {
+          if (ctrl === leftController || (source && source === leftInputSource)) {
+            leftController = null;
+            leftInputSource = null;
+          }
+          if (ctrl === rightController || (source && source === rightInputSource)) {
+            rightController = null;
             rightInputSource = null;
           }
+          syncWeaponsControllers();
         });
+
         ctrl.addEventListener('selectstart', () => {
-          if (!rightController || ctrl === rightController) {
-            handleVRSelectStart(ctrl);
-          }
+          handleVRSelectStart(ctrl);
+        });
+
+        ctrl.addEventListener('squeezestart', () => {
+          handleVRSqueezeStart(ctrl);
         });
       };
 
@@ -278,10 +338,11 @@ export function createInputManager(
       if (document.pointerLockElement === canvas) {
         document.exitPointerLock();
       }
-      const targetCtrl = rightController ?? vrController0;
-      if (targetCtrl) {
-        weapons.attachToVRController(targetCtrl);
+      if (!rightController && !leftController) {
+        rightController = vrController0;
+        leftController = vrController1;
       }
+      syncWeaponsControllers();
     },
 
     onExitVRSession() {
@@ -310,23 +371,22 @@ export function createInputManager(
 
     update(dt: number) {
       if (state.inVR) {
-        const activeCtrl = rightController ?? vrController0;
-        if (activeCtrl) {
-          getControllerRay(activeCtrl, _origin, _dir);
+        const primaryGun = getPrimaryGun(state);
+        const gunHandCtrl =
+          primaryGun?.location === 'hand-left'
+            ? leftController
+            : primaryGun?.location === 'hand-right'
+              ? rightController
+              : null;
+
+        if (gunHandCtrl && state.phase === 'shop') {
+          getControllerRay(gunHandCtrl, _origin, _dir);
           const laser = actions.getLaserTargetDistance(_origin, _dir);
           weapons.setVRLaserDistance(laser.distance);
           actions.onHoverInteractable(laser.hoveredInteractable);
         } else {
           weapons.setVRLaserDistance(null);
-        }
-
-        if (rightInputSource?.gamepad) {
-          const btns = rightInputSource.gamepad.buttons;
-          const reloadDown = Boolean(btns[4]?.pressed || btns[5]?.pressed);
-          if (reloadDown && !prevReloadButtonDown) {
-            actions.reload();
-          }
-          prevReloadButtonDown = reloadDown;
+          actions.onHoverInteractable(null);
         }
         return;
       }

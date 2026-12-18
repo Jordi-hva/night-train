@@ -21,9 +21,9 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     baseDamage: 25,
     headshotMultiplier: 2.0,
     fireInterval: 0.26,
-    magSize: 12,
+    magSize: 10,
     reloadTime: 1.0,
-    range: 56,
+    range: 64,
     spread: 0.003,
   },
 };
@@ -50,7 +50,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
     id: 'shambler',
     label: 'Shambler',
     hp: 50,
-    speed: 1.55,
+    speed: 1.85,
     damage: 8,
     attackCooldown: 1.35,
     cashReward: 15,
@@ -64,7 +64,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
     id: 'runner',
     label: 'Runner',
     hp: 38,
-    speed: 2.6,
+    speed: 2.75,
     damage: 6,
     attackCooldown: 0.95,
     cashReward: 20,
@@ -78,7 +78,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
     id: 'brute',
     label: 'Brute',
     hp: 135,
-    speed: 1.15,
+    speed: 1.3,
     damage: 14,
     attackCooldown: 1.7,
     cashReward: 35,
@@ -170,10 +170,27 @@ export const CART_CONFIG = {
   maxCartHp: 200,
   maxPlayerHp: 100,
   zombieStopX: 1.34,
-  spawnDistMin: 34,
-  spawnDistMax: 41,
+  spawnDistMin: 44,
+  spawnDistMax: 51,
   driveDuration: 3.5,
   driveMaxSpeed: 24,
+} as const;
+
+export const AMMO_BOX_CONFIG = {
+  localX: 0,
+  localY: CART_CONFIG.deckY,
+  localZ: 1.38,
+  refillRate: 2.0, // bullets per second
+  interactRadius: 0.28,
+} as const;
+
+export const BELT_CONFIG = {
+  dropBelowHead: 0.56,
+  yawThresholdRad: 0.62, // ~35 deg glance deadzone before belt follows
+  yawDampSpeed: 7.0,
+  magGrabRadius: 0.19,
+  holsterGrabRadius: 0.25,
+  gunMagWellRadius: 0.2,
 } as const;
 
 export const COLORS = {
@@ -195,10 +212,10 @@ export const COLORS = {
   vrLaser: 0x58c4dd,
 } as const;
 
-// Closer default dark fog so un-upgraded sides only see ~12-14m clearly
-export const FOG_DENSITY = 0.105;
+// Extreme fog: very close starting visibility (~8-10m), expanding up to ~36m at Lv 3
+export const FOG_DENSITY = 0.155;
 
-export const LANTERN_FOG_SCALES = [1.0, 0.78, 0.62, 0.5] as const;
+export const LANTERN_FOG_SCALES = [1.0, 0.68, 0.44, 0.27] as const;
 
 export const FOG_UNIFORMS = {
   uLeftFogScale: { value: 1.0 },

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  AMMO_BOX_CONFIG,
   CART_CONFIG,
   COLORS,
   FOG_UNIFORMS,
@@ -40,6 +41,8 @@ interface ShopButtonSlot {
 export interface WorldController {
   cartGroup: THREE.Group;
   interactables: THREE.Object3D[];
+  ammoRefillAnchor: THREE.Object3D;
+  setAmmoBoxHighlight: (highlighted: boolean, refilling: boolean) => void;
   update: (dt: number, state: GameState) => void;
   setHoveredInteractable: (obj: THREE.Object3D | null) => void;
   getInteractPrompt: (obj: THREE.Object3D | null, state: GameState) => string | null;
@@ -47,7 +50,7 @@ export interface WorldController {
   dispose: () => void;
 }
 
-const SCROLL_SPAN = 120;
+const SCROLL_SPAN = 144;
 const HALF_SPAN = SCROLL_SPAN * 0.5;
 const _dummy = new THREE.Object3D();
 
@@ -67,20 +70,20 @@ export function createWorld(scene: THREE.Scene): WorldController {
   };
 
   // --- Static Ground & Night Track Bed ---
-  const groundGeo = trackDisposable(new THREE.PlaneGeometry(240, 240));
+  const groundGeo = trackDisposable(new THREE.PlaneGeometry(260, 260));
   const groundMat = makeLambert(COLORS.ground);
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = 0;
   scene.add(ground);
 
-  const ballastGeo = trackDisposable(new THREE.BoxGeometry(2.8, 0.04, 150));
+  const ballastGeo = trackDisposable(new THREE.BoxGeometry(2.8, 0.04, 170));
   const ballastMat = makeLambert(COLORS.ballast);
   const ballast = new THREE.Mesh(ballastGeo, ballastMat);
   ballast.position.set(0, 0.02, 0);
   scene.add(ballast);
 
-  const railGeo = trackDisposable(new THREE.BoxGeometry(0.08, 0.09, 150));
+  const railGeo = trackDisposable(new THREE.BoxGeometry(0.08, 0.09, 170));
   const railMat = makeLambert(COLORS.railSteel);
   const leftRail = new THREE.Mesh(railGeo, railMat);
   leftRail.position.set(-0.72, 0.085, 0);
@@ -297,24 +300,147 @@ export function createWorld(scene: THREE.Scene): WorldController {
     cartGroup.add(endTop);
   }
 
-  // Basic Corner Lantern Posts (no downward light rays; per-side upgrade visuals)
+  // Corner Lantern Posts with 4 progressive upgrade tiers (no downward light rays)
   const lanternPostGeo = trackDisposable(new THREE.BoxGeometry(0.09, 1.38, 0.09));
-  const lanternCapGeo = trackDisposable(new THREE.ConeGeometry(0.13, 0.12, 4));
-  const lanternBulbGeo = trackDisposable(new THREE.BoxGeometry(0.11, 0.15, 0.11));
-  const lanternCollarGeo = trackDisposable(new THREE.BoxGeometry(0.17, 0.05, 0.17));
-
-  const leftLanternBulbMat = trackDisposable(
-    new THREE.MeshBasicMaterial({ color: 0xe69535 }),
-  );
-  const rightLanternBulbMat = trackDisposable(
-    new THREE.MeshBasicMaterial({ color: 0xe69535 }),
-  );
   const brassMat = makeLambert(0xb48436);
 
-  const leftLanternBulbs: THREE.Mesh[] = [];
-  const rightLanternBulbs: THREE.Mesh[] = [];
-  const leftLanternCollars: THREE.Mesh[] = [];
-  const rightLanternCollars: THREE.Mesh[] = [];
+  const leftLanternBulbMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0xe89b2d }),
+  );
+  const rightLanternBulbMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0xe89b2d }),
+  );
+  const lensGlowMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  );
+
+  // Tier 0 geometries (basic small box + cap)
+  const t0BulbGeo = trackDisposable(new THREE.BoxGeometry(0.11, 0.15, 0.11));
+  const t0CapGeo = trackDisposable(new THREE.ConeGeometry(0.13, 0.11, 4));
+
+  // Tier 1 geometries (larger 2x3 paned lantern)
+  const t1BaseGeo = trackDisposable(new THREE.BoxGeometry(0.21, 0.03, 0.21));
+  const t1CoreGeo = trackDisposable(new THREE.BoxGeometry(0.17, 0.24, 0.17));
+  const t1CapGeo = trackDisposable(new THREE.ConeGeometry(0.18, 0.12, 4));
+  const t1CornerPostGeo = trackDisposable(new THREE.BoxGeometry(0.022, 0.25, 0.022));
+  const t1VBarGeo = trackDisposable(new THREE.BoxGeometry(0.014, 0.24, 0.014));
+  const t1HRingGeo = trackDisposable(new THREE.BoxGeometry(0.19, 0.014, 0.19));
+
+  // Tier 2 & 3 geometries (larger 3x4 paned lantern + round lenses on Tier 3)
+  const t2BaseGeo = trackDisposable(new THREE.BoxGeometry(0.27, 0.035, 0.27));
+  const t2CoreGeo = trackDisposable(new THREE.BoxGeometry(0.22, 0.32, 0.22));
+  const t2CollarGeo = trackDisposable(new THREE.BoxGeometry(0.25, 0.03, 0.25));
+  const t2CapGeo = trackDisposable(new THREE.ConeGeometry(0.23, 0.14, 4));
+  const t2CornerPostGeo = trackDisposable(new THREE.BoxGeometry(0.024, 0.33, 0.024));
+  const t2VBarGeo = trackDisposable(new THREE.BoxGeometry(0.014, 0.32, 0.014));
+  const t2HRingGeo = trackDisposable(new THREE.BoxGeometry(0.245, 0.014, 0.245));
+  const t3BezelGeo = trackDisposable(new THREE.CylinderGeometry(0.082, 0.082, 0.018, 12));
+  const t3LensGeo = trackDisposable(new THREE.CylinderGeometry(0.064, 0.072, 0.026, 12));
+
+  const buildLanternTiers = (bulbMat: THREE.MeshBasicMaterial): THREE.Group[] => {
+    // Tier 0: small, simple yellow lantern
+    const t0 = new THREE.Group();
+    const t0Bulb = new THREE.Mesh(t0BulbGeo, bulbMat);
+    t0Bulb.position.y = 0.075;
+    const t0Cap = new THREE.Mesh(t0CapGeo, trimMat);
+    t0Cap.rotation.y = Math.PI / 4;
+    t0Cap.position.y = 0.185;
+    t0.add(t0Bulb, t0Cap);
+
+    // Tier 1: slightly larger, 2x3 panes per side
+    const t1 = new THREE.Group();
+    const t1Base = new THREE.Mesh(t1BaseGeo, trimMat);
+    const t1Core = new THREE.Mesh(t1CoreGeo, bulbMat);
+    t1Core.position.y = 0.13;
+    const t1Cap = new THREE.Mesh(t1CapGeo, trimMat);
+    t1Cap.rotation.y = Math.PI / 4;
+    t1Cap.position.y = 0.305;
+    t1.add(t1Base, t1Core, t1Cap);
+
+    for (const cx of [-0.088, 0.088]) {
+      for (const cz of [-0.088, 0.088]) {
+        const cp = new THREE.Mesh(t1CornerPostGeo, trimMat);
+        cp.position.set(cx, 0.13, cz);
+        t1.add(cp);
+      }
+    }
+    for (const s of [-0.088, 0.088]) {
+      const vz = new THREE.Mesh(t1VBarGeo, trimMat);
+      vz.position.set(0, 0.13, s);
+      const vx = new THREE.Mesh(t1VBarGeo, trimMat);
+      vx.position.set(s, 0.13, 0);
+      t1.add(vz, vx);
+    }
+    for (const ry of [0.09, 0.17]) {
+      const ring = new THREE.Mesh(t1HRingGeo, trimMat);
+      ring.position.y = ry;
+      t1.add(ring);
+    }
+
+    // Helper for Tier 2 & 3 3x4 paned lantern body
+    const make3x4Body = (includeLenses: boolean) => {
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(t2BaseGeo, trimMat);
+      const core = new THREE.Mesh(t2CoreGeo, bulbMat);
+      core.position.y = 0.17;
+      const collar = new THREE.Mesh(t2CollarGeo, brassMat);
+      collar.position.y = 0.34;
+      const cap = new THREE.Mesh(t2CapGeo, trimMat);
+      cap.rotation.y = Math.PI / 4;
+      cap.position.y = 0.415;
+      g.add(base, core, collar, cap);
+
+      for (const cx of [-0.114, 0.114]) {
+        for (const cz of [-0.114, 0.114]) {
+          const cp = new THREE.Mesh(t2CornerPostGeo, trimMat);
+          cp.position.set(cx, 0.17, cz);
+          g.add(cp);
+        }
+      }
+      // 2 inner vertical mullions per side -> 3 columns
+      for (const s of [-0.114, 0.114]) {
+        for (const offset of [-0.038, 0.038]) {
+          const vz = new THREE.Mesh(t2VBarGeo, trimMat);
+          vz.position.set(offset, 0.17, s);
+          const vx = new THREE.Mesh(t2VBarGeo, trimMat);
+          vx.position.set(s, 0.17, offset);
+          g.add(vz, vx);
+        }
+      }
+      // 3 horizontal bars -> 4 rows
+      for (const ry of [0.09, 0.17, 0.25]) {
+        const ring = new THREE.Mesh(t2HRingGeo, trimMat);
+        ring.position.y = ry;
+        g.add(ring);
+      }
+
+      if (includeLenses) {
+        const faces: Array<{ pos: [number, number, number]; rot: [number, number, number] }> = [
+          { pos: [0, 0.17, 0.116], rot: [Math.PI / 2, 0, 0] },
+          { pos: [0, 0.17, -0.116], rot: [Math.PI / 2, 0, 0] },
+          { pos: [0.116, 0.17, 0], rot: [0, 0, Math.PI / 2] },
+          { pos: [-0.116, 0.17, 0], rot: [0, 0, Math.PI / 2] },
+        ];
+        for (const f of faces) {
+          const bezel = new THREE.Mesh(t3BezelGeo, brassMat);
+          bezel.position.set(f.pos[0], f.pos[1], f.pos[2]);
+          bezel.rotation.set(f.rot[0], f.rot[1], f.rot[2]);
+          const lens = new THREE.Mesh(t3LensGeo, lensGlowMat);
+          lens.position.set(f.pos[0], f.pos[1], f.pos[2]);
+          lens.rotation.set(f.rot[0], f.rot[1], f.rot[2]);
+          g.add(bezel, lens);
+        }
+      }
+      return g;
+    };
+
+    const t2 = make3x4Body(false);
+    const t3 = make3x4Body(true);
+    return [t0, t1, t2, t3];
+  };
+
+  const leftLanternTiers: THREE.Group[][] = [];
+  const rightLanternTiers: THREE.Group[][] = [];
 
   for (const lx of [-halfW + 0.06, halfW - 0.06]) {
     const isLeft = lx < 0;
@@ -323,30 +449,22 @@ export function createWorld(scene: THREE.Scene): WorldController {
       post.position.set(lx, deckY + 0.69, lz);
       cartGroup.add(post);
 
-      const bulb = new THREE.Mesh(
-        lanternBulbGeo,
+      const anchor = new THREE.Group();
+      anchor.position.set(lx, deckY + 1.38, lz);
+      cartGroup.add(anchor);
+
+      const tiers = buildLanternTiers(
         isLeft ? leftLanternBulbMat : rightLanternBulbMat,
       );
-      bulb.position.set(lx, deckY + 1.44, lz);
-      cartGroup.add(bulb);
-
-      const cap = new THREE.Mesh(lanternCapGeo, trimMat);
-      cap.rotation.y = Math.PI / 4;
-      cap.position.set(lx, deckY + 1.56, lz);
-      cartGroup.add(cap);
-
-      // Subtle brass upgrade housing collar visible once upgraded on that side
-      const collar = new THREE.Mesh(lanternCollarGeo, brassMat);
-      collar.position.set(lx, deckY + 1.36, lz);
-      collar.visible = false;
-      cartGroup.add(collar);
+      for (let t = 0; t < tiers.length; t++) {
+        tiers[t].visible = t === 0;
+        anchor.add(tiers[t]);
+      }
 
       if (isLeft) {
-        leftLanternBulbs.push(bulb);
-        leftLanternCollars.push(collar);
+        leftLanternTiers.push(tiers);
       } else {
-        rightLanternBulbs.push(bulb);
-        rightLanternCollars.push(collar);
+        rightLanternTiers.push(tiers);
       }
     }
   }
@@ -419,6 +537,76 @@ export function createWorld(scene: THREE.Scene): WorldController {
   leverHitbox.userData.interactAction = 'nextWave' satisfies WorldInteractAction;
   leverPivot.add(leverHitbox);
   interactables.push(leverHitbox);
+
+  // --- Rear Ammo Bench & Standard Ammo Box (with room for future ammo types) ---
+  const ammoBenchGroup = new THREE.Group();
+  ammoBenchGroup.position.set(
+    AMMO_BOX_CONFIG.localX,
+    AMMO_BOX_CONFIG.localY,
+    AMMO_BOX_CONFIG.localZ,
+  );
+  cartGroup.add(ammoBenchGroup);
+
+  const benchLegsGeo = trackDisposable(new THREE.BoxGeometry(0.08, 0.56, 0.08));
+  for (const bx of [-0.5, 0.5]) {
+    for (const bz of [-0.14, 0.14]) {
+      const leg = new THREE.Mesh(benchLegsGeo, trimMat);
+      leg.position.set(bx, 0.28, bz);
+      ammoBenchGroup.add(leg);
+    }
+  }
+  const benchTop = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.16, 0.06, 0.38)),
+    deckMat,
+  );
+  benchTop.position.set(0, 0.58, 0);
+  ammoBenchGroup.add(benchTop);
+
+  // Reserved left & right trays for future special ammo crates
+  const reservePadMat = makeLambert(0x1f2633);
+  const reservePadGeo = trackDisposable(new THREE.BoxGeometry(0.28, 0.015, 0.26));
+  for (const rx of [-0.38, 0.38]) {
+    const pad = new THREE.Mesh(reservePadGeo, reservePadMat);
+    pad.position.set(rx, 0.618, 0);
+    ammoBenchGroup.add(pad);
+  }
+
+  // Olive-steel standard ammo crate in center
+  const oliveMat = makeLambert(0x4a5b3c);
+  const ammoCrate = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.32, 0.18, 0.26)),
+    oliveMat,
+  );
+  ammoCrate.position.set(0, 0.7, 0);
+  ammoBenchGroup.add(ammoCrate);
+
+  const crateClasp = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.1, 0.06, 0.02)),
+    brassMat,
+  );
+  crateClasp.position.set(0, 0.72, -0.135);
+  ammoBenchGroup.add(crateClasp);
+
+  // Open Refill Cradle + visual proximity/refill ring
+  const ammoRefillAnchor = new THREE.Object3D();
+  ammoRefillAnchor.position.set(0, 0.84, 0);
+  ammoBenchGroup.add(ammoRefillAnchor);
+
+  const ammoRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0x64748b,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const ammoCradleRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.065, 0.085, 16)),
+    ammoRingMat,
+  );
+  ammoCradleRing.rotation.x = -Math.PI / 2;
+  ammoCradleRing.position.set(0, 0.795, 0);
+  ammoBenchGroup.add(ammoCradleRing);
 
   // --- 3D In-Cart Floating Shop Board (only shop UI for both Desktop & VR) ---
   const shopGroup = new THREE.Group();
@@ -617,11 +805,24 @@ export function createWorld(scene: THREE.Scene): WorldController {
     return `Buy ${cfg.label} · $${cost} [Click / E]`;
   };
 
-  const lanternGlowPalette = [0xe69535, 0xffbe55, 0xffdb82, 0xfff0b8];
+  const lanternGlowPalette = [0xe89b2d, 0xffcf6e, 0xfff1d6, 0xfffdf6];
 
   return {
     cartGroup,
     interactables,
+    ammoRefillAnchor,
+    setAmmoBoxHighlight(highlighted: boolean, refilling: boolean) {
+      if (refilling) {
+        ammoRingMat.color.setHex(0x34d399);
+        ammoRingMat.opacity = 0.92;
+      } else if (highlighted) {
+        ammoRingMat.color.setHex(0xfbbf24);
+        ammoRingMat.opacity = 0.88;
+      } else {
+        ammoRingMat.color.setHex(0x64748b);
+        ammoRingMat.opacity = 0.4;
+      }
+    },
     setHoveredInteractable(obj: THREE.Object3D | null) {
       if (hoveredObject !== obj) {
         hoveredObject = obj;
@@ -651,20 +852,22 @@ export function createWorld(scene: THREE.Scene): WorldController {
         dt,
       );
 
-      // Update per-side lantern visual appearance without adding light rays
+      // Swap progressive 3D lantern tiers & glow whiteness per side
       const leftLvl = Math.min(3, state.upgrades.leftLantern);
       const rightLvl = Math.min(3, state.upgrades.rightLantern);
       leftLanternBulbMat.color.setHex(lanternGlowPalette[leftLvl]);
       rightLanternBulbMat.color.setHex(lanternGlowPalette[rightLvl]);
-      const leftScale = 1 + leftLvl * 0.12;
-      const rightScale = 1 + rightLvl * 0.12;
-      for (let i = 0; i < leftLanternBulbs.length; i++) {
-        leftLanternBulbs[i].scale.setScalar(leftScale);
-        leftLanternCollars[i].visible = leftLvl > 0;
+      for (let i = 0; i < leftLanternTiers.length; i++) {
+        const tiers = leftLanternTiers[i];
+        for (let t = 0; t < tiers.length; t++) {
+          tiers[t].visible = t === leftLvl;
+        }
       }
-      for (let i = 0; i < rightLanternBulbs.length; i++) {
-        rightLanternBulbs[i].scale.setScalar(rightScale);
-        rightLanternCollars[i].visible = rightLvl > 0;
+      for (let i = 0; i < rightLanternTiers.length; i++) {
+        const tiers = rightLanternTiers[i];
+        for (let t = 0; t < tiers.length; t++) {
+          tiers[t].visible = t === rightLvl;
+        }
       }
 
       // Visibility & ready strip state
