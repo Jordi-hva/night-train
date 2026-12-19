@@ -74,7 +74,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.022,
     auto: false,
     range: 64,
-    magSize: 10,
+    magSize: 20,
     reloadTime: 1.0,
   },
   smg: {
@@ -91,7 +91,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.048,
     auto: true,
     range: 48,
-    magSize: 10,
+    magSize: 20,
     reloadTime: 1.0,
   },
   carbine: {
@@ -110,7 +110,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.015,
     auto: false,
     range: 72,
-    magSize: 10,
+    magSize: 20,
     reloadTime: 1.0,
   },
   rifle: {
@@ -127,7 +127,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.022,
     auto: true,
     range: 68,
-    magSize: 10,
+    magSize: 20,
     reloadTime: 1.0,
   },
   lmg: {
@@ -144,7 +144,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.041,
     auto: true,
     range: 60,
-    magSize: 10,
+    magSize: 20,
     reloadTime: 1.0,
   },
   sniper: {
@@ -161,7 +161,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0,
     auto: false,
     range: 95,
-    magSize: 10,
+    magSize: 20,
     reloadTime: 1.0,
   },
   shotgun: {
@@ -178,7 +178,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.036,
     auto: false,
     range: 38,
-    magSize: 10,
+    magSize: 20,
     reloadTime: 1.0,
   },
 };
@@ -245,25 +245,25 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   },
 };
 
-export type MagCapacity = 10 | 20 | 30 | 50 | 100;
+export type MagCapacity = 20 | 30 | 50 | 100;
 
 export interface MagTierConfig {
   capacity: MagCapacity;
   label: string;
   price: number;
   rarity: Rarity;
+  spawnWeight: number;
   scrapRefund: number;
 }
 
 export const MAG_TIERS: Record<MagCapacity, MagTierConfig> = {
-  10: { capacity: 10, label: '10-Rd Clip', price: 1, rarity: 'common', scrapRefund: 5 },
-  20: { capacity: 20, label: '20-Rd Ext', price: 1, rarity: 'common', scrapRefund: 11 },
-  30: { capacity: 30, label: '30-Rd Long', price: 1, rarity: 'rare', scrapRefund: 18 },
-  50: { capacity: 50, label: '50-Rd Quad', price: 1, rarity: 'veryRare', scrapRefund: 32 },
-  100: { capacity: 100, label: '100-Rd Drum', price: 1, rarity: 'veryRare', scrapRefund: 64 },
+  20: { capacity: 20, label: '20-Rd Mag', price: 1, rarity: 'common', spawnWeight: 20, scrapRefund: 11 },
+  30: { capacity: 30, label: '30-Rd Long', price: 1, rarity: 'common', spawnWeight: 8, scrapRefund: 18 },
+  50: { capacity: 50, label: '50-Rd Drum', price: 1, rarity: 'veryRare', spawnWeight: 2.5, scrapRefund: 32 },
+  100: { capacity: 100, label: '100-Rd Double', price: 1, rarity: 'veryRare', spawnWeight: 1.5, scrapRefund: 64 },
 };
 
-export const MAG_CAPACITIES: MagCapacity[] = [10, 20, 30, 50, 100];
+export const MAG_CAPACITIES: MagCapacity[] = [20, 30, 50, 100];
 
 export type AttachmentId =
   | 'laser'
@@ -618,11 +618,11 @@ export function applyDirectionalFog(mat: THREE.Material): void {
           if (uFlashActive > 0.5) {
             vec3 ntToFrag = vNtWorldPos - uFlashOrigin;
             float ntDist = length(ntToFrag);
-            if (ntDist > 0.1 && ntDist < 30.0) {
+            if (ntDist > 0.1 && ntDist < 28.0) {
               float ntCos = dot(ntToFrag / ntDist, uFlashDir);
-              float ntCone = smoothstep(0.84, 0.96, ntCos);
-              float ntRange = 1.0 - smoothstep(14.0, 30.0, ntDist);
-              ntFlashBoost = ntCone * ntRange * 0.62;
+              float ntCone = smoothstep(0.955, 0.980, ntCos);
+              float ntRange = 1.0 - smoothstep(13.0, 28.0, ntDist);
+              ntFlashBoost = ntCone * ntRange * 0.68;
             }
           }
           float ntDensity = fogDensity * ntSideScale * (1.0 - ntFlashBoost);

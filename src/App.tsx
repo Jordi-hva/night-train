@@ -308,7 +308,9 @@ export default function App() {
             <div className="pointer-events-none hidden md:block absolute bottom-4 left-1/2 -translate-x-1/2 z-10 text-xs text-slate-400 bg-[#0b1120]/80 border border-slate-800 rounded-md px-3 py-1.5 whitespace-nowrap">
               {hud.phase === 'shop'
                 ? 'WASD Walk · Aim at 3D Shop Board or Red Lever · Press E or Left-Click'
-                : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot'}
+                : hud.overdriveReady
+                  ? 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · O Overdrive'
+                  : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · Overdrive Cooling'}
             </div>
           )}
         </>

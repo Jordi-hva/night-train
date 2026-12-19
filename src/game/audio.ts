@@ -703,6 +703,47 @@ class NightTrainAudio {
     clack(0, 165);
     clack(0.07, 135);
   }
+
+  public playOverdrive(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Loud pressurized steam/turbine surge
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(280, now);
+    bp.frequency.exponentialRampToValueAtTime(1600, now + 0.9);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 2.1);
+    bp.Q.value = 1.4;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.01, now);
+    ng.gain.linearRampToValueAtTime(0.32, now + 0.25);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 2.2);
+    n.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    n.start(now, 0, 2.25);
+
+    // Heavy engine rev-up drone
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(62, now);
+    osc.frequency.exponentialRampToValueAtTime(175, now + 0.85);
+    osc.frequency.exponentialRampToValueAtTime(92, now + 1.9);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(340, now);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.26, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 2.0);
+    osc.connect(lp);
+    lp.connect(og);
+    og.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 2.05);
+  }
 }
 
 export const audio = new NightTrainAudio();

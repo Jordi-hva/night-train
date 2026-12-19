@@ -79,6 +79,7 @@ const _slotPos = new THREE.Vector3();
 const _magWellPos = new THREE.Vector3();
 const _ammoBoxPos = new THREE.Vector3();
 const _scrapPos = new THREE.Vector3();
+const _leverPos = new THREE.Vector3();
 const _bayonetTip = new THREE.Vector3();
 const _flashOrigin = new THREE.Vector3();
 const _flashDir = new THREE.Vector3();
@@ -183,6 +184,7 @@ export function createGameEngine(
     gameState.waveSpawnedZombies = 0;
     gameState.waveSpawnTimer = 0.4;
     gameState.driveSpeed = 0;
+    gameState.overdriveActiveDrive = false;
     gameState.truckDispatched = false;
     gameState.hoveredPrompt = null;
     audio.setWindIntensity(0.15);
@@ -416,12 +418,35 @@ export function createGameEngine(
     gameState.phase = 'driving';
     gameState.driveTimer = 0;
     gameState.driveSpeed = 0;
+    gameState.overdriveActiveDrive = false;
     gameState.hoveredPrompt = null;
     railClackAccum = 0;
     if (!gameState.inVR) {
       gameState.ammo = gameState.magSize;
     }
     audio.playRailClack(0.5);
+    emitHudNow();
+  };
+
+  const triggerOverdrive = () => {
+    if (gameState.phase !== 'wave') return;
+    if (gameState.overdriveCooldownWaves > 0) {
+      audio.playErrorBuzz();
+      return;
+    }
+    // Skip remaining zombies (no unharvested cash earned) and skip the trader truck!
+    zombies.clearAll(gameState);
+    world.resetTruck();
+    gameState.truckDispatched = false;
+    gameState.overdriveCooldownWaves = 1;
+    gameState.overdriveActiveDrive = true;
+    gameState.phase = 'driving';
+    gameState.driveTimer = 0;
+    gameState.driveSpeed = 0;
+    gameState.hoveredPrompt = null;
+    railClackAccum = 0;
+    audio.playOverdrive();
+    audio.playRailClack(0.95);
     emitHudNow();
   };
 
@@ -438,7 +463,8 @@ export function createGameEngine(
     | { kind: 'belt'; slot: BeltMagSlot; dist: number }
     | { kind: 'holster'; slot: HolsterSlot; dist: number }
     | { kind: 'ammobox'; ammoType: AmmoTypeId; loc: MagLocation; dist: number }
-    | { kind: 'scrap'; dist: number };
+    | { kind: 'scrap'; dist: number }
+    | { kind: 'overdriveLever'; dist: number };
 
   const resolveHandTarget = (
     hand: HandSide,
@@ -568,6 +594,15 @@ export function createGameEngine(
       }
     }
 
+    // 6. Front Overdrive Throttle Lever (grip grab in VR even while holding a gun!)
+    if (gameState.phase === 'wave' && gameState.overdriveCooldownWaves === 0) {
+      world.leverAnchor.getWorldPosition(_leverPos);
+      const d = handPos.distanceTo(_leverPos);
+      if (d <= 0.52) {
+        consider({ kind: 'overdriveLever', dist: d });
+      }
+    }
+
     return best;
   };
 
@@ -677,6 +712,11 @@ export function createGameEngine(
       return;
     }
 
+    if (target.kind === 'overdriveLever') {
+      triggerOverdrive();
+      return;
+    }
+
     if (target.kind === 'scrap') {
       const existing = getMagAtLocation(gameState, 'scrap');
       if (heldMag) {
@@ -765,6 +805,11 @@ export function createGameEngine(
         (rightTarget?.kind === 'quickAmmoSwap' && rightTarget.ammoType === def.type);
       world.setAmmoBoxHighlight(handNearBox, anyRefilling, def.type, quickNearBox);
     }
+
+    const handNearLever =
+      leftTarget?.kind === 'overdriveLever' ||
+      rightTarget?.kind === 'overdriveLever';
+    world.setLeverOverdriveHighlight(handNearLever);
 
     const handNearScrap =
       leftTarget?.kind === 'scrap' || rightTarget?.kind === 'scrap';
@@ -1002,41 +1047,63 @@ export function createGameEngine(
       tipOk = true;
     }
 
-    let hitId = -1;
-    let bestDist = desktopForward ? 2.4 : 0.72;
+    let hitZombie: (typeof gameState.zombies)[number] | null = null;
+    let bestDist = desktopForward ? 2.6 : 0.85;
     let isHead = false;
 
     for (let i = 0; i < gameState.zombies.length; i++) {
       const z = gameState.zombies[i];
       if (z.state === 'dying') continue;
-      _zombiePos.set(z.x, 1.1, z.z);
-      const d = desktopForward
-        ? _zombiePos.distanceTo(camera.position)
-        : _zombiePos.distanceTo(_bayonetTip);
-      if (d < bestDist) {
-        bestDist = d;
-        hitId = z.id;
-        isHead = _bayonetTip.y >= 1.35;
+      if (desktopForward) {
+        _zombiePos.set(z.x - camera.position.x, 0, z.z - camera.position.z);
+        const horizDist = _zombiePos.length();
+        if (horizDist >= bestDist || horizDist < 0.01) continue;
+        _zombiePos.normalize();
+        const fwdDot =
+          _zombiePos.x * desktopForward.x + _zombiePos.z * desktopForward.z;
+        if (fwdDot < 0.35) continue;
+        bestDist = horizDist;
+        hitZombie = z;
+        isHead = desktopForward.y > -0.05;
+      } else {
+        // Horizontal XZ distance + generous vertical body envelope (0.25m..2.15m)
+        if (_bayonetTip.y < 0.25 || _bayonetTip.y > 2.15) continue;
+        const dx = z.x - _bayonetTip.x;
+        const dz = z.z - _bayonetTip.z;
+        const dXZ = Math.hypot(dx, dz);
+        if (dXZ < bestDist) {
+          bestDist = dXZ;
+          hitZombie = z;
+          isHead = _bayonetTip.y >= 1.32;
+        }
       }
     }
 
     if (desktopForward) {
       // On PC V press always animate the stab lunge
       weapons.triggerBayonetJab(gun.id);
-      gun.meleeCooldown = 0.48;
+      gun.meleeCooldown = 0.45;
       audio.playBayonetHit();
     }
 
-    if (hitId > 0) {
+    if (hitZombie) {
       if (!desktopForward) {
         weapons.triggerBayonetJab(gun.id);
-        gun.meleeCooldown = 0.48;
+        gun.meleeCooldown = 0.45;
         audio.playBayonetHit();
       }
       const meleeDmg = isHead ? 20 : 14;
-      const res = zombies.damageZombie(gameState, hitId, meleeDmg, isHead);
-      damageNumbers.spawn(_bayonetTip, meleeDmg, 'melee', isHead);
-      weapons.spawnSparks(_bayonetTip, isHead ? 0xffe066 : 0xe2e8f0, 6);
+      const res = zombies.damageZombie(gameState, hitZombie.id, meleeDmg, isHead);
+      // Slight melee knockback away from cart
+      const pushDir = hitZombie.side === 'left' ? -1 : 1;
+      hitZombie.x += pushDir * 0.22;
+
+      const fxPos = desktopForward
+        ? _zombiePos.set(hitZombie.x, isHead ? 1.58 : 1.15, hitZombie.z)
+        : _bayonetTip;
+      damageNumbers.spawn(fxPos, meleeDmg, 'melee', isHead);
+      weapons.spawnSparks(fxPos, isHead ? 0xfacc15 : 0xef4444, 10);
+      weapons.spawnSlashArc(fxPos, camera.position, isHead);
       if (res.killed) audio.playZombiePop();
       dirtyHud = true;
     }
@@ -1080,6 +1147,7 @@ export function createGameEngine(
       reload,
       interactWithObject,
       startNextWave,
+      triggerOverdrive,
       selectWeaponByIndex(idx) {
         const gun = gameState.guns[idx];
         if (!gun) return;
@@ -1315,6 +1383,12 @@ export function createGameEngine(
 
         if (gameState.zombies.length === 0) {
           gameState.phase = 'shop';
+          if (gameState.overdriveCooldownWaves > 0) {
+            gameState.overdriveCooldownWaves = Math.max(
+              0,
+              gameState.overdriveCooldownWaves - 1,
+            );
+          }
           gameState.shopOffers = rollShopOffers(gameState);
           gameState.soldOffers = [false, false, false, false];
           audio.playRoundClear();
@@ -1331,11 +1405,18 @@ export function createGameEngine(
 
     if (gameState.phase === 'driving') {
       gameState.driveTimer += dt;
-      const t = Math.min(1, gameState.driveTimer / CART_CONFIG.driveDuration);
+      const driveDur = gameState.overdriveActiveDrive
+        ? 2.6
+        : CART_CONFIG.driveDuration;
+      const maxSpd = gameState.overdriveActiveDrive
+        ? CART_CONFIG.driveMaxSpeed * 1.45
+        : CART_CONFIG.driveMaxSpeed;
+      const t = Math.min(1, gameState.driveTimer / driveDur);
       const speedCurve = Math.sin(t * Math.PI);
-      gameState.driveSpeed =
-        CART_CONFIG.driveMaxSpeed * Math.pow(speedCurve, 0.72);
-      audio.setWindIntensity(0.2 + speedCurve * 0.8);
+      gameState.driveSpeed = maxSpd * Math.pow(speedCurve, 0.72);
+      audio.setWindIntensity(
+        (gameState.overdriveActiveDrive ? 0.35 : 0.2) + speedCurve * 0.8,
+      );
 
       railClackAccum += gameState.driveSpeed * dt;
       if (railClackAccum >= 7.2) {

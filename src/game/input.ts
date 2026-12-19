@@ -15,6 +15,7 @@ export interface GameActions {
   reload: () => void;
   interactWithObject: (obj: THREE.Object3D, vrHand?: HandSide) => boolean;
   startNextWave: () => void;
+  triggerOverdrive: () => void;
   selectWeaponByIndex: (idx: number) => void;
   cycleAmmoType: () => void;
   jabBayonet: () => void;
@@ -128,6 +129,8 @@ export function createInputManager(
       actions.cycleAmmoType();
     } else if (!e.repeat && e.code === 'KeyV' && !state.inVR) {
       actions.jabBayonet();
+    } else if (!e.repeat && e.code === 'KeyO' && !state.inVR) {
+      actions.triggerOverdrive();
     } else if (!e.repeat && e.code.startsWith('Digit') && !state.inVR) {
       const idx = Number(e.code.slice(5)) - 1;
       if (idx >= 0 && idx <= 6) {

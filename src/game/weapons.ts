@@ -29,6 +29,13 @@ interface SparkSlot {
   maxLife: number;
 }
 
+interface SlashSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+}
+
 interface MagVisual {
   capacity: MagCapacity;
   group: THREE.Group;
@@ -93,6 +100,7 @@ export interface WeaponSystem {
     colorHex?: number,
   ) => void;
   spawnSparks: (pos: THREE.Vector3, colorHex: number, count?: number) => void;
+  spawnSlashArc: (pos: THREE.Vector3, cameraOrPlayerPos: THREE.Vector3, isHead: boolean) => void;
   syncEquipmentAndBelt: (
     dt: number,
     state: GameState,
@@ -294,16 +302,18 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     holsterSlots.push({ slot: hd.slot, anchor, ring, ringMat });
   }
 
-  // --- Magazine Visual Meshes (sized 10/20/30/50/100, keyed by MagazineData.id) ---
+  // --- Magazine Visual Meshes (20 = 2x, 30 = 3x, 50 = single drum, 100 = double drum) ---
   const magVisuals = new Map<number, MagVisual>();
   const magBulletGeo = track(new THREE.BoxGeometry(0.016, 0.012, 0.024));
-  const magDrumGeo = track(new THREE.CylinderGeometry(0.029, 0.029, 0.038, 10));
+  const magSingleDrumGeo = track(new THREE.CylinderGeometry(0.044, 0.044, 0.044, 14));
+  const magSingleDrumRimGeo = track(new THREE.CylinderGeometry(0.048, 0.048, 0.01, 14));
+  const magDoubleDrumGeo = track(new THREE.CylinderGeometry(0.039, 0.039, 0.042, 12));
 
   const magMetalMat = track(
     new THREE.MeshLambertMaterial({ color: 0x3b4354, flatShading: true }),
   );
-  const magQuadMat = track(
-    new THREE.MeshLambertMaterial({ color: 0x475569, flatShading: true }),
+  const magDrumMat = track(
+    new THREE.MeshLambertMaterial({ color: 0x2a3140, flatShading: true }),
   );
   const magBaseMat = track(
     new THREE.MeshLambertMaterial({ color: 0x1b202b, flatShading: true }),
@@ -324,52 +334,73 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     const topBullet = new THREE.Mesh(magBulletGeo, topBulletMat);
     topBullet.position.set(0, 0.047, -0.002);
 
-    let bodyH = 0.088;
-    let bodyW = 0.024;
-    let bodyD = 0.035;
-    if (capacity === 20) bodyH = 0.128;
-    else if (capacity === 30) bodyH = 0.168;
-    else if (capacity === 50) {
-      bodyH = 0.186;
-      bodyW = 0.034;
-      bodyD = 0.04;
-    } else if (capacity === 100) {
-      bodyH = 0.096;
+    // Base 10-rd visual height reference = 0.072m -> 20-rd = 0.144m (2x), 30-rd = 0.216m (3x)
+    let bodyH = 0.144;
+    let bodyW = 0.025;
+    let bodyD = 0.036;
+    if (capacity === 30) {
+      bodyH = 0.216;
+      bodyW = 0.026;
+      bodyD = 0.038;
+    } else if (capacity === 50 || capacity === 100) {
+      bodyH = 0.082;
+      bodyW = 0.026;
+      bodyD = 0.036;
     }
 
     const bodyCenterY = 0.044 - bodyH * 0.5;
     const body = new THREE.Mesh(
       track(new THREE.BoxGeometry(bodyW, bodyH, bodyD)),
-      capacity === 50 ? magQuadMat : magMetalMat,
+      magMetalMat,
     );
     body.position.y = bodyCenterY;
-
-    const base = new THREE.Mesh(
-      track(new THREE.BoxGeometry(bodyW + 0.008, 0.014, bodyD + 0.008)),
-      magBaseMat,
-    );
-    base.position.y = 0.044 - bodyH - 0.005;
-    group.add(body, base, topBullet);
+    group.add(body, topBullet);
 
     let fillTopY = 0.036;
-    let fillFullHeight = Math.max(0.06, bodyH - 0.02);
+    let fillFullHeight = Math.max(0.06, bodyH - 0.018);
     let fillZ = bodyD * 0.5 + 0.002;
 
-    if (capacity === 100) {
-      for (const dx of [-0.027, 0.027]) {
-        const drum = new THREE.Mesh(magDrumGeo, magBaseMat);
+    if (capacity === 20 || capacity === 30) {
+      const base = new THREE.Mesh(
+        track(new THREE.BoxGeometry(bodyW + 0.008, 0.014, bodyD + 0.008)),
+        magBaseMat,
+      );
+      base.position.y = 0.044 - bodyH - 0.005;
+      group.add(base);
+    } else if (capacity === 50) {
+      // Single centered cylindrical drum mag
+      const drum = new THREE.Mesh(magSingleDrumGeo, magDrumMat);
+      drum.rotation.x = Math.PI / 2;
+      drum.position.set(0, -0.068, 0);
+      const rim = new THREE.Mesh(magSingleDrumRimGeo, magBaseMat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(0, -0.068, 0.018);
+      group.add(drum, rim);
+      fillTopY = 0.034;
+      fillFullHeight = 0.125;
+      fillZ = 0.026;
+    } else {
+      // 100-rd double saddle drum mag
+      for (const dx of [-0.035, 0.035]) {
+        const drum = new THREE.Mesh(magDoubleDrumGeo, magDrumMat);
         drum.rotation.x = Math.PI / 2;
         drum.position.set(dx, -0.068, 0);
         group.add(drum);
       }
-      fillTopY = 0.036;
-      fillFullHeight = 0.105;
-      fillZ = 0.022;
+      const bridge = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.056, 0.028, 0.04)),
+        magBaseMat,
+      );
+      bridge.position.set(0, -0.046, 0);
+      group.add(bridge);
+      fillTopY = 0.034;
+      fillFullHeight = 0.12;
+      fillZ = 0.024;
     }
 
-    const fillMat = track(new THREE.MeshBasicMaterial({ color: 0x34d399 }));
+    const fillMat = track(new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
     const fillBar = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.008, fillFullHeight, 0.008)),
+      track(new THREE.BoxGeometry(0.009, fillFullHeight, 0.009)),
       fillMat,
     );
     fillBar.position.set(0, fillTopY - fillFullHeight * 0.5, fillZ);
@@ -431,6 +462,27 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     });
   }
   let nextSparkIdx = 0;
+
+  // --- Pooled Bayonet Slash Arcs (crisp low-poly crescent hit feedback) ---
+  const slashPool: SlashSlot[] = [];
+  const slashGeo = track(new THREE.RingGeometry(0.18, 0.34, 12, 1, -0.95, 1.9));
+  for (let i = 0; i < 6; i++) {
+    const mat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthTest: false,
+      }),
+    );
+    const mesh = new THREE.Mesh(slashGeo, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 15;
+    scene.add(mesh);
+    slashPool.push({ mesh, mat, life: 0, maxLife: 0.18 });
+  }
+  let nextSlashIdx = 0;
 
   let mode: 'desktop' | 'vr' = 'desktop';
   let desktopCameraRef: THREE.Camera | null = null;
@@ -575,7 +627,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     getBayonetTipWorldPosition(gunId: number, out: THREE.Vector3): boolean {
       const rig = gunRigs.get(gunId);
       if (!rig) return false;
-      rig.root.updateWorldMatrix(true, false);
+      rig.root.updateWorldMatrix(true, true);
       rig.bayonetTip.getWorldPosition(out);
       return true;
     },
@@ -694,6 +746,19 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         slot.maxLife = slot.life;
         slot.mesh.visible = true;
       }
+    },
+
+    spawnSlashArc(pos: THREE.Vector3, viewerPos: THREE.Vector3, isHead: boolean) {
+      const slot = slashPool[nextSlashIdx];
+      nextSlashIdx = (nextSlashIdx + 1) % slashPool.length;
+      slot.mesh.position.copy(pos);
+      slot.mesh.lookAt(viewerPos);
+      slot.mesh.rotation.z += (Math.random() - 0.5) * 1.1;
+      slot.mesh.scale.setScalar(0.8);
+      slot.mat.color.setHex(isHead ? 0xfacc15 : 0xf8fafc);
+      slot.mat.opacity = 0.98;
+      slot.life = slot.maxLife;
+      slot.mesh.visible = true;
     },
 
     syncEquipmentAndBelt(
@@ -986,11 +1051,25 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           s.mat.opacity = ratio;
         }
       }
+
+      for (let i = 0; i < slashPool.length; i++) {
+        const sl = slashPool[i];
+        if (sl.life <= 0) continue;
+        sl.life -= dt;
+        if (sl.life <= 0) {
+          sl.mesh.visible = false;
+        } else {
+          const age = 1 - sl.life / sl.maxLife;
+          sl.mesh.scale.setScalar(0.8 + age * 1.05);
+          sl.mat.opacity = Math.max(0, 1 - age);
+        }
+      }
     },
 
     dispose() {
       for (const t of tracerPool) scene.remove(t.mesh);
       for (const s of sparkPool) scene.remove(s.mesh);
+      for (const sl of slashPool) scene.remove(sl.mesh);
       for (const d of disposables) d.dispose();
     },
   };

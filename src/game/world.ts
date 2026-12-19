@@ -66,6 +66,7 @@ export interface WorldController {
   ammoRefillAnchor: THREE.Object3D;
   ammoAnchors: Record<AmmoTypeId, THREE.Object3D>;
   scrapAnchor: THREE.Object3D;
+  leverAnchor: THREE.Object3D;
   setAmmoBoxHighlight: (
     highlighted: boolean,
     refilling: boolean,
@@ -73,6 +74,7 @@ export interface WorldController {
     quickHighlight?: boolean,
   ) => void;
   setScrapHighlight: (highlighted: boolean, hasMagInTray: boolean) => void;
+  setLeverOverdriveHighlight: (active: boolean) => void;
   showGameOverPanel: (state: GameState, camera: THREE.Camera) => void;
   hideGameOverPanel: () => void;
   getGameOverInteractables: () => THREE.Object3D[];
@@ -672,6 +674,26 @@ export function createWorld(scene: THREE.Scene): WorldController {
   leverHandle.position.set(0, 0.32, 0);
   leverPivot.add(leverHandle);
 
+  const leverAnchor = new THREE.Object3D();
+  leverAnchor.position.set(0, 0.32, 0);
+  leverPivot.add(leverAnchor);
+
+  const leverRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const leverRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.11, 0.145, 16)),
+    leverRingMat,
+  );
+  leverRing.position.set(0, 0.32, 0.055);
+  leverRing.visible = false;
+  leverPivot.add(leverRing);
+
   const leverHitbox = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(0.42, 0.48, 0.42)),
     trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
@@ -680,6 +702,146 @@ export function createWorld(scene: THREE.Scene): WorldController {
   leverHitbox.userData.interactAction = 'nextWave' satisfies WorldInteractAction;
   leverPivot.add(leverHitbox);
   interactables.push(leverHitbox);
+
+  // --- Front-Right Diegetic Cart Dashboard (Cart HP, Player HP, Wave, Cash, Overdrive) ---
+  const dashPedestal = new THREE.Group();
+  dashPedestal.position.set(0.58, deckY, -1.42);
+  cartGroup.add(dashPedestal);
+
+  const dashPedBody = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.62, 0.68, 0.24)),
+    trimMat,
+  );
+  dashPedBody.position.set(0, 0.34, 0);
+  dashPedestal.add(dashPedBody);
+
+  const dashFrame = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.7, 0.4, 0.05)),
+    trimMat,
+  );
+  dashFrame.position.set(0, 0.82, 0.02);
+  dashFrame.rotation.x = -0.34;
+  dashPedestal.add(dashFrame);
+
+  const dashCanvas = document.createElement('canvas');
+  dashCanvas.width = 512;
+  dashCanvas.height = 280;
+  const dashCtx = dashCanvas.getContext('2d')!;
+  const dashTex = trackDisposable(new THREE.CanvasTexture(dashCanvas));
+  dashTex.colorSpace = THREE.SRGBColorSpace;
+
+  const dashScreen = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(0.64, 0.34)),
+    trackDisposable(new THREE.MeshBasicMaterial({ map: dashTex })),
+  );
+  dashScreen.position.set(0, 0.82, 0.048);
+  dashScreen.rotation.x = -0.34;
+  dashPedestal.add(dashScreen);
+
+  let lastDashSig = '';
+  const drawDashboard = (state: GameState) => {
+    const cartRatio = Math.max(0, Math.min(1, state.cartHp / Math.max(1, state.maxCartHp)));
+    const playerRatio = Math.max(0, Math.min(1, state.playerHp / Math.max(1, state.maxPlayerHp)));
+    const remainingAlive = state.zombies.filter((z) => z.state !== 'dying').length;
+    const leftTotal =
+      remainingAlive + Math.max(0, state.waveTotalZombies - state.waveSpawnedZombies);
+
+    dashCtx.fillStyle = '#0a0f1a';
+    dashCtx.fillRect(0, 0, 512, 280);
+    dashCtx.strokeStyle = state.cartHitFlashTimer > 0 ? '#ef4444' : '#334155';
+    dashCtx.lineWidth = 8;
+    dashCtx.strokeRect(4, 4, 504, 272);
+
+    // Header row: WAVE | CASH
+    dashCtx.textAlign = 'left';
+    dashCtx.fillStyle = '#94a3b8';
+    dashCtx.font = 'bold 20px monospace';
+    dashCtx.fillText(`WAVE ${state.wave}`, 24, 38);
+    dashCtx.fillStyle = state.phase === 'wave' ? '#fbbf24' : '#34d399';
+    dashCtx.fillText(
+      state.phase === 'wave'
+        ? `${leftTotal} LEFT`
+        : state.phase === 'shop'
+          ? 'TRADER'
+          : state.phase === 'driving'
+            ? 'MOVING'
+            : '',
+      142,
+      38,
+    );
+    dashCtx.textAlign = 'right';
+    dashCtx.fillStyle = '#34d399';
+    dashCtx.font = 'bold 28px monospace';
+    dashCtx.fillText(`$${state.cash}`, 488, 40);
+
+    // CART HP Bar
+    dashCtx.textAlign = 'left';
+    dashCtx.fillStyle = '#cbd5e1';
+    dashCtx.font = 'bold 20px sans-serif';
+    dashCtx.fillText('CART HULL', 24, 78);
+    dashCtx.textAlign = 'right';
+    dashCtx.fillStyle = '#f8fafc';
+    dashCtx.font = 'bold 20px monospace';
+    dashCtx.fillText(`${Math.ceil(state.cartHp)}/${state.maxCartHp}`, 488, 78);
+
+    dashCtx.fillStyle = '#1e293b';
+    dashCtx.fillRect(24, 90, 464, 34);
+    dashCtx.fillStyle =
+      cartRatio > 0.5 ? '#22c55e' : cartRatio > 0.25 ? '#f59e0b' : '#ef4444';
+    dashCtx.fillRect(26, 92, Math.max(0, 460 * cartRatio), 30);
+
+    // PLAYER HP Bar
+    dashCtx.textAlign = 'left';
+    dashCtx.fillStyle = '#94a3b8';
+    dashCtx.font = 'bold 18px sans-serif';
+    dashCtx.fillText('PLAYER', 24, 156);
+    dashCtx.textAlign = 'right';
+    dashCtx.fillStyle = '#e2e8f0';
+    dashCtx.font = 'bold 18px monospace';
+    dashCtx.fillText(`${Math.ceil(state.playerHp)}/${state.maxPlayerHp}`, 488, 156);
+
+    dashCtx.fillStyle = '#1e293b';
+    dashCtx.fillRect(24, 166, 464, 24);
+    dashCtx.fillStyle = '#38bdf8';
+    dashCtx.fillRect(26, 168, Math.max(0, 460 * playerRatio), 20);
+
+    // OVERDRIVE Lamp Bar
+    const odReady = state.phase === 'wave' && state.overdriveCooldownWaves === 0;
+    const odLocked = state.phase === 'wave' && state.overdriveCooldownWaves > 0;
+    const inShopNow = state.phase === 'shop';
+    dashCtx.fillStyle = odReady
+      ? '#9a3412'
+      : inShopNow
+        ? '#065f46'
+        : '#1e293b';
+    dashCtx.fillRect(24, 208, 464, 48);
+    dashCtx.strokeStyle = odReady
+      ? '#f97316'
+      : inShopNow
+        ? '#34d399'
+        : '#475569';
+    dashCtx.lineWidth = 4;
+    dashCtx.strokeRect(24, 208, 464, 48);
+    dashCtx.textAlign = 'center';
+    dashCtx.fillStyle = odReady
+      ? '#ffedd5'
+      : inShopNow
+        ? '#d1fae5'
+        : '#64748b';
+    dashCtx.font = 'bold 21px monospace';
+    dashCtx.fillText(
+      odReady
+        ? 'LEVER: OVERDRIVE READY'
+        : odLocked
+          ? 'OVERDRIVE COOLING'
+          : inShopNow
+            ? 'PULL LEVER: NEXT WAVE'
+            : 'ENGINE RUNNING',
+      256,
+      239,
+    );
+    dashTex.needsUpdate = true;
+  };
 
   // --- On-Cart Scrap Tray + Big Red CRUSH Button (front-left deck next to throttle lever) ---
   const scrapPedestal = new THREE.Group();
@@ -1621,6 +1783,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     ammoRefillAnchor,
     ammoAnchors,
     scrapAnchor,
+    leverAnchor,
     setAmmoBoxHighlight(
       highlighted: boolean,
       refilling: boolean,
@@ -1650,6 +1813,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
         scrapRingMat.color.setHex(0xfca5a5);
         scrapRingMat.opacity = 0.72;
       }
+    },
+    setLeverOverdriveHighlight(active: boolean) {
+      leverRing.visible = active;
+      leverHandleMat.color.setHex(active ? 0xff7a18 : COLORS.throttleRed);
     },
     showGameOverPanel(state: GameState, camera: THREE.Camera) {
       lastGameOverState = state;
@@ -1941,11 +2108,26 @@ export function createWorld(scene: THREE.Scene): WorldController {
         }
       }
 
-      // Refresh trader truck shop cards when visible & state changes
+      // Refresh trader truck shop cards & front cart dashboard when state changes
       const inShop = state.phase === 'shop';
+      const odReadyNow =
+        state.phase === 'wave' && state.overdriveCooldownWaves === 0;
       readyStripMat.color.setHex(
-        inShop ? 0x22c55e : state.phase === 'driving' ? 0xf59e0b : 0x374151,
+        inShop
+          ? 0x22c55e
+          : odReadyNow
+            ? 0xf97316
+            : state.phase === 'driving'
+              ? 0xf59e0b
+              : 0x374151,
       );
+
+      const remAlive = state.zombies.filter((z) => z.state !== 'dying').length;
+      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${Math.ceil(state.playerHp)}/${state.maxPlayerHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}`;
+      if (dashSig !== lastDashSig) {
+        lastDashSig = dashSig;
+        drawDashboard(state);
+      }
 
       const scrapMag = getMagAtLocation(state, 'scrap');
       const scrapSig = `${scrapMag?.id ?? 0}|${hoveredObject === crushHitbox ? 1 : 0}`;

@@ -76,7 +76,7 @@ export function createWeaponMaterials(
       new THREE.MeshBasicMaterial({
         color: 0xffe8a3,
         transparent: true,
-        opacity: 0.065,
+        opacity: 0.08,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
@@ -183,10 +183,10 @@ function buildFlashlightModule(
   lens.rotation.x = Math.PI / 2;
   lens.position.z = -0.05;
   g.add(lens);
-  // Fake additive light cone (zero dynamic lights for Quest 3 FPS)
-  const coneLen = 7.5;
+  // Fake additive light cone tightly matched to fog shader (~13.5 deg half-angle)
+  const coneLen = 11.0;
   const cone = new THREE.Mesh(
-    track(new THREE.ConeGeometry(1.55, coneLen, 10, 1, true)),
+    track(new THREE.ConeGeometry(2.65, coneLen, 12, 1, true)),
     mats.flashCone,
   );
   cone.rotation.x = Math.PI / 2;

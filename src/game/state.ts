@@ -150,6 +150,8 @@ export interface GameState {
   waveSpawnTimer: number;
   driveTimer: number;
   driveSpeed: number;
+  overdriveCooldownWaves: number;
+  overdriveActiveDrive: boolean;
   cartHitFlashTimer: number;
   hitMarker: { kind: 'body' | 'head' | null; timer: number };
   hoveredPrompt: string | null;
@@ -189,6 +191,7 @@ export interface HudSnapshot {
   inVR: boolean;
   pointerLocked: boolean;
   driveProgress: number;
+  overdriveReady: boolean;
 }
 
 export function createInitialLoadout(): {
@@ -198,7 +201,7 @@ export function createInitialLoadout(): {
   magazines: MagazineData[];
   nextMagId: number;
 } {
-  const clipSize: MagCapacity = 10;
+  const clipSize: MagCapacity = 20;
   return {
     guns: [
       {
@@ -303,6 +306,8 @@ export function createInitialState(): GameState {
     waveSpawnTimer: 0,
     driveTimer: 0,
     driveSpeed: 0,
+    overdriveCooldownWaves: 0,
+    overdriveActiveDrive: false,
     cartHitFlashTimer: 0,
     hitMarker: { kind: null, timer: 0 },
     hoveredPrompt: null,
@@ -532,7 +537,7 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   for (const cap of MAG_CAPACITIES) {
     candidates.push({
       offer: { kind: 'magazine', capacity: cap },
-      weight: RARITY_WEIGHTS[MAG_TIERS[cap].rarity],
+      weight: MAG_TIERS[cap].spawnWeight,
     });
   }
 
@@ -632,5 +637,6 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
       state.phase === 'driving'
         ? Math.min(1, state.driveTimer / CART_CONFIG.driveDuration)
         : 0,
+    overdriveReady: state.phase === 'wave' && state.overdriveCooldownWaves === 0,
   };
 }
