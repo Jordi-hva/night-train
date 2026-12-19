@@ -744,6 +744,37 @@ class NightTrainAudio {
     osc.start(now);
     osc.stop(now + 2.05);
   }
+
+  public playEnemyShot(isBurst: boolean): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isBurst ? 1150 : 900, now);
+    bp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(isBurst ? 0.16 : 0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (isBurst ? 0.08 : 0.1));
+    n.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    n.start(now, 0, 0.11);
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isBurst ? 190 : 155, now);
+    osc.frequency.exponentialRampToValueAtTime(60, now + 0.07);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.11, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
 }
 
 export const audio = new NightTrainAudio();

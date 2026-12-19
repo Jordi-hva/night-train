@@ -23,6 +23,8 @@ interface ZombieRig {
   headMat: THREE.MeshLambertMaterial;
   flameGroup: THREE.Group;
   flameTongues: THREE.Mesh[];
+  muzzlePoint: THREE.Object3D | null;
+  muzzleFlash: THREE.Mesh | null;
   baseSkinColor: number;
   baseShirtColor: number;
   basePantsColor: number;
@@ -37,7 +39,13 @@ export interface ZombieManager {
     zombieId: number,
     damage: number,
     isHeadshot: boolean,
-  ) => { killed: boolean; cashEarned: number; type?: ZombieTypeId };
+  ) => {
+    killed: boolean;
+    cashEarned: number;
+    appliedDamage: number;
+    armored: boolean;
+    type?: ZombieTypeId;
+  };
   applyBurn: (state: GameState, zombieId: number, duration?: number) => void;
   applySlow: (state: GameState, zombieId: number, duration?: number) => void;
   update: (
@@ -46,10 +54,13 @@ export interface ZombieManager {
     onCartAttacked: (damage: number, zombie: ZombieData) => void,
     onBurnKill?: (zombie: ZombieData) => void,
     onBurnTick?: (zombie: ZombieData, damage: number) => void,
+    onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
   ) => void;
   clearAll: (state: GameState) => void;
   dispose: () => void;
 }
+
+const _muzzlePos = new THREE.Vector3();
 
 const SHARED_GEO = {
   torso: new THREE.BoxGeometry(0.56, 0.72, 0.34),
@@ -59,6 +70,15 @@ const SHARED_GEO = {
   leg: new THREE.BoxGeometry(0.22, 0.62, 0.24),
   flameOuter: new THREE.ConeGeometry(0.18, 0.62, 4),
   flameInner: new THREE.ConeGeometry(0.11, 0.42, 4),
+  vest: new THREE.BoxGeometry(0.6, 0.54, 0.41),
+  helmet: new THREE.BoxGeometry(0.52, 0.24, 0.52),
+  helmetRim: new THREE.BoxGeometry(0.56, 0.06, 0.56),
+  capCrown: new THREE.BoxGeometry(0.49, 0.14, 0.49),
+  capBrim: new THREE.BoxGeometry(0.46, 0.05, 0.24),
+  capBadge: new THREE.BoxGeometry(0.1, 0.07, 0.04),
+  pistol: new THREE.BoxGeometry(0.08, 0.1, 0.26),
+  rifle: new THREE.BoxGeometry(0.09, 0.11, 0.62),
+  enemyFlash: new THREE.BoxGeometry(0.14, 0.14, 0.14),
 };
 
 export function createZombieManager(scene: THREE.Scene): ZombieManager {
@@ -101,6 +121,14 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
     applyDirectionalFog(mat);
     return mat;
   };
+
+  const policeVestMat = makeZombieMat(0x1b2430);
+  const policeCapMat = makeZombieMat(0x162b47);
+  const goldBadgeMat = makeZombieMat(0xfbbf24);
+  const soldierVestMat = makeZombieMat(0x2f3b28);
+  const soldierHelmetMat = makeZombieMat(0x36442d);
+  const enemyGunMat = makeZombieMat(0x1f242c);
+  const enemyFlashMat = new THREE.MeshBasicMaterial({ color: 0xffdf6b });
 
   const createRig = (data: ZombieData): ZombieRig => {
     const cfg = ZOMBIE_TYPES[data.type];
@@ -156,6 +184,74 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
     headMesh.add(leftEye, rightEye);
     root.add(headMesh);
 
+    let muzzlePoint: THREE.Object3D | null = null;
+    let muzzleFlash: THREE.Mesh | null = null;
+
+    if (data.type === 'police') {
+      // Tactical vest (halves body damage)
+      const vest = new THREE.Mesh(SHARED_GEO.vest, policeVestMat);
+      vest.position.set(0, 0.99, 0);
+      vest.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(vest);
+
+      // Police cap (purely visual — full headshot damage)
+      const capCrown = new THREE.Mesh(SHARED_GEO.capCrown, policeCapMat);
+      capCrown.position.set(0, 0.25, 0);
+      capCrown.userData = { zombieId: data.id, isHead: true };
+      const capBrim = new THREE.Mesh(SHARED_GEO.capBrim, policeVestMat);
+      capBrim.position.set(0, 0.19, 0.27);
+      capBrim.userData = { zombieId: data.id, isHead: true };
+      const badge = new THREE.Mesh(SHARED_GEO.capBadge, goldBadgeMat);
+      badge.position.set(0, 0.25, 0.255);
+      badge.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(capCrown, capBrim, badge);
+
+      // Handgun held forward on right arm
+      const gun = new THREE.Mesh(SHARED_GEO.pistol, enemyGunMat);
+      gun.position.set(0.37, 1.18, 0.58);
+      gun.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(gun);
+
+      muzzlePoint = new THREE.Object3D();
+      muzzlePoint.position.set(0.37, 1.19, 0.74);
+      bodyGroup.add(muzzlePoint);
+
+      muzzleFlash = new THREE.Mesh(SHARED_GEO.enemyFlash, enemyFlashMat);
+      muzzleFlash.position.copy(muzzlePoint.position);
+      muzzleFlash.visible = false;
+      bodyGroup.add(muzzleFlash);
+    } else if (data.type === 'soldier') {
+      // Heavy military plate vest (halves body damage)
+      const vest = new THREE.Mesh(SHARED_GEO.vest, soldierVestMat);
+      vest.position.set(0, 0.99, 0);
+      vest.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(vest);
+
+      // Military helmet (halves head damage too!)
+      const helmet = new THREE.Mesh(SHARED_GEO.helmet, soldierHelmetMat);
+      helmet.position.set(0, 0.22, 0);
+      helmet.userData = { zombieId: data.id, isHead: true };
+      const helmetRim = new THREE.Mesh(SHARED_GEO.helmetRim, soldierVestMat);
+      helmetRim.position.set(0, 0.13, 0);
+      helmetRim.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(helmet, helmetRim);
+
+      // 3-round burst carbine
+      const rifle = new THREE.Mesh(SHARED_GEO.rifle, enemyGunMat);
+      rifle.position.set(0.28, 1.16, 0.58);
+      rifle.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(rifle);
+
+      muzzlePoint = new THREE.Object3D();
+      muzzlePoint.position.set(0.28, 1.17, 0.92);
+      bodyGroup.add(muzzlePoint);
+
+      muzzleFlash = new THREE.Mesh(SHARED_GEO.enemyFlash, enemyFlashMat);
+      muzzleFlash.position.copy(muzzlePoint.position);
+      muzzleFlash.visible = false;
+      bodyGroup.add(muzzleFlash);
+    }
+
     // Lightweight stylized low-poly flame tongues (shared geo/mats, zero dynamic lights)
     const flameGroup = new THREE.Group();
     flameGroup.visible = false;
@@ -186,6 +282,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       headMat,
       flameGroup,
       flameTongues,
+      muzzlePoint,
+      muzzleFlash,
       baseSkinColor: cfg.skinColor,
       baseShirtColor: cfg.shirtColor,
       basePantsColor: cfg.pantsColor,
@@ -217,6 +315,12 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       const speed =
         cfg.speed * getWaveSpeedScale(state.wave) * (0.92 + Math.random() * 0.16);
 
+      const stopDist =
+        cfg.rangedMinDist !== undefined && cfg.rangedMaxDist !== undefined
+          ? cfg.rangedMinDist +
+            Math.random() * (cfg.rangedMaxDist - cfg.rangedMinDist)
+          : 0;
+
       const data: ZombieData = {
         id: state.nextZombieId++,
         type: typeId,
@@ -231,7 +335,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         speed,
         damage: cfg.damage,
         attackCooldown: cfg.attackCooldown,
-        attackTimer: 0.45,
+        attackTimer: stopDist > 0 ? 0.65 : 0.45,
         state: 'walking',
         walkPhase: Math.random() * Math.PI * 2,
         hitFlashTimer: 0,
@@ -241,6 +345,10 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         burnTimer: 0,
         burnTickTimer: 0,
         slowTimer: 0,
+        stopDist,
+        burstRemaining: 0,
+        burstTimer: 0,
+        muzzleFlashTimer: 0,
       };
 
       state.zombies.push(data);
@@ -256,10 +364,17 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
     ) {
       const z = state.zombies.find((item) => item.id === zombieId);
       if (!z || z.state === 'dying') {
-        return { killed: false, cashEarned: 0 };
+        return { killed: false, cashEarned: 0, appliedDamage: 0, armored: false };
       }
 
-      z.hp -= damage;
+      const cfg = ZOMBIE_TYPES[z.type];
+      const armorMult = isHeadshot
+        ? (cfg.headDamageMultiplier ?? 1.0)
+        : (cfg.bodyDamageMultiplier ?? 1.0);
+      const appliedDamage = damage * armorMult;
+      const armored = armorMult < 0.99;
+
+      z.hp -= appliedDamage;
       if (isHeadshot) {
         z.headHitFlashTimer = 0.11;
       } else {
@@ -270,7 +385,6 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         z.hp = 0;
         z.state = 'dying';
         z.deathTimer = 0.22;
-        const cfg = ZOMBIE_TYPES[z.type];
         const cashEarned = cfg.cashReward + (isHeadshot ? cfg.headshotBonus : 0);
         state.cash += cashEarned;
         state.kills += 1;
@@ -278,15 +392,17 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
 
         const rig = rigs.get(z.id);
         if (rig) {
-          rig.headMesh.userData.zombieId = -1;
+          rig.headMesh.traverse((obj) => {
+            obj.userData.zombieId = -1;
+          });
           rig.bodyGroup.traverse((obj) => {
             obj.userData.zombieId = -1;
           });
         }
-        return { killed: true, cashEarned, type: z.type };
+        return { killed: true, cashEarned, appliedDamage, armored, type: z.type };
       }
 
-      return { killed: false, cashEarned: 0, type: z.type };
+      return { killed: false, cashEarned: 0, appliedDamage, armored, type: z.type };
     },
 
     applyBurn(state: GameState, zombieId: number, duration = 3.0) {
@@ -307,6 +423,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       onCartAttacked: (damage: number, zombie: ZombieData) => void,
       onBurnKill?: (zombie: ZombieData) => void,
       onBurnTick?: (zombie: ZombieData, damage: number) => void,
+      onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
     ) {
       const burnClock = performance.now() * 0.016;
       for (let i = state.zombies.length - 1; i >= 0; i--) {
@@ -334,13 +451,24 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 const cfg = ZOMBIE_TYPES[z.type];
                 state.cash += cfg.cashReward;
                 state.kills += 1;
-                rig.headMesh.userData.zombieId = -1;
+                rig.headMesh.traverse((obj) => {
+                  obj.userData.zombieId = -1;
+                });
                 rig.bodyGroup.traverse((obj) => {
                   obj.userData.zombieId = -1;
                 });
                 onBurnKill?.(z);
               }
             }
+          }
+        }
+
+        if (rig.muzzleFlash) {
+          if (z.muzzleFlashTimer > 0) {
+            z.muzzleFlashTimer -= dt;
+            rig.muzzleFlash.visible = z.muzzleFlashTimer > 0 && z.state !== 'dying';
+          } else {
+            rig.muzzleFlash.visible = false;
           }
         }
 
@@ -408,7 +536,11 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           const step = effectiveSpeed * dt;
           z.walkPhase += dt * effectiveSpeed * 4.4;
 
-          if (dist <= step + 0.05) {
+          if (z.stopDist > 0 && dist <= z.stopDist) {
+            z.state = 'attacking';
+            z.attackTimer = 0.55;
+            rig.root.rotation.y = Math.atan2(dx, dz);
+          } else if (dist <= step + 0.05) {
             z.x = z.targetX;
             z.z = z.targetZ;
             z.state = 'attacking';
@@ -429,30 +561,80 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           rig.leftArm.rotation.x = -Math.PI * 0.44 + sway * 0.14;
           rig.rightArm.rotation.x = -Math.PI * 0.44 - sway * 0.14;
         } else if (z.state === 'attacking') {
-          rig.root.rotation.y = z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
-          z.attackTimer -= dt;
-          if (z.attackTimer <= 0) {
-            z.attackTimer = z.attackCooldown;
-            z.lungeTimer = 0.24;
-            onCartAttacked(z.damage, z);
-          }
+          if (z.stopDist > 0) {
+            // Ranged Police / Soldier firing toward the cart and players
+            const dx = z.targetX - z.x;
+            const dz = z.targetZ - z.z;
+            rig.root.rotation.y = Math.atan2(dx, dz);
+            const cfg = ZOMBIE_TYPES[z.type];
 
-          let lungeOffset = 0;
-          let armSwing = 0;
-          if (z.lungeTimer > 0) {
-            z.lungeTimer -= dt;
-            const p = Math.sin((z.lungeTimer / 0.24) * Math.PI);
-            lungeOffset = p * 0.22;
-            armSwing = p * 0.55;
-          }
+            const fireOne = () => {
+              z.muzzleFlashTimer = 0.06;
+              if (rig.muzzleFlash) {
+                rig.muzzleFlash.visible = true;
+                rig.muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+              }
+              if (rig.muzzlePoint) {
+                rig.root.updateMatrixWorld(true);
+                rig.muzzlePoint.getWorldPosition(_muzzlePos);
+              } else {
+                _muzzlePos.set(z.x, 1.2, z.z);
+              }
+              onRangedShot?.(z, _muzzlePos);
+            };
 
-          const dirX = z.side === 'left' ? 1 : -1;
-          rig.root.position.set(z.x + dirX * lungeOffset, 0, z.z);
-          rig.root.rotation.z = 0;
-          rig.leftLeg.rotation.x = 0;
-          rig.rightLeg.rotation.x = 0;
-          rig.leftArm.rotation.x = -Math.PI * 0.44 - armSwing;
-          rig.rightArm.rotation.x = -Math.PI * 0.44 - armSwing;
+            if (z.burstRemaining > 0) {
+              z.burstTimer -= dt;
+              if (z.burstTimer <= 0) {
+                z.burstRemaining -= 1;
+                z.burstTimer = cfg.burstInterval ?? 0.12;
+                fireOne();
+              }
+            } else {
+              z.attackTimer -= dt;
+              if (z.attackTimer <= 0) {
+                z.attackTimer = z.attackCooldown;
+                const count = cfg.burstCount ?? 1;
+                fireOne();
+                if (count > 1) {
+                  z.burstRemaining = count - 1;
+                  z.burstTimer = cfg.burstInterval ?? 0.12;
+                }
+              }
+            }
+
+            rig.root.position.set(z.x, 0, z.z);
+            rig.root.rotation.z = 0;
+            rig.leftLeg.rotation.x = 0;
+            rig.rightLeg.rotation.x = 0;
+            rig.leftArm.rotation.x = -Math.PI * 0.44;
+            rig.rightArm.rotation.x = -Math.PI * 0.48;
+          } else {
+            rig.root.rotation.y = z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
+            z.attackTimer -= dt;
+            if (z.attackTimer <= 0) {
+              z.attackTimer = z.attackCooldown;
+              z.lungeTimer = 0.24;
+              onCartAttacked(z.damage, z);
+            }
+
+            let lungeOffset = 0;
+            let armSwing = 0;
+            if (z.lungeTimer > 0) {
+              z.lungeTimer -= dt;
+              const p = Math.sin((z.lungeTimer / 0.24) * Math.PI);
+              lungeOffset = p * 0.22;
+              armSwing = p * 0.55;
+            }
+
+            const dirX = z.side === 'left' ? 1 : -1;
+            rig.root.position.set(z.x + dirX * lungeOffset, 0, z.z);
+            rig.root.rotation.z = 0;
+            rig.leftLeg.rotation.x = 0;
+            rig.rightLeg.rotation.x = 0;
+            rig.leftArm.rotation.x = -Math.PI * 0.44 - armSwing;
+            rig.rightArm.rotation.x = -Math.PI * 0.44 - armSwing;
+          }
         }
       }
     },
@@ -477,9 +659,25 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       SHARED_GEO.leg.dispose();
       SHARED_GEO.flameOuter.dispose();
       SHARED_GEO.flameInner.dispose();
+      SHARED_GEO.vest.dispose();
+      SHARED_GEO.helmet.dispose();
+      SHARED_GEO.helmetRim.dispose();
+      SHARED_GEO.capCrown.dispose();
+      SHARED_GEO.capBrim.dispose();
+      SHARED_GEO.capBadge.dispose();
+      SHARED_GEO.pistol.dispose();
+      SHARED_GEO.rifle.dispose();
+      SHARED_GEO.enemyFlash.dispose();
       eyeMat.dispose();
       flameOuterMat.dispose();
       flameInnerMat.dispose();
+      policeVestMat.dispose();
+      policeCapMat.dispose();
+      goldBadgeMat.dispose();
+      soldierVestMat.dispose();
+      soldierHelmetMat.dispose();
+      enemyGunMat.dispose();
+      enemyFlashMat.dispose();
     },
   };
 }

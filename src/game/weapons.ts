@@ -178,17 +178,27 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     }),
   );
   const handPointerDotMat = track(new THREE.MeshBasicMaterial({ color: 0xfef08a }));
-  const handPointers: Record<HandSide, { beam: THREE.Mesh; dot: THREE.Mesh }> = {
+  const handPointers: Record<
+    HandSide,
+    { pivot: THREE.Group; beam: THREE.Mesh; dot: THREE.Mesh }
+  > = {
     'hand-left': {
+      pivot: new THREE.Group(),
       beam: new THREE.Mesh(handPointerGeo, handPointerMat),
       dot: new THREE.Mesh(handPointerDotGeo, handPointerDotMat),
     },
     'hand-right': {
+      pivot: new THREE.Group(),
       beam: new THREE.Mesh(handPointerGeo, handPointerMat),
       dot: new THREE.Mesh(handPointerDotGeo, handPointerDotMat),
     },
   };
   for (const h of ['hand-left', 'hand-right'] as const) {
+    // Match held weapon barrel position & tilt (-0.22 rad) so yellow trader line aligns with weapon laser
+    handPointers[h].pivot.position.set(0, -0.015, -0.03);
+    handPointers[h].pivot.rotation.copy(_vrRestEuler);
+    handPointers[h].pivot.add(handPointers[h].beam);
+    handPointers[h].pivot.add(handPointers[h].dot);
     handPointers[h].beam.visible = false;
     handPointers[h].dot.visible = false;
   }
@@ -533,14 +543,12 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       if (leftCtrl) {
         leftCtrl.add(leftHandGlove);
         leftCtrl.add(leftHandMagAnchor);
-        leftCtrl.add(handPointers['hand-left'].beam);
-        leftCtrl.add(handPointers['hand-left'].dot);
+        leftCtrl.add(handPointers['hand-left'].pivot);
       }
       if (rightCtrl) {
         rightCtrl.add(rightHandGlove);
         rightCtrl.add(rightHandMagAnchor);
-        rightCtrl.add(handPointers['hand-right'].beam);
-        rightCtrl.add(handPointers['hand-right'].dot);
+        rightCtrl.add(handPointers['hand-right'].pivot);
       }
     },
 
@@ -639,33 +647,40 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       dist: number | null,
       modeColor: 'shop' | 'combat' = 'combat',
     ) {
-      for (const [id, rig] of gunRigs.entries()) {
-        if (gunId !== id || dist === null) {
+      if (gunId === null) {
+        for (const rig of gunRigs.values()) {
           rig.laserBeam.visible = false;
           rig.laserDot.visible = false;
-          continue;
         }
-        const maxLen = modeColor === 'combat' ? 48 : 12;
-        const len = Math.max(0.2, Math.min(maxLen, dist));
-        if (modeColor === 'combat') {
-          rig.laserMat.color.setHex(0xef4444);
-          rig.laserMat.opacity = 0.68;
-          rig.laserDotMat.color.setHex(0xff4d4d);
-        } else {
-          rig.laserMat.color.setHex(0xfbbf24);
-          rig.laserMat.opacity = 0.52;
-          rig.laserDotMat.color.setHex(0xfef08a);
-        }
-        rig.laserBeam.visible = true;
-        rig.laserBeam.scale.set(1, 1, len);
-        rig.laserBeam.position.set(
-          0,
-          rig.laserOriginY,
-          rig.laserOriginZ - len * 0.5,
-        );
-        rig.laserDot.visible = true;
-        rig.laserDot.position.set(0, rig.laserOriginY, rig.laserOriginZ - len);
+        return;
       }
+      const rig = gunRigs.get(gunId);
+      if (!rig) return;
+      if (dist === null) {
+        rig.laserBeam.visible = false;
+        rig.laserDot.visible = false;
+        return;
+      }
+      const maxLen = modeColor === 'combat' ? 48 : 12;
+      const len = Math.max(0.2, Math.min(maxLen, dist));
+      if (modeColor === 'combat') {
+        rig.laserMat.color.setHex(0xef4444);
+        rig.laserMat.opacity = 0.68;
+        rig.laserDotMat.color.setHex(0xff4d4d);
+      } else {
+        rig.laserMat.color.setHex(0xfbbf24);
+        rig.laserMat.opacity = 0.52;
+        rig.laserDotMat.color.setHex(0xfef08a);
+      }
+      rig.laserBeam.visible = true;
+      rig.laserBeam.scale.set(1, 1, len);
+      rig.laserBeam.position.set(
+        0,
+        rig.laserOriginY,
+        rig.laserOriginZ - len * 0.5,
+      );
+      rig.laserDot.visible = true;
+      rig.laserDot.position.set(0, rig.laserOriginY, rig.laserOriginZ - len);
     },
 
     setHandPointer(hand: HandSide, dist: number | null) {

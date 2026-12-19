@@ -14,6 +14,7 @@ import {
   TRADER_CONFIG,
   UPGRADES,
   WEAPONS,
+  ZOMBIE_TYPES,
   getWaveSpawnInterval,
   getWaveZombieCount,
   pickZombieTypeForWave,
@@ -1042,8 +1043,9 @@ export function createGameEngine(
         }
         if (result.killed) anyKill = true;
 
-        const sparkColor =
-          ammoType === 'incendiary'
+        const sparkColor = result.armored
+          ? 0xcbd5e1
+          : ammoType === 'incendiary'
             ? 0xff3b30
             : ammoType === 'shock'
               ? 0x00d9ff
@@ -1060,8 +1062,12 @@ export function createGameEngine(
               : ammoType === 'incendiary'
                 ? 'incendiary'
                 : 'normal';
-        damageNumbers.spawn(h.point, dmg, dmgKind, wasHeadshot);
-        weapons.spawnSparks(h.point, sparkColor, wasHeadshot ? 6 : 4);
+        damageNumbers.spawn(h.point, result.appliedDamage, dmgKind, wasHeadshot);
+        weapons.spawnSparks(
+          h.point,
+          sparkColor,
+          result.armored ? 7 : wasHeadshot ? 6 : 4,
+        );
       }
 
       if (hitsApplied === 0) {
@@ -1142,10 +1148,12 @@ export function createGameEngine(
     for (let i = 0; i < gameState.zombies.length; i++) {
       const z = gameState.zombies[i];
       if (z.state === 'dying') continue;
+      const zScale = ZOMBIE_TYPES[z.type].scale;
+      const meleeReachBonus = (zScale - 1) * 0.35;
       if (desktopForward) {
         _zombiePos.set(z.x - camera.position.x, 0, z.z - camera.position.z);
         const horizDist = _zombiePos.length();
-        if (horizDist >= bestDist || horizDist < 0.01) continue;
+        if (horizDist >= bestDist + meleeReachBonus || horizDist < 0.01) continue;
         _zombiePos.normalize();
         const fwdDot =
           _zombiePos.x * desktopForward.x + _zombiePos.z * desktopForward.z;
@@ -1154,15 +1162,15 @@ export function createGameEngine(
         hitZombie = z;
         isHead = desktopForward.y > -0.05;
       } else {
-        // Horizontal XZ distance + generous vertical body envelope (0.25m..2.15m)
-        if (_bayonetTip.y < 0.25 || _bayonetTip.y > 2.15) continue;
+        // Horizontal XZ distance + vertical body envelope scaled for Giants
+        if (_bayonetTip.y < 0.25 || _bayonetTip.y > 2.15 * zScale) continue;
         const dx = z.x - _bayonetTip.x;
         const dz = z.z - _bayonetTip.z;
         const dXZ = Math.hypot(dx, dz);
-        if (dXZ < bestDist) {
+        if (dXZ < bestDist + meleeReachBonus) {
           bestDist = dXZ;
           hitZombie = z;
-          isHead = _bayonetTip.y >= 1.32;
+          isHead = _bayonetTip.y >= 1.32 * zScale;
         }
       }
     }
@@ -1180,6 +1188,7 @@ export function createGameEngine(
         gun.meleeCooldown = 0.45;
         audio.playBayonetHit();
       }
+      const zScale = ZOMBIE_TYPES[hitZombie.type].scale;
       const meleeDmg = isHead ? 20 : 14;
       const res = zombies.damageZombie(gameState, hitZombie.id, meleeDmg, isHead);
       // Slight melee knockback away from cart
@@ -1187,10 +1196,18 @@ export function createGameEngine(
       hitZombie.x += pushDir * 0.22;
 
       const fxPos = desktopForward
-        ? _zombiePos.set(hitZombie.x, isHead ? 1.58 : 1.15, hitZombie.z)
+        ? _zombiePos.set(
+            hitZombie.x,
+            (isHead ? 1.58 : 1.15) * zScale,
+            hitZombie.z,
+          )
         : _bayonetTip;
-      damageNumbers.spawn(fxPos, meleeDmg, 'melee', isHead);
-      weapons.spawnSparks(fxPos, isHead ? 0xfacc15 : 0xef4444, 10);
+      damageNumbers.spawn(fxPos, res.appliedDamage, 'melee', isHead);
+      weapons.spawnSparks(
+        fxPos,
+        res.armored ? 0xcbd5e1 : isHead ? 0xfacc15 : 0xef4444,
+        10,
+      );
       weapons.spawnSlashArc(fxPos, camera.position, isHead);
       if (res.killed) audio.playZombiePop();
       dirtyHud = true;
@@ -1403,6 +1420,27 @@ export function createGameEngine(
       gameState.cartHitFlashTimer = Math.max(0, gameState.cartHitFlashTimer - dt);
       if (gameState.cartHitFlashTimer === 0) dirtyHud = true;
     }
+    if (gameState.playerHitFlashTimer > 0) {
+      gameState.playerHitFlashTimer = Math.max(
+        0,
+        gameState.playerHitFlashTimer - dt,
+      );
+      if (gameState.playerHitFlashTimer === 0) dirtyHud = true;
+    }
+    if (gameState.playerRegenDelayTimer > 0) {
+      gameState.playerRegenDelayTimer = Math.max(
+        0,
+        gameState.playerRegenDelayTimer - dt,
+      );
+    } else if (
+      gameState.phase !== 'gameover' &&
+      gameState.playerHp < gameState.maxPlayerHp
+    ) {
+      gameState.playerHp = Math.min(
+        gameState.maxPlayerHp,
+        gameState.playerHp + 18 * dt,
+      );
+    }
 
     if (gameState.isReloading) {
       gameState.reloadTimer -= dt;
@@ -1544,8 +1582,8 @@ export function createGameEngine(
             1.4,
             zombie.z,
           );
-          damageNumbers.spawn(_zombiePos, thornDmg, 'melee');
-          weapons.spawnSparks(_zombiePos, 0xcbd5e1, 5);
+          damageNumbers.spawn(_zombiePos, res.appliedDamage, 'melee');
+          weapons.spawnSparks(_zombiePos, res.armored ? 0xcbd5e1 : 0xcbd5e1, 5);
           audio.playBarbedHit();
           if (res.killed) audio.playZombiePop();
         }
@@ -1560,16 +1598,66 @@ export function createGameEngine(
         }
       },
       (burnedZombie) => {
-        _zombiePos.set(burnedZombie.x, 1.1, burnedZombie.z);
+        const zScale = ZOMBIE_TYPES[burnedZombie.type].scale;
+        _zombiePos.set(burnedZombie.x, 1.1 * zScale, burnedZombie.z);
         weapons.spawnSparks(_zombiePos, 0xff4512, 8);
         audio.playZombiePop();
         dirtyHud = true;
       },
       (burningZombie, burnDmg) => {
-        _zombiePos.set(burningZombie.x, 1.82, burningZombie.z);
+        const zScale = ZOMBIE_TYPES[burningZombie.type].scale;
+        _zombiePos.set(burningZombie.x, 1.82 * zScale, burningZombie.z);
         damageNumbers.spawn(_zombiePos, burnDmg, 'incendiary');
-        _zombiePos.set(burningZombie.x, 1.25, burningZombie.z);
+        _zombiePos.set(burningZombie.x, 1.25 * zScale, burningZombie.z);
         weapons.spawnSparks(_zombiePos, 0xff5a36, 3);
+      },
+      (shooter, muzzleWorldPos) => {
+        if (gameState.phase !== 'wave') return;
+        const cfg = ZOMBIE_TYPES[shooter.type];
+        audio.playEnemyShot(shooter.type === 'soldier');
+        const bulletDmg = cfg.bulletDamage ?? 6;
+        const playerHit = Math.random() < (cfg.playerHitChance ?? 0.1);
+        const cartHit = Math.random() < (cfg.cartHitChance ?? 0.2);
+
+        if (playerHit) {
+          // Non-lethal auto-regenerating personal hit while player health UX is finalized
+          gameState.playerHp = Math.max(1, gameState.playerHp - bulletDmg);
+          gameState.playerHitFlashTimer = 0.28;
+          gameState.playerRegenDelayTimer = 3.0;
+          weapons.spawnTracer(muzzleWorldPos, camera.position, false, 0xff7b36);
+          dirtyHud = true;
+        }
+
+        if (cartHit) {
+          _zombiePos.set(
+            shooter.side === 'left' ? -1.2 : 1.2,
+            1.35 + (Math.random() - 0.5) * 0.4,
+            shooter.z,
+          );
+          weapons.spawnTracer(muzzleWorldPos, _zombiePos, false, 0xffae42);
+          weapons.spawnSparks(_zombiePos, 0xf59e0b, 4);
+          gameState.cartHp = Math.max(0, gameState.cartHp - bulletDmg);
+          gameState.cartHitFlashTimer = 0.2;
+          audio.playCartDamage();
+          dirtyHud = true;
+
+          if (gameState.cartHp <= 0) {
+            gameState.phase = 'gameover';
+            input.exitPointerLock();
+            if (gameState.inVR) {
+              world.showGameOverPanel(gameState, camera);
+            }
+            emitHudNow();
+          }
+        } else if (!playerHit) {
+          // Whizzing miss tracer across the cart deck
+          _zombiePos.set(
+            shooter.side === 'left' ? 2.4 : -2.4,
+            1.4 + Math.random() * 1.1,
+            shooter.z + (Math.random() - 0.5) * 2.2,
+          );
+          weapons.spawnTracer(muzzleWorldPos, _zombiePos, false, 0xffcc66);
+        }
       },
     );
 

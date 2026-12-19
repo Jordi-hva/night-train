@@ -99,6 +99,10 @@ export interface ZombieData {
   burnTimer: number;
   burnTickTimer: number;
   slowTimer: number;
+  stopDist: number;
+  burstRemaining: number;
+  burstTimer: number;
+  muzzleFlashTimer: number;
 }
 
 export interface UpgradeLevels {
@@ -153,6 +157,8 @@ export interface GameState {
   overdriveCooldownWaves: number;
   overdriveActiveDrive: boolean;
   cartHitFlashTimer: number;
+  playerHitFlashTimer: number;
+  playerRegenDelayTimer: number;
   hitMarker: { kind: 'body' | 'head' | null; timer: number };
   hoveredPrompt: string | null;
   muted: boolean;
@@ -309,6 +315,8 @@ export function createInitialState(): GameState {
     overdriveCooldownWaves: 0,
     overdriveActiveDrive: false,
     cartHitFlashTimer: 0,
+    playerHitFlashTimer: 0,
+    playerRegenDelayTimer: 0,
     hitMarker: { kind: null, timer: 0 },
     hoveredPrompt: null,
     muted: false,
@@ -633,7 +641,8 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     hasExtendedBarrel: Boolean(primaryGun?.hasExtendedBarrel),
     hitMarkerKind: state.hitMarker.timer > 0 ? state.hitMarker.kind : null,
     hoveredPrompt: state.hoveredPrompt,
-    cartDamageFlash: state.cartHitFlashTimer > 0,
+    cartDamageFlash:
+      state.cartHitFlashTimer > 0 || state.playerHitFlashTimer > 0,
     muted: state.muted,
     inVR: state.inVR,
     pointerLocked: state.pointerLocked,

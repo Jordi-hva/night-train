@@ -260,6 +260,9 @@ export function createInputManager(
   canvas.addEventListener('contextmenu', onContextMenu);
   document.addEventListener('pointerlockchange', onPointerLockChange);
 
+  const _vrPointerEuler = new THREE.Euler(-0.22, 0, 0);
+  const _vrPointerOffset = new THREE.Vector3(0, -0.015, -0.03);
+
   const getControllerHandRay = (
     controller: THREE.XRTargetRaySpace,
     outOrigin: THREE.Vector3,
@@ -267,8 +270,8 @@ export function createInputManager(
   ) => {
     controller.updateMatrixWorld(true);
     _rotMatrix.identity().extractRotation(controller.matrixWorld);
-    outOrigin.setFromMatrixPosition(controller.matrixWorld);
-    outDir.set(0, 0, -1).applyMatrix4(_rotMatrix).normalize();
+    outOrigin.copy(_vrPointerOffset).applyMatrix4(controller.matrixWorld);
+    outDir.set(0, 0, -1).applyEuler(_vrPointerEuler).applyMatrix4(_rotMatrix).normalize();
   };
 
   const getControllerRay = (
@@ -476,24 +479,23 @@ export function createInputManager(
           actions.onHoverInteractable(null);
         }
 
-        // Red Laser attachment beam on held gun (combat & shop)
-        const activeLaserGun =
-          getGunInHand(state, 'hand-right') ??
-          getGunInHand(state, 'hand-left') ??
-          getPrimaryGun(state);
-        const gunHandCtrl =
-          activeLaserGun?.location === 'hand-left'
-            ? leftController
-            : activeLaserGun?.location === 'hand-right'
-              ? rightController
-              : null;
-
-        if (gunHandCtrl && activeLaserGun && activeLaserGun.hasLaser) {
-          getControllerRay(gunHandCtrl, _origin, _dir);
-          const laser = actions.getLaserTargetDistance(_origin, _dir);
-          weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'combat');
-        } else {
-          weapons.setLaserDistance(null, null);
+        // Independent red Laser attachment beams on ALL held guns (dual-wield ready!)
+        for (const gun of state.guns) {
+          const isHeld =
+            gun.location === 'hand-left' || gun.location === 'hand-right';
+          const ctrl =
+            gun.location === 'hand-left'
+              ? leftController
+              : gun.location === 'hand-right'
+                ? rightController
+                : null;
+          if (isHeld && ctrl && gun.hasLaser) {
+            getControllerRay(ctrl, _origin, _dir);
+            const laser = actions.getLaserTargetDistance(_origin, _dir);
+            weapons.setLaserDistance(gun.id, laser.distance, 'combat');
+          } else {
+            weapons.setLaserDistance(gun.id, null);
+          }
         }
         return;
       }
@@ -508,12 +510,11 @@ export function createInputManager(
         }
 
         // Desktop Laser Sight rendering (visible on PC too whenever active gun has laser!)
+        weapons.setLaserDistance(null, null);
         if (activeGun && activeGun.hasLaser) {
           getCenterRay();
           const laser = actions.getLaserTargetDistance(_origin, _dir);
           weapons.setLaserDistance(activeGun.id, laser.distance, 'combat');
-        } else {
-          weapons.setLaserDistance(null, null);
         }
 
         // Center-crosshair hover check during shop so player can walk around & press E / Click

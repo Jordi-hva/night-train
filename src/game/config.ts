@@ -191,7 +191,13 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
   },
 };
 
-export type ZombieTypeId = 'shambler' | 'runner' | 'brute';
+export type ZombieTypeId =
+  | 'shambler'
+  | 'runner'
+  | 'brute'
+  | 'giant'
+  | 'police'
+  | 'soldier';
 
 export interface ZombieTypeConfig {
   id: ZombieTypeId;
@@ -206,6 +212,15 @@ export interface ZombieTypeConfig {
   skinColor: number;
   shirtColor: number;
   pantsColor: number;
+  bodyDamageMultiplier?: number;
+  headDamageMultiplier?: number;
+  rangedMinDist?: number;
+  rangedMaxDist?: number;
+  burstCount?: number;
+  burstInterval?: number;
+  playerHitChance?: number;
+  cartHitChance?: number;
+  bulletDamage?: number;
 }
 
 export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
@@ -250,6 +265,65 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
     skinColor: 0x567350,
     shirtColor: 0x453b52,
     pantsColor: 0x1d1f26,
+  },
+  giant: {
+    id: 'giant',
+    label: 'Giant',
+    hp: 100,
+    speed: 0.9,
+    damage: 24,
+    attackCooldown: 2.1,
+    cashReward: 85,
+    headshotBonus: 40,
+    scale: 2.0,
+    skinColor: 0x496144,
+    shirtColor: 0x2b2d38,
+    pantsColor: 0x191b22,
+  },
+  police: {
+    id: 'police',
+    label: 'Officer',
+    hp: 20,
+    speed: 1.75,
+    damage: 7,
+    attackCooldown: 1.85,
+    cashReward: 45,
+    headshotBonus: 25,
+    scale: 1.02,
+    skinColor: 0x76936a,
+    shirtColor: 0x1e3a5f,
+    pantsColor: 0x111f33,
+    bodyDamageMultiplier: 0.5,
+    headDamageMultiplier: 1.0, // Police cap is purely visual
+    rangedMinDist: 3.0,
+    rangedMaxDist: 5.0,
+    burstCount: 1,
+    playerHitChance: 0.1,
+    cartHitChance: 0.2,
+    bulletDamage: 6,
+  },
+  soldier: {
+    id: 'soldier',
+    label: 'Soldier',
+    hp: 25,
+    speed: 1.55,
+    damage: 9,
+    attackCooldown: 2.4,
+    cashReward: 65,
+    headshotBonus: 35,
+    scale: 1.06,
+    skinColor: 0x6b8558,
+    shirtColor: 0x3f4f36,
+    pantsColor: 0x2a3324,
+    bodyDamageMultiplier: 0.5,
+    headDamageMultiplier: 0.5, // Helmet halves head damage too
+    rangedMinDist: 5.0,
+    rangedMaxDist: 8.0,
+    burstCount: 3,
+    burstInterval: 0.12,
+    playerHitChance: 0.1,
+    cartHitChance: 0.2,
+    bulletDamage: 6,
   },
 };
 
@@ -332,7 +406,7 @@ export const ATTACHMENTS: Record<AttachmentId, AttachmentConfig> = {
     label: 'Quick-Eject Well',
     description: '1-hand belt mag swap',
     price: 1,
-    rarity: 'veryRare',
+    rarity: 'rare',
   },
 };
 
@@ -644,27 +718,37 @@ export function applyDirectionalFog(mat: THREE.Material): void {
 }
 
 export function getWaveZombieCount(wave: number): number {
-  return Math.round(6 + wave * 3.5);
+  return Math.round(5 + wave * 1.8);
 }
 
 export function getWaveSpawnInterval(wave: number): number {
-  return Math.max(0.55, 1.55 - (wave - 1) * 0.11);
+  return Math.max(0.72, 1.65 - (wave - 1) * 0.08);
 }
 
 export function getWaveHpScale(wave: number): number {
-  return 1 + (wave - 1) * 0.14;
+  return Math.min(2.2, 1 + (wave - 1) * 0.08);
 }
 
 export function getWaveSpeedScale(wave: number): number {
-  return Math.min(1.5, 1 + (wave - 1) * 0.05);
+  return Math.min(1.45, 1 + (wave - 1) * 0.045);
 }
 
 export function pickZombieTypeForWave(wave: number): ZombieTypeId {
   const r = Math.random();
-  if (wave >= 3 && r < 0.18) {
+  // Very rare specialized job zombies in later waves
+  if (wave >= 8 && r < 0.05) {
+    return 'soldier';
+  }
+  if (wave >= 6 && r < 0.12) {
+    return 'police';
+  }
+  if (wave >= 5 && r < 0.21) {
+    return 'giant';
+  }
+  if (wave >= 3 && r < 0.39) {
     return 'brute';
   }
-  if (wave >= 2 && r < 0.45) {
+  if (wave >= 2 && r < 0.62) {
     return 'runner';
   }
   return 'shambler';
