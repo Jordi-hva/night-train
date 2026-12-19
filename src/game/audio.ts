@@ -89,42 +89,131 @@ class NightTrainAudio {
     this.windGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.12);
   }
 
-  public playGunshot(): void {
+  public playGunshot(weaponId = 'pistol', fireInterval = 0.26): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
     const now = this.ctx.currentTime;
 
-    // Sharp crack noise burst
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = this.noiseBuffer;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1600, now);
-    bp.frequency.exponentialRampToValueAtTime(420, now + 0.11);
-    bp.Q.value = 0.8;
+    const addCrack = (
+      startFreq: number,
+      endFreq: number,
+      dur: number,
+      vol: number,
+      q = 0.8,
+    ) => {
+      if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(startFreq, now);
+      bp.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+      bp.Q.value = q;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.03);
+      noise.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      noise.start(now, Math.random() * 0.4, dur + 0.04);
+    };
 
-    const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(0.55, now);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    const addThump = (startFreq: number, endFreq: number, dur: number, vol: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(startFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.02);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+    };
 
-    noise.connect(bp);
-    bp.connect(nGain);
-    nGain.connect(this.masterGain);
-    noise.start(now, Math.random() * 0.5, 0.15);
+    const addMechClick = (offset: number, f0: number, f1: number, dur: number, vol: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + offset;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.02);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + dur + 0.025);
+    };
 
-    // Low punch thump
-    const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(185, now);
-    osc.frequency.exponentialRampToValueAtTime(48, now + 0.09);
+    const addScrape = (offset: number, freq: number, dur: number, vol: number) => {
+      if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+      const t = now + offset;
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(freq, t);
+      bp.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      n.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      n.start(t, Math.random() * 0.4, dur + 0.02);
+    };
 
-    const oGain = this.ctx.createGain();
-    oGain.gain.setValueAtTime(0.45, now);
-    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    if (weaponId === 'smg') {
+      addCrack(2100, 720, 0.06, 0.36, 1.0);
+      addThump(240, 88, 0.055, 0.25);
+      return;
+    }
 
-    osc.connect(oGain);
-    oGain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.11);
+    if (weaponId === 'rifle') {
+      addCrack(1850, 480, 0.095, 0.52, 0.75);
+      addThump(210, 58, 0.085, 0.38);
+      return;
+    }
+
+    if (weaponId === 'lmg') {
+      addCrack(1350, 290, 0.14, 0.62, 0.65);
+      addThump(155, 38, 0.13, 0.5);
+      return;
+    }
+
+    if (weaponId === 'sniper') {
+      // Heavy thunder crack + deep boom
+      addCrack(2600, 220, 0.28, 0.72, 0.55);
+      addThump(165, 28, 0.22, 0.6);
+      // Bolt-action cycle timed cleanly across the full fireInterval so lock finishes as ready to shoot
+      const tEnd = Math.max(0.55, fireInterval);
+      addMechClick(tEnd * 0.2, 720, 1180, 0.055, 0.2); // unlock & lift bolt
+      addScrape(tEnd * 0.28, 1750, tEnd * 0.18, 0.16); // pull back
+      addMechClick(tEnd * 0.48, 2200, 1500, 0.04, 0.12); // brass shell ping
+      addScrape(tEnd * 0.58, 1520, tEnd * 0.2, 0.15); // push forward
+      addMechClick(tEnd * 0.84, 980, 420, 0.07, 0.24); // bolt lock down
+      return;
+    }
+
+    if (weaponId === 'shotgun') {
+      // Wide booming blast
+      addCrack(1200, 180, 0.22, 0.7, 0.5);
+      addThump(130, 32, 0.18, 0.62);
+      // Chunky pump/bolt-action cycle timed across fireInterval
+      const tEnd = Math.max(0.5, fireInterval);
+      addScrape(tEnd * 0.24, 920, tEnd * 0.18, 0.24); // rack back
+      addMechClick(tEnd * 0.42, 640, 310, 0.05, 0.22); // rear stop clack
+      addScrape(tEnd * 0.56, 1180, tEnd * 0.18, 0.22); // rack forward
+      addMechClick(tEnd * 0.82, 820, 360, 0.06, 0.26); // chamber lock chunk
+      return;
+    }
+
+    // Default: Service Pistol
+    addCrack(1600, 420, 0.11, 0.55, 0.8);
+    addThump(185, 48, 0.09, 0.45);
   }
 
   public playDryFire(): void {
@@ -241,6 +330,149 @@ class NightTrainAudio {
     g.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.04);
+  }
+
+  public playTruckArrive(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Gentle diesel rumble fading in and braking down over ~2.2s
+    const eng = this.ctx.createOscillator();
+    eng.type = 'sawtooth';
+    eng.frequency.setValueAtTime(92, now);
+    eng.frequency.exponentialRampToValueAtTime(48, now + 2.2);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(220, now);
+    lp.frequency.exponentialRampToValueAtTime(120, now + 2.2);
+    const engG = this.ctx.createGain();
+    engG.gain.setValueAtTime(0.01, now);
+    engG.gain.linearRampToValueAtTime(0.11, now + 0.5);
+    engG.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
+    eng.connect(lp);
+    lp.connect(engG);
+    engG.connect(this.masterGain);
+    eng.start(now);
+    eng.stop(now + 2.45);
+  }
+
+  public playTruckOpen(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Friendly double "meep-meep!" horn as awning pops open
+    const horn = (offset: number, dur: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + offset;
+      const h1 = this.ctx.createOscillator();
+      const h2 = this.ctx.createOscillator();
+      h1.type = 'square';
+      h2.type = 'square';
+      h1.frequency.setValueAtTime(440, t);
+      h2.frequency.setValueAtTime(554.37, t);
+      const hg = this.ctx.createGain();
+      hg.gain.setValueAtTime(0.1, t);
+      hg.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      h1.connect(hg);
+      h2.connect(hg);
+      hg.connect(this.masterGain);
+      h1.start(t);
+      h2.start(t);
+      h1.stop(t + dur + 0.01);
+      h2.stop(t + dur + 0.01);
+    };
+    horn(0.04, 0.085);
+    horn(0.17, 0.12);
+
+    // Pneumatic awning hiss
+    if (this.noiseBuffer) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 1800;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.14, now + 0.22);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      n.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.masterGain);
+      n.start(now + 0.22, 0.1, 0.22);
+    }
+  }
+
+  public playTruckDepart(): void {
+    // Awning remains open as the train pulls away from the parked trader truck
+  }
+
+  public playErrorBuzz(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const tone = (offset: number, f0: number, f1: number) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + offset;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.linearRampToValueAtTime(f1, t + 0.085);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 640;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.11);
+    };
+    tone(0, 195, 165);
+    tone(0.11, 155, 120);
+  }
+
+  public playScrapCrush(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    const crunch = this.ctx.createOscillator();
+    crunch.type = 'sawtooth';
+    crunch.frequency.setValueAtTime(210, now);
+    crunch.frequency.exponentialRampToValueAtTime(52, now + 0.18);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.28, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    crunch.connect(cg);
+    cg.connect(this.masterGain);
+    crunch.start(now);
+    crunch.stop(now + 0.24);
+
+    if (this.noiseBuffer) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 900;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.26, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      n.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      n.start(now, 0.2, 0.18);
+    }
+
+    // Tiny refund coin chime
+    const coin = this.ctx.createOscillator();
+    coin.type = 'sine';
+    coin.frequency.setValueAtTime(1174.66, now + 0.14);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.15, now + 0.14);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    coin.connect(og);
+    og.connect(this.masterGain);
+    coin.start(now + 0.14);
+    coin.stop(now + 0.3);
   }
 
   public playZombieHit(isHeadshot: boolean): void {

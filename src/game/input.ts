@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { audio } from './audio';
-import { CART_CONFIG, UpgradeId } from './config';
+import { CART_CONFIG, WEAPONS } from './config';
 import { GameState, HandSide, getGunInHand, getPrimaryGun } from './state';
 import { WeaponSystem } from './weapons';
 import { WorldInteractAction } from './world';
@@ -13,9 +13,9 @@ export interface GameActions {
   ) => void;
   onVRGripToggle: (hand: HandSide) => void;
   reload: () => void;
-  interactWithObject: (obj: THREE.Object3D) => boolean;
-  buyUpgrade: (id: UpgradeId) => void;
+  interactWithObject: (obj: THREE.Object3D, vrHand?: HandSide) => boolean;
   startNextWave: () => void;
+  selectWeaponByIndex: (idx: number) => void;
   toggleMute: () => void;
   getInteractables: () => THREE.Object3D[];
   getLaserTargetDistance: (origin: THREE.Vector3, direction: THREE.Vector3) => {
@@ -54,6 +54,11 @@ export function createInputManager(
 ): InputManager {
   const keys = new Set<string>();
   let isRightDragging = false;
+  let isLeftMouseDown = false;
+  const vrTriggerHeld: Record<HandSide, boolean> = {
+    'hand-left': false,
+    'hand-right': false,
+  };
   let lastMouseX = 0;
   let lastMouseY = 0;
   let hoveredShopObj: THREE.Object3D | null = null;
@@ -92,14 +97,18 @@ export function createInputManager(
     _dir.copy(_raycaster.ray.direction);
   };
 
-  const tryInteractFromRay = (origin: THREE.Vector3, direction: THREE.Vector3): boolean => {
+  const tryInteractFromRay = (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    vrHand?: HandSide,
+  ): boolean => {
     const interactables = actions.getInteractables();
     if (interactables.length === 0) return false;
     _raycaster.set(origin, direction);
     _raycaster.far = 12;
     const hits = _raycaster.intersectObjects(interactables, false);
     if (hits.length > 0) {
-      return actions.interactWithObject(hits[0].object);
+      return actions.interactWithObject(hits[0].object, vrHand);
     }
     return false;
   };
@@ -112,6 +121,11 @@ export function createInputManager(
       actions.reload();
     } else if (e.code === 'KeyM') {
       actions.toggleMute();
+    } else if (!e.repeat && e.code.startsWith('Digit') && !state.inVR) {
+      const idx = Number(e.code.slice(5)) - 1;
+      if (idx >= 0 && idx <= 5) {
+        actions.selectWeaponByIndex(idx);
+      }
     } else if (
       !e.repeat &&
       state.phase === 'shop' &&
@@ -152,10 +166,14 @@ export function createInputManager(
           getCenterRay();
           if (tryInteractFromRay(_origin, _dir)) return;
         }
-        return;
       }
 
-      if (state.phase === 'wave' || state.phase === 'driving') {
+      isLeftMouseDown = true;
+      if (
+        state.phase === 'wave' ||
+        state.phase === 'driving' ||
+        state.phase === 'shop'
+      ) {
         getCenterRay();
         actions.shootFromRay(_origin, _dir);
       }
@@ -165,6 +183,8 @@ export function createInputManager(
   const onMouseUp = (e: MouseEvent) => {
     if (e.button === 2) {
       isRightDragging = false;
+    } else if (e.button === 0) {
+      isLeftMouseDown = false;
     }
   };
 
@@ -218,6 +238,7 @@ export function createInputManager(
   const onBlur = () => {
     keys.clear();
     isRightDragging = false;
+    isLeftMouseDown = false;
   };
 
   window.addEventListener('keydown', onKeyDown);
@@ -234,9 +255,12 @@ export function createInputManager(
     outOrigin: THREE.Vector3,
     outDir: THREE.Vector3,
   ) => {
-    if (weapons.pistolGroup.parent === controller) {
-      weapons.getMuzzleRay(outOrigin, outDir);
-      return;
+    const hand = getHandForController(controller);
+    const heldGun = getGunInHand(state, hand);
+    if (heldGun && weapons.isControllerHoldingGun(controller)) {
+      if (weapons.getMuzzleRay(heldGun.id, outOrigin, outDir)) {
+        return;
+      }
     }
     controller.updateMatrixWorld(true);
     _rotMatrix.identity().extractRotation(controller.matrixWorld);
@@ -251,16 +275,26 @@ export function createInputManager(
     getControllerRay(controller, _origin, _dir);
 
     if (state.phase === 'shop') {
-      if (tryInteractFromRay(_origin, _dir)) {
+      if (tryInteractFromRay(_origin, _dir, hand)) {
         return;
       }
     }
 
-    if (state.phase === 'wave' || state.phase === 'driving') {
+    vrTriggerHeld[hand] = true;
+    if (
+      state.phase === 'wave' ||
+      state.phase === 'driving' ||
+      state.phase === 'shop'
+    ) {
       if (getGunInHand(state, hand)) {
         actions.shootFromRay(_origin, _dir, hand);
       }
     }
+  };
+
+  const handleVRSelectEnd = (controller: THREE.XRTargetRaySpace) => {
+    const hand = getHandForController(controller);
+    vrTriggerHeld[hand] = false;
   };
 
   const handleVRSqueezeStart = (controller: THREE.XRTargetRaySpace) => {
@@ -324,6 +358,10 @@ export function createInputManager(
           handleVRSelectStart(ctrl);
         });
 
+        ctrl.addEventListener('selectend', () => {
+          handleVRSelectEnd(ctrl);
+        });
+
         ctrl.addEventListener('squeezestart', () => {
           handleVRSqueezeStart(ctrl);
         });
@@ -335,6 +373,9 @@ export function createInputManager(
 
     onEnterVRSession() {
       state.inVR = true;
+      isLeftMouseDown = false;
+      vrTriggerHeld['hand-left'] = false;
+      vrTriggerHeld['hand-right'] = false;
       if (document.pointerLockElement === canvas) {
         document.exitPointerLock();
       }
@@ -347,8 +388,10 @@ export function createInputManager(
 
     onExitVRSession() {
       state.inVR = false;
+      vrTriggerHeld['hand-left'] = false;
+      vrTriggerHeld['hand-right'] = false;
       weapons.attachToDesktopCamera(camera);
-      weapons.setVRLaserDistance(null);
+      weapons.setLaserDistance(null, null);
       hoveredShopObj = null;
       cursorHoveredObj = null;
       actions.onHoverInteractable(null);
@@ -371,27 +414,91 @@ export function createInputManager(
 
     update(dt: number) {
       if (state.inVR) {
-        const primaryGun = getPrimaryGun(state);
+        // Full-auto firing for any held VR trigger holding an automatic gun
+        if (
+          state.phase === 'wave' ||
+          state.phase === 'driving' ||
+          state.phase === 'shop'
+        ) {
+          for (const hand of ['hand-left', 'hand-right'] as const) {
+            if (!vrTriggerHeld[hand]) continue;
+            const ctrl = hand === 'hand-left' ? leftController : rightController;
+            const gun = getGunInHand(state, hand);
+            if (ctrl && gun && WEAPONS[gun.weaponId].auto) {
+              getControllerRay(ctrl, _origin, _dir);
+              actions.shootFromRay(_origin, _dir, hand);
+            }
+          }
+        }
+
+        // Aim laser & shop hover (prefer gun-holding hand)
+        const activeLaserGun =
+          getGunInHand(state, 'hand-right') ??
+          getGunInHand(state, 'hand-left') ??
+          getPrimaryGun(state);
         const gunHandCtrl =
-          primaryGun?.location === 'hand-left'
+          activeLaserGun?.location === 'hand-left'
             ? leftController
-            : primaryGun?.location === 'hand-right'
+            : activeLaserGun?.location === 'hand-right'
               ? rightController
               : null;
 
-        if (gunHandCtrl && state.phase === 'shop') {
+        if (gunHandCtrl && activeLaserGun) {
           getControllerRay(gunHandCtrl, _origin, _dir);
           const laser = actions.getLaserTargetDistance(_origin, _dir);
-          weapons.setVRLaserDistance(laser.distance);
-          actions.onHoverInteractable(laser.hoveredInteractable);
+          if (state.phase === 'shop') {
+            if (laser.hoveredInteractable) {
+              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'shop');
+            } else if (activeLaserGun.hasLaser) {
+              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'combat');
+            } else {
+              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'shop');
+            }
+            actions.onHoverInteractable(laser.hoveredInteractable);
+          } else {
+            actions.onHoverInteractable(null);
+            if (activeLaserGun.hasLaser) {
+              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'combat');
+            } else {
+              weapons.setLaserDistance(null, null);
+            }
+          }
         } else {
-          weapons.setVRLaserDistance(null);
-          actions.onHoverInteractable(null);
+          weapons.setLaserDistance(null, null);
+          if (state.phase === 'shop') {
+            const fallbackCtrl = rightController ?? leftController ?? vrController0;
+            if (fallbackCtrl) {
+              getControllerRay(fallbackCtrl, _origin, _dir);
+              const laser = actions.getLaserTargetDistance(_origin, _dir);
+              actions.onHoverInteractable(laser.hoveredInteractable);
+            } else {
+              actions.onHoverInteractable(null);
+            }
+          } else {
+            actions.onHoverInteractable(null);
+          }
         }
         return;
       }
 
       if (state.phase !== 'title' && state.phase !== 'gameover') {
+        const activeGun = getPrimaryGun(state);
+
+        // Full-auto firing on PC when holding left mouse button
+        if (isLeftMouseDown && activeGun && WEAPONS[activeGun.weaponId].auto) {
+          getCenterRay();
+          actions.shootFromRay(_origin, _dir);
+        }
+
+        // Desktop Laser Sight rendering (visible on PC too whenever active gun has laser!)
+        if (activeGun && activeGun.hasLaser) {
+          getCenterRay();
+          const laser = actions.getLaserTargetDistance(_origin, _dir);
+          weapons.setLaserDistance(activeGun.id, laser.distance, 'combat');
+        } else {
+          weapons.setLaserDistance(null, null);
+        }
+
         // Center-crosshair hover check during shop so player can walk around & press E / Click
         if (state.phase === 'shop') {
           getCenterRay();

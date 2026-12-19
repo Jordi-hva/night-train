@@ -7,8 +7,9 @@ import {
   COLORS,
   FOG_DENSITY,
   FOG_UNIFORMS,
+  MAG_TIERS,
+  TRADER_CONFIG,
   UPGRADES,
-  UpgradeId,
   WEAPONS,
   getWaveSpawnInterval,
   getWaveZombieCount,
@@ -22,17 +23,22 @@ import {
   HudSnapshot,
   buildHudSnapshot,
   gameState,
-  getEffectiveDamage,
+  getEffectiveDamageForGun,
   getEffectiveFireInterval,
-  getEffectiveMagSize,
+  getFirstFreeHolster,
+  getFirstFreeMagSlot,
+  getFreeHands,
   getGunInHand,
   getGunInHolster,
   getLoadedMagForGun,
   getMagAtLocation,
   getMagInHand,
+  getOfferCost,
   getPrimaryGun,
-  getUpgradeCost,
+  gunNeedsAttachment,
+  isHandEmpty,
   resetGameState,
+  rollShopOffers,
 } from './state';
 import { createWeaponSystem } from './weapons';
 import { createWorld } from './world';
@@ -42,7 +48,6 @@ export interface GameEngine {
   startDesktopPlay: () => void;
   enterVR: () => Promise<void>;
   restartGame: () => void;
-  buyUpgrade: (id: UpgradeId) => void;
   startNextWave: () => void;
   reload: () => void;
   toggleMute: () => void;
@@ -53,6 +58,10 @@ export interface GameEngine {
 const _raycaster = new THREE.Raycaster();
 const _muzzleWorld = new THREE.Vector3();
 const _hitPoint = new THREE.Vector3();
+const _pelletDir = new THREE.Vector3();
+const _upAxis = new THREE.Vector3(0, 1, 0);
+const _sideAxis = new THREE.Vector3();
+const _perpUp = new THREE.Vector3();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _handPos = new THREE.Vector3();
 const _leftHandPos = new THREE.Vector3();
@@ -60,6 +69,7 @@ const _rightHandPos = new THREE.Vector3();
 const _slotPos = new THREE.Vector3();
 const _magWellPos = new THREE.Vector3();
 const _ammoBoxPos = new THREE.Vector3();
+const _scrapPos = new THREE.Vector3();
 
 function detectSoftwareGl(): boolean {
   try {
@@ -150,6 +160,7 @@ export function createGameEngine(
     gameState.waveSpawnedZombies = 0;
     gameState.waveSpawnTimer = 0.4;
     gameState.driveSpeed = 0;
+    gameState.truckDispatched = false;
     gameState.hoveredPrompt = null;
     audio.setWindIntensity(0.15);
     dirtyHud = true;
@@ -157,6 +168,7 @@ export function createGameEngine(
 
   const startNewRun = () => {
     zombies.clearAll(gameState);
+    world.resetTruck();
     resetGameState(gameState);
     FOG_UNIFORMS.uLeftFogScale.value = 1.0;
     FOG_UNIFORMS.uRightFogScale.value = 1.0;
@@ -168,50 +180,205 @@ export function createGameEngine(
     // Desktop uses infinite ammo for fast testing; VR uses manual clip reloads
   };
 
-  const buyUpgrade = (id: UpgradeId) => {
+  const buyOffer = (offerIndex: number, preferredHand?: HandSide) => {
     if (gameState.phase !== 'shop') return;
-    const cfg = UPGRADES[id];
-    const currentLevel = gameState.upgrades[id];
+    const rejectBuy = () => {
+      audio.playErrorBuzz();
+      world.triggerOfferError(offerIndex);
+      weapons.triggerHandShake(preferredHand ?? 'hand-right');
+    };
 
-    if (id === 'repair') {
-      if (gameState.cartHp >= gameState.maxCartHp) return;
-      const cost = getUpgradeCost(gameState, id);
-      if (gameState.cash < cost) return;
+    const offer = gameState.shopOffers[offerIndex];
+    if (!offer || gameState.soldOffers[offerIndex]) {
+      rejectBuy();
+      return;
+    }
+    const cost = getOfferCost(gameState, offer);
+    if (gameState.cash < cost) {
+      rejectBuy();
+      return;
+    }
+
+    if (offer.kind === 'repair') {
+      if (gameState.cartHp >= gameState.maxCartHp) {
+        rejectBuy();
+        return;
+      }
       gameState.cash -= cost;
       gameState.upgrades.repair += 1;
-      gameState.cartHp = Math.min(
-        gameState.maxCartHp,
-        gameState.cartHp + Math.round(gameState.maxCartHp * 0.25),
-      );
+      gameState.cartHp = gameState.maxCartHp;
+      gameState.soldOffers[offerIndex] = true;
       audio.playCashDing();
       world.refreshShopBoard(gameState);
       emitHudNow();
       return;
     }
 
-    if (currentLevel >= cfg.maxLevel) return;
-    const cost = getUpgradeCost(gameState, id);
-    if (gameState.cash < cost) return;
-
-    gameState.cash -= cost;
-    gameState.upgrades[id] += 1;
-
-    if (id === 'magSize') {
-      gameState.magSize = getEffectiveMagSize(gameState);
-      gameState.ammo = gameState.magSize;
-      for (const mag of gameState.magazines) {
-        mag.maxAmmo = gameState.magSize;
-        mag.ammo = gameState.magSize;
+    if (offer.kind === 'upgrade') {
+      const id = offer.upgradeId;
+      const cfg = UPGRADES[id];
+      if (gameState.upgrades[id] >= cfg.maxLevel) {
+        rejectBuy();
+        return;
       }
+      gameState.cash -= cost;
+      gameState.upgrades[id] += 1;
+      if (id === 'cartHp') {
+        gameState.maxCartHp += 50;
+        gameState.cartHp += 50;
+      } else if (id === 'playerHp') {
+        gameState.maxPlayerHp += 25;
+        gameState.playerHp += 25;
+      }
+      gameState.soldOffers[offerIndex] = true;
+      audio.playCashDing();
+      world.refreshShopBoard(gameState);
+      emitHudNow();
+      return;
     }
 
+    if (offer.kind === 'attachment') {
+      // Strictly apply attachment to the gun held in the triggering hand (VR) or active gun (PC)
+      const targetGun = gameState.inVR
+        ? preferredHand
+          ? getGunInHand(gameState, preferredHand)
+          : undefined
+        : getPrimaryGun(gameState);
+      if (!targetGun || !gunNeedsAttachment(targetGun, offer.attachmentId)) {
+        rejectBuy();
+        return;
+      }
+      if (offer.attachmentId === 'laser') {
+        targetGun.hasLaser = true;
+      } else if (offer.attachmentId === 'reflex') {
+        targetGun.hasReflex = true;
+      } else {
+        targetGun.hasExtendedBarrel = true;
+      }
+      gameState.cash -= cost;
+      gameState.soldOffers[offerIndex] = true;
+      audio.playCashDing();
+      world.refreshShopBoard(gameState);
+      emitHudNow();
+      return;
+    }
+
+    if (offer.kind === 'weapon') {
+      if (gameState.guns.some((g) => g.weaponId === offer.weaponId)) {
+        rejectBuy();
+        return;
+      }
+
+      let targetLoc: HandSide | HolsterSlot;
+      if (gameState.inVR) {
+        if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
+          rejectBuy();
+          return;
+        }
+        targetLoc = preferredHand;
+      } else {
+        // Put new gun straight into active desktop view (move old gun to holster if free)
+        targetLoc = getFirstFreeHolster(gameState) ?? 'holster-left';
+      }
+
+      const newMagId = gameState.nextMagId++;
+      const newGunId = gameState.nextGunId++;
+      gameState.magazines.push({
+        id: newMagId,
+        ammo: 10,
+        maxAmmo: 10,
+        ammoType: 'standard',
+        location: 'gun',
+        refillAccum: 0,
+      });
+      gameState.guns.push({
+        id: newGunId,
+        weaponId: offer.weaponId,
+        location: targetLoc,
+        loadedMagId: newMagId,
+        hasLaser: false,
+        hasReflex: false,
+        hasExtendedBarrel: false,
+        cooldownTimer: 0,
+      });
+      if (!gameState.inVR) {
+        gameState.activeGunId = newGunId;
+      }
+      gameState.cash -= cost;
+      gameState.soldOffers[offerIndex] = true;
+      audio.playCashDing();
+      world.refreshShopBoard(gameState);
+      emitHudNow();
+      return;
+    }
+
+    // Holdable magazine (10/20/30/50/100) — strictly requires the triggering hand to be empty in VR
+    let targetLoc: HandSide | BeltMagSlot | 'ammobox';
+    if (gameState.inVR) {
+      if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
+        rejectBuy();
+        return;
+      }
+      targetLoc = preferredHand;
+    } else {
+      const freeSlot = getFirstFreeMagSlot(gameState);
+      if (!freeSlot) {
+        rejectBuy();
+        return;
+      }
+      targetLoc = freeSlot;
+    }
+
+    gameState.cash -= cost;
+    gameState.soldOffers[offerIndex] = true;
+    gameState.magazines.push({
+      id: gameState.nextMagId++,
+      ammo: offer.capacity,
+      maxAmmo: offer.capacity,
+      ammoType: 'standard',
+      location: targetLoc,
+      refillAccum: 0,
+    });
     audio.playCashDing();
+    world.refreshShopBoard(gameState);
+    emitHudNow();
+  };
+
+  const crushScrap = () => {
+    if (gameState.phase !== 'shop') return;
+    const scrapMag = getMagAtLocation(gameState, 'scrap');
+    if (!scrapMag) return;
+    const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
+    gameState.magazines = gameState.magazines.filter((m) => m.id !== scrapMag.id);
+    gameState.cash += refund;
+    audio.playScrapCrush();
     world.refreshShopBoard(gameState);
     emitHudNow();
   };
 
   const startNextWave = () => {
     if (gameState.phase !== 'shop') return;
+    // Safety net: if a clip was left sitting in the scrap tray when departing, return it to a free slot
+    const leftoverScrap = getMagAtLocation(gameState, 'scrap');
+    if (leftoverScrap) {
+      const freeSlot = getFirstFreeMagSlot(gameState);
+      if (freeSlot) {
+        leftoverScrap.location = freeSlot;
+      } else {
+        const freeHand = getFreeHands(gameState)[0];
+        if (freeHand) {
+          leftoverScrap.location = freeHand;
+        } else {
+          gameState.cash += MAG_TIERS[leftoverScrap.maxAmmo].scrapRefund;
+          gameState.magazines = gameState.magazines.filter(
+            (m) => m.id !== leftoverScrap.id,
+          );
+        }
+      }
+    }
+
+    world.triggerTruckDeparture();
+    audio.playTruckDepart();
     gameState.phase = 'driving';
     gameState.driveTimer = 0;
     gameState.driveSpeed = 0;
@@ -225,10 +392,11 @@ export function createGameEngine(
   };
 
   type HandInteractTarget =
-    | { kind: 'magWell'; canInsert: boolean; dist: number }
+    | { kind: 'magWell'; gunId: number; canInsert: boolean; dist: number }
     | { kind: 'belt'; slot: BeltMagSlot; dist: number }
     | { kind: 'holster'; slot: HolsterSlot; dist: number }
-    | { kind: 'ammobox'; dist: number };
+    | { kind: 'ammobox'; dist: number }
+    | { kind: 'scrap'; dist: number };
 
   const resolveHandTarget = (
     hand: HandSide,
@@ -236,11 +404,6 @@ export function createGameEngine(
   ): HandInteractTarget | null => {
     const heldGun = getGunInHand(gameState, hand);
     const heldMag = getMagInHand(gameState, hand);
-    const primaryGun = getPrimaryGun(gameState);
-    const gunIsHeld =
-      Boolean(primaryGun) &&
-      (primaryGun!.location === 'hand-left' ||
-        primaryGun!.location === 'hand-right');
 
     let best: HandInteractTarget | null = null;
     const consider = (candidate: HandInteractTarget) => {
@@ -249,17 +412,21 @@ export function createGameEngine(
       }
     };
 
-    // 1. Gun mag well (only when the gun is held in hand, never when holstered)
-    if (
-      !heldGun &&
-      primaryGun &&
-      gunIsHeld &&
-      (Boolean(heldMag) || primaryGun.loadedMagId !== null)
-    ) {
-      weapons.getMagWellWorldPosition(_magWellPos);
-      const d = handPos.distanceTo(_magWellPos);
-      if (d <= BELT_CONFIG.gunMagWellRadius) {
-        consider({ kind: 'magWell', canInsert: Boolean(heldMag), dist: d });
+    // 1. Any held gun's mag well (only guns currently held in the other hand, never holstered)
+    if (!heldGun) {
+      for (const gun of gameState.guns) {
+        if (gun.location !== 'hand-left' && gun.location !== 'hand-right') continue;
+        if (!heldMag && gun.loadedMagId === null) continue;
+        if (!weapons.getMagWellWorldPosition(gun.id, _magWellPos)) continue;
+        const d = handPos.distanceTo(_magWellPos);
+        if (d <= BELT_CONFIG.gunMagWellRadius) {
+          consider({
+            kind: 'magWell',
+            gunId: gun.id,
+            canInsert: Boolean(heldMag),
+            dist: d,
+          });
+        }
       }
     }
 
@@ -302,6 +469,18 @@ export function createGameEngine(
       }
     }
 
+    // 5. Trader Truck Scrap Tray (shop phase & open only, safe two-step drop)
+    if (gameState.phase === 'shop' && world.isShopInteractive() && !heldGun) {
+      const hasScrapMag = Boolean(getMagAtLocation(gameState, 'scrap'));
+      if (heldMag || hasScrapMag) {
+        world.scrapAnchor.getWorldPosition(_scrapPos);
+        const d = handPos.distanceTo(_scrapPos);
+        if (d <= TRADER_CONFIG.scrapInteractRadius) {
+          consider({ kind: 'scrap', dist: d });
+        }
+      }
+    }
+
     return best;
   };
 
@@ -315,23 +494,24 @@ export function createGameEngine(
 
     const heldGun = getGunInHand(gameState, hand);
     const heldMag = getMagInHand(gameState, hand);
-    const primaryGun = getPrimaryGun(gameState);
 
-    if (target.kind === 'magWell' && primaryGun) {
+    if (target.kind === 'magWell') {
+      const targetGun = gameState.guns.find((g) => g.id === target.gunId);
+      if (!targetGun) return;
       if (heldMag) {
-        const oldMag = getLoadedMagForGun(gameState, primaryGun);
+        const oldMag = getLoadedMagForGun(gameState, targetGun);
         if (oldMag) {
           oldMag.location = hand;
         }
         heldMag.location = 'gun';
-        primaryGun.loadedMagId = heldMag.id;
+        targetGun.loadedMagId = heldMag.id;
         audio.playMagIn();
         dirtyHud = true;
-      } else if (primaryGun.loadedMagId !== null) {
-        const loaded = getLoadedMagForGun(gameState, primaryGun);
+      } else if (targetGun.loadedMagId !== null) {
+        const loaded = getLoadedMagForGun(gameState, targetGun);
         if (loaded) {
           loaded.location = hand;
-          primaryGun.loadedMagId = null;
+          targetGun.loadedMagId = null;
           audio.playMagOut();
           dirtyHud = true;
         }
@@ -382,15 +562,31 @@ export function createGameEngine(
         audio.playHolster();
         dirtyHud = true;
       }
+      return;
+    }
+
+    if (target.kind === 'scrap') {
+      const existing = getMagAtLocation(gameState, 'scrap');
+      if (heldMag) {
+        if (existing) existing.location = hand;
+        heldMag.location = 'scrap';
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (existing) {
+        existing.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
+      }
     }
   };
 
   const updateVRInteractions = (dt: number) => {
     if (!gameState.inVR || gameState.phase === 'title' || gameState.phase === 'gameover') {
-      weapons.setMagWellHighlight(false, false);
+      weapons.setMagWellHighlight(null, false);
       for (const b of weapons.beltSlots) weapons.setBeltSlotHighlight(b.slot, false);
       for (const h of weapons.holsterSlots) weapons.setHolsterHighlight(h.slot, false);
       world.setAmmoBoxHighlight(false, false);
+      world.setScrapHighlight(false, false);
       return;
     }
 
@@ -432,12 +628,25 @@ export function createGameEngine(
       leftTarget?.kind === 'ammobox' || rightTarget?.kind === 'ammobox';
     world.setAmmoBoxHighlight(handNearAmmoBox, anyRefilling);
 
-    const magWellCanInsert =
-      (leftTarget?.kind === 'magWell' && leftTarget.canInsert) ||
-      (rightTarget?.kind === 'magWell' && rightTarget.canInsert);
-    const magWellActive =
-      leftTarget?.kind === 'magWell' || rightTarget?.kind === 'magWell';
-    weapons.setMagWellHighlight(magWellActive, magWellCanInsert);
+    const handNearScrap =
+      leftTarget?.kind === 'scrap' || rightTarget?.kind === 'scrap';
+    world.setScrapHighlight(
+      handNearScrap,
+      gameState.phase === 'shop' &&
+        world.isShopInteractive() &&
+        Boolean(getMagAtLocation(gameState, 'scrap')),
+    );
+
+    const magWellTarget =
+      leftTarget?.kind === 'magWell'
+        ? leftTarget
+        : rightTarget?.kind === 'magWell'
+          ? rightTarget
+          : null;
+    weapons.setMagWellHighlight(
+      magWellTarget ? magWellTarget.gunId : null,
+      Boolean(magWellTarget?.canInsert),
+    );
 
     for (const b of weapons.beltSlots) {
       const active =
@@ -460,16 +669,26 @@ export function createGameEngine(
     vrHand?: HandSide,
   ) => {
     if (gameState.phase === 'title' || gameState.phase === 'gameover') return;
-    if (gameState.shotCooldownTimer > 0) return;
+
+    const gun = gameState.inVR
+      ? vrHand
+        ? getGunInHand(gameState, vrHand)
+        : getPrimaryGun(gameState)
+      : getPrimaryGun(gameState);
+    if (!gun) return;
+    if (
+      gameState.inVR &&
+      gun.location !== 'hand-left' &&
+      gun.location !== 'hand-right'
+    ) {
+      return;
+    }
+    if (gun.cooldownTimer > 0) return;
 
     if (gameState.inVR) {
-      const gun = vrHand ? getGunInHand(gameState, vrHand) : getPrimaryGun(gameState);
-      if (!gun || (gun.location !== 'hand-left' && gun.location !== 'hand-right')) {
-        return;
-      }
       const loadedMag = getLoadedMagForGun(gameState, gun);
       if (!loadedMag || loadedMag.ammo <= 0) {
-        gameState.shotCooldownTimer = 0.22;
+        gun.cooldownTimer = 0.22;
         audio.playDryFire();
         return;
       }
@@ -477,58 +696,88 @@ export function createGameEngine(
     }
     // Desktop (!inVR) has infinite ammo for quick testing
 
-    gameState.shotCooldownTimer = getEffectiveFireInterval(gameState);
-    weapons.triggerRecoilAndFlash();
-    audio.playGunshot();
+    const cfg = WEAPONS[gun.weaponId];
+    const fireInterval = getEffectiveFireInterval(gun);
+    gun.cooldownTimer = fireInterval;
+    gameState.shotCooldownTimer = fireInterval;
+    weapons.triggerRecoilAndFlash(gun.id);
+    audio.playGunshot(cfg.id, fireInterval);
 
-    weapons.muzzlePoint.getWorldPosition(_muzzleWorld);
-
-    _raycaster.set(origin, direction);
-    _raycaster.far = WEAPONS.pistol.range;
-
-    const hits = _raycaster.intersectObjects(zombies.hitTargets, true);
-    let endPoint = _hitPoint
-      .copy(origin)
-      .addScaledVector(direction, WEAPONS.pistol.range);
-    let wasHeadshot = false;
-
-    const validHit = hits.find((h) => Number(h.object.userData?.zombieId) > 0);
-    if (validHit) {
-      endPoint = validHit.point;
-      const zombieId = Number(validHit.object.userData.zombieId);
-      wasHeadshot = Boolean(validHit.object.userData.isHead);
-      const baseDmg = getEffectiveDamage(gameState);
-      const dmg = wasHeadshot
-        ? Math.round(baseDmg * WEAPONS.pistol.headshotMultiplier)
-        : baseDmg;
-
-      const result = zombies.damageZombie(gameState, zombieId, dmg, wasHeadshot);
-      audio.playZombieHit(wasHeadshot);
-      if (result.killed) {
-        audio.playZombiePop();
-      }
-
-      gameState.hitMarker.kind = wasHeadshot ? 'head' : 'body';
-      gameState.hitMarker.timer = 0.18;
-
-      weapons.spawnSparks(
-        validHit.point,
-        wasHeadshot ? 0xffe066 : 0xef4444,
-        wasHeadshot ? 10 : 6,
-      );
-    } else {
-      const groundHit = _raycaster.ray.intersectPlane(_groundPlane, _hitPoint);
-      if (groundHit && origin.distanceTo(groundHit) < WEAPONS.pistol.range) {
-        endPoint = groundHit;
-        weapons.spawnSparks(groundHit, 0x94a3b8, 4);
-      }
+    if (!weapons.getMuzzleWorldPosition(gun.id, _muzzleWorld)) {
+      _muzzleWorld.copy(origin);
     }
 
-    weapons.spawnTracer(_muzzleWorld, endPoint, wasHeadshot);
+    // Build orthonormal basis perpendicular to aim ray for accurate spread cone
+    _sideAxis.crossVectors(direction, _upAxis);
+    if (_sideAxis.lengthSq() < 0.0001) _sideAxis.set(1, 0, 0);
+    _sideAxis.normalize();
+    _perpUp.crossVectors(_sideAxis, direction).normalize();
+
+    const baseDmg = getEffectiveDamageForGun(gun);
+    let anyHit = false;
+    let anyHeadshot = false;
+    let anyKill = false;
+
+    for (let p = 0; p < cfg.pellets; p++) {
+      _pelletDir.copy(direction);
+      if (cfg.spread > 0) {
+        // Uniform disk sampling for a tight natural cone (even on shotgun)
+        const angle = Math.random() * Math.PI * 2;
+        const radius = Math.sqrt(Math.random()) * cfg.spread;
+        _pelletDir.addScaledVector(_sideAxis, Math.cos(angle) * radius);
+        _pelletDir.addScaledVector(_perpUp, Math.sin(angle) * radius);
+        _pelletDir.normalize();
+      }
+
+      _raycaster.set(origin, _pelletDir);
+      _raycaster.far = cfg.range;
+
+      const hits = _raycaster.intersectObjects(zombies.hitTargets, true);
+      let endPoint = _hitPoint.copy(origin).addScaledVector(_pelletDir, cfg.range);
+      let wasHeadshot = false;
+
+      const validHit = hits.find((h) => Number(h.object.userData?.zombieId) > 0);
+      if (validHit) {
+        endPoint = validHit.point;
+        const zombieId = Number(validHit.object.userData.zombieId);
+        wasHeadshot = Boolean(validHit.object.userData.isHead);
+        const dmg = wasHeadshot ? baseDmg * cfg.headshotMultiplier : baseDmg;
+
+        const result = zombies.damageZombie(gameState, zombieId, dmg, wasHeadshot);
+        anyHit = true;
+        if (wasHeadshot) anyHeadshot = true;
+        if (result.killed) anyKill = true;
+
+        weapons.spawnSparks(
+          validHit.point,
+          wasHeadshot ? 0xffe066 : 0xef4444,
+          wasHeadshot ? 6 : 4,
+        );
+      } else {
+        const groundHit = _raycaster.ray.intersectPlane(_groundPlane, _hitPoint);
+        if (groundHit && origin.distanceTo(groundHit) < cfg.range) {
+          endPoint = groundHit;
+          weapons.spawnSparks(groundHit, 0x94a3b8, 2);
+        }
+      }
+
+      weapons.spawnTracer(_muzzleWorld, endPoint, wasHeadshot);
+    }
+
+    if (anyHit) {
+      audio.playZombieHit(anyHeadshot);
+      if (anyKill) audio.playZombiePop();
+      gameState.hitMarker.kind = anyHeadshot ? 'head' : 'body';
+      gameState.hitMarker.timer = 0.18;
+    }
+
     emitHudNow();
   };
 
-  const interactWithObject = (obj: THREE.Object3D): boolean => {
+  const interactWithObject = (
+    obj: THREE.Object3D,
+    vrHand?: HandSide,
+  ): boolean => {
     const action = parseInteractAction(obj);
     if (!action) return false;
 
@@ -536,9 +785,13 @@ export function createGameEngine(
       startNextWave();
       return true;
     }
-    if (action.startsWith('buy:')) {
-      const id = action.replace('buy:', '') as UpgradeId;
-      buyUpgrade(id);
+    if (action === 'crushScrap') {
+      crushScrap();
+      return true;
+    }
+    if (action.startsWith('offer:')) {
+      const idx = Number(action.slice(6));
+      buyOffer(idx, vrHand);
       return true;
     }
     return false;
@@ -554,21 +807,28 @@ export function createGameEngine(
       onVRGripToggle: handleVRGripToggle,
       reload,
       interactWithObject,
-      buyUpgrade,
       startNextWave,
+      selectWeaponByIndex(idx) {
+        const gun = gameState.guns[idx];
+        if (!gun) return;
+        gameState.activeGunId = gun.id;
+        emitHudNow();
+      },
       toggleMute() {
         gameState.muted = !gameState.muted;
         audio.setMuted(gameState.muted);
         emitHudNow();
       },
       getInteractables() {
-        return gameState.phase === 'shop' ? world.interactables : [];
+        return gameState.phase === 'shop' && world.isShopInteractive()
+          ? world.interactables
+          : [];
       },
       getLaserTargetDistance(origin, direction) {
         _raycaster.set(origin, direction);
         _raycaster.far = WEAPONS.pistol.range;
 
-        if (gameState.phase === 'shop') {
+        if (gameState.phase === 'shop' && world.isShopInteractive()) {
           const uiHits = _raycaster.intersectObjects(world.interactables, false);
           if (uiHits.length > 0) {
             return {
@@ -642,6 +902,12 @@ export function createGameEngine(
     if (gameState.shotCooldownTimer > 0) {
       gameState.shotCooldownTimer = Math.max(0, gameState.shotCooldownTimer - dt);
     }
+    for (let i = 0; i < gameState.guns.length; i++) {
+      const g = gameState.guns[i];
+      if (g.cooldownTimer > 0) {
+        g.cooldownTimer = Math.max(0, g.cooldownTimer - dt);
+      }
+    }
     if (gameState.hitMarker.timer > 0) {
       gameState.hitMarker.timer = Math.max(0, gameState.hitMarker.timer - dt);
       if (gameState.hitMarker.timer === 0) {
@@ -696,10 +962,41 @@ export function createGameEngine(
           zombies.spawnZombie(gameState, pickZombieTypeForWave(gameState.wave));
           dirtyHud = true;
         }
-      } else if (gameState.zombies.length === 0) {
-        gameState.phase = 'shop';
-        world.refreshShopBoard(gameState);
-        emitHudNow();
+      } else {
+        // Dispatch Trader Truck early on the clear side once <= earlySpawnRemaining remain
+        if (!gameState.truckDispatched && gameState.zombies.length > 0) {
+          let leftAlive = 0;
+          let rightAlive = 0;
+          for (let i = 0; i < gameState.zombies.length; i++) {
+            const z = gameState.zombies[i];
+            if (z.state === 'dying') continue;
+            if (z.side === 'left') leftAlive += 1;
+            else rightAlive += 1;
+          }
+          const totalAlive = leftAlive + rightAlive;
+          if (totalAlive > 0 && totalAlive <= TRADER_CONFIG.earlySpawnRemaining) {
+            if (leftAlive === 0 || rightAlive === 0) {
+              const clearSide = leftAlive === 0 ? 'left' : 'right';
+              gameState.truckSide = clearSide;
+              gameState.truckDispatched = true;
+              world.triggerTruckArrival(clearSide, false);
+              audio.playTruckArrive();
+            }
+          }
+        }
+
+        if (gameState.zombies.length === 0) {
+          gameState.phase = 'shop';
+          gameState.shopOffers = rollShopOffers(gameState);
+          gameState.soldOffers = [false, false, false, false];
+          if (!gameState.truckDispatched) {
+            gameState.truckDispatched = true;
+            audio.playTruckArrive();
+          }
+          world.openTruckShop(gameState.truckSide);
+          world.refreshShopBoard(gameState);
+          emitHudNow();
+        }
       }
     }
 
@@ -740,10 +1037,18 @@ export function createGameEngine(
       }
     });
 
-    weapons.syncEquipmentAndBelt(dt, gameState, camera, world.ammoRefillAnchor);
+    weapons.syncEquipmentAndBelt(
+      dt,
+      gameState,
+      camera,
+      world.ammoRefillAnchor,
+      world.scrapAnchor,
+    );
     updateVRInteractions(dt);
     weapons.update(dt, gameState.isReloading, 0);
-    world.update(dt, gameState);
+    world.update(dt, gameState, () => {
+      audio.playTruckOpen();
+    });
 
     renderer.render(scene, camera);
 
@@ -771,10 +1076,6 @@ export function createGameEngine(
     restartGame() {
       audio.unlock();
       startNewRun();
-    },
-    buyUpgrade(id: UpgradeId) {
-      audio.unlock();
-      buyUpgrade(id);
     },
     startNextWave() {
       audio.unlock();

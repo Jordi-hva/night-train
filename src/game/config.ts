@@ -1,30 +1,135 @@
 import * as THREE from 'three';
 
-export type WeaponId = 'pistol';
+export type WeaponId =
+  | 'pistol'
+  | 'smg'
+  | 'rifle'
+  | 'lmg'
+  | 'sniper'
+  | 'shotgun';
 
 export interface WeaponConfig {
   id: WeaponId;
   name: string;
+  shortLabel: string;
+  description: string;
+  price: number;
   baseDamage: number;
   headshotMultiplier: number;
   fireInterval: number;
+  pellets: number;
+  spread: number;
+  auto: boolean;
+  range: number;
   magSize: number;
   reloadTime: number;
-  range: number;
-  spread: number;
 }
+
+export const WEAPON_ORDER: WeaponId[] = [
+  'pistol',
+  'smg',
+  'rifle',
+  'lmg',
+  'sniper',
+  'shotgun',
+];
 
 export const WEAPONS: Record<WeaponId, WeaponConfig> = {
   pistol: {
     id: 'pistol',
     name: 'Service Pistol',
-    baseDamage: 25,
+    shortLabel: 'PST',
+    description: '5 DMG · Semi · Med spread',
+    price: 1,
+    baseDamage: 5,
     headshotMultiplier: 2.0,
-    fireInterval: 0.26,
+    fireInterval: 0.045,
+    pellets: 1,
+    spread: 0.022,
+    auto: false,
+    range: 64,
     magSize: 10,
     reloadTime: 1.0,
-    range: 64,
-    spread: 0.003,
+  },
+  smg: {
+    id: 'smg',
+    name: 'SMG',
+    shortLabel: 'SMG',
+    description: '4 DMG · Full Auto · High ROF',
+    price: 1,
+    baseDamage: 4,
+    headshotMultiplier: 2.0,
+    fireInterval: 0.085,
+    pellets: 1,
+    spread: 0.048,
+    auto: true,
+    range: 48,
+    magSize: 10,
+    reloadTime: 1.0,
+  },
+  rifle: {
+    id: 'rifle',
+    name: 'Assault Rifle',
+    shortLabel: 'AR',
+    description: '8 DMG · Full Auto · Balanced',
+    price: 1,
+    baseDamage: 8,
+    headshotMultiplier: 2.0,
+    fireInterval: 0.14,
+    pellets: 1,
+    spread: 0.022,
+    auto: true,
+    range: 68,
+    magSize: 10,
+    reloadTime: 1.0,
+  },
+  lmg: {
+    id: 'lmg',
+    name: 'LMG',
+    shortLabel: 'LMG',
+    description: '10 DMG · Full Auto · Heavy',
+    price: 1,
+    baseDamage: 10,
+    headshotMultiplier: 2.0,
+    fireInterval: 0.22,
+    pellets: 1,
+    spread: 0.041,
+    auto: true,
+    range: 60,
+    magSize: 10,
+    reloadTime: 1.0,
+  },
+  sniper: {
+    id: 'sniper',
+    name: 'Sniper Rifle',
+    shortLabel: 'SNP',
+    description: '14 DMG · Bolt · Pinpoint',
+    price: 1,
+    baseDamage: 14,
+    headshotMultiplier: 2.0,
+    fireInterval: 1.04,
+    pellets: 1,
+    spread: 0,
+    auto: false,
+    range: 95,
+    magSize: 10,
+    reloadTime: 1.0,
+  },
+  shotgun: {
+    id: 'shotgun',
+    name: 'Shotgun',
+    shortLabel: 'SHG',
+    description: '5x5 DMG · Tight Cone · Pump',
+    price: 1,
+    baseDamage: 5,
+    headshotMultiplier: 2.0,
+    fireInterval: 0.8,
+    pellets: 5,
+    spread: 0.036,
+    auto: false,
+    range: 38,
+    magSize: 10,
+    reloadTime: 1.0,
   },
 };
 
@@ -49,7 +154,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   shambler: {
     id: 'shambler',
     label: 'Shambler',
-    hp: 50,
+    hp: 10,
     speed: 1.85,
     damage: 8,
     attackCooldown: 1.35,
@@ -63,7 +168,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   runner: {
     id: 'runner',
     label: 'Runner',
-    hp: 38,
+    hp: 10,
     speed: 2.75,
     damage: 6,
     attackCooldown: 0.95,
@@ -77,7 +182,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   brute: {
     id: 'brute',
     label: 'Brute',
-    hp: 135,
+    hp: 20,
     speed: 1.3,
     damage: 14,
     attackCooldown: 1.7,
@@ -90,11 +195,59 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   },
 };
 
+export type MagCapacity = 10 | 20 | 30 | 50 | 100;
+
+export interface MagTierConfig {
+  capacity: MagCapacity;
+  label: string;
+  price: number;
+  scrapRefund: number;
+}
+
+export const MAG_TIERS: Record<MagCapacity, MagTierConfig> = {
+  10: { capacity: 10, label: '10-Rd Clip', price: 1, scrapRefund: 5 },
+  20: { capacity: 20, label: '20-Rd Ext', price: 1, scrapRefund: 11 },
+  30: { capacity: 30, label: '30-Rd Long', price: 1, scrapRefund: 18 },
+  50: { capacity: 50, label: '50-Rd Quad', price: 1, scrapRefund: 32 },
+  100: { capacity: 100, label: '100-Rd Drum', price: 1, scrapRefund: 64 },
+};
+
+export const MAG_CAPACITIES: MagCapacity[] = [10, 20, 30, 50, 100];
+
+export type AttachmentId = 'laser' | 'reflex' | 'barrel';
+
+export interface AttachmentConfig {
+  id: AttachmentId;
+  label: string;
+  description: string;
+  price: number;
+}
+
+export const ATTACHMENTS: Record<AttachmentId, AttachmentConfig> = {
+  laser: {
+    id: 'laser',
+    label: 'Laser Sight',
+    description: 'Aim beam on gun',
+    price: 1,
+  },
+  reflex: {
+    id: 'reflex',
+    label: 'Reflex Sight',
+    description: 'Glowing top dot',
+    price: 1,
+  },
+  barrel: {
+    id: 'barrel',
+    label: 'Extended Barrel',
+    description: '+25% Weapon DMG',
+    price: 1,
+  },
+};
+
 export type UpgradeId =
   | 'repair'
-  | 'damage'
-  | 'fireRate'
-  | 'magSize'
+  | 'cartHp'
+  | 'playerHp'
   | 'leftLantern'
   | 'rightLantern';
 
@@ -111,49 +264,41 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
   repair: {
     id: 'repair',
     label: 'Repair Cart',
-    description: '+25% Cart HP',
-    baseCost: 40,
-    costMultiplier: 1.15,
-    maxLevel: 99,
+    description: 'Full Heal ($1/HP)',
+    baseCost: 1,
+    costMultiplier: 1.0,
+    maxLevel: 999,
   },
-  damage: {
-    id: 'damage',
-    label: '+Damage',
-    description: '+8 Bullet DMG',
-    baseCost: 60,
-    costMultiplier: 1.55,
-    maxLevel: 8,
-  },
-  fireRate: {
-    id: 'fireRate',
-    label: '+Fire Rate',
-    description: '14% Faster Shots',
-    baseCost: 65,
-    costMultiplier: 1.6,
+  cartHp: {
+    id: 'cartHp',
+    label: '+Cart Armor',
+    description: '+50 Max Cart HP',
+    baseCost: 1,
+    costMultiplier: 1.0,
     maxLevel: 6,
   },
-  magSize: {
-    id: 'magSize',
-    label: '+Mag Size',
-    description: '+4 Rounds / Mag',
-    baseCost: 50,
-    costMultiplier: 1.45,
+  playerHp: {
+    id: 'playerHp',
+    label: '+Armor Vest',
+    description: '+25 Max Player HP',
+    baseCost: 1,
+    costMultiplier: 1.0,
     maxLevel: 6,
   },
   leftLantern: {
     id: 'leftLantern',
     label: 'Left Lanterns',
     description: '+Sight Left (-X)',
-    baseCost: 55,
-    costMultiplier: 1.65,
+    baseCost: 1,
+    costMultiplier: 1.0,
     maxLevel: 3,
   },
   rightLantern: {
     id: 'rightLantern',
     label: 'Right Lanterns',
     description: '+Sight Right (+X)',
-    baseCost: 55,
-    costMultiplier: 1.65,
+    baseCost: 1,
+    costMultiplier: 1.0,
     maxLevel: 3,
   },
 };
@@ -182,6 +327,18 @@ export const AMMO_BOX_CONFIG = {
   localZ: 1.38,
   refillRate: 3.0, // bullets per second
   interactRadius: 0.28,
+} as const;
+
+export const TRADER_CONFIG = {
+  parkX: 2.72,
+  parkZ: 0.05,
+  entryOffsetZ: 22,
+  exitDespawnZ: 42,
+  arriveDuration: 2.8,
+  openDuration: 0.65,
+  departCloseDuration: 0.45,
+  earlySpawnRemaining: 3,
+  scrapInteractRadius: 0.3,
 } as const;
 
 export const BELT_CONFIG = {

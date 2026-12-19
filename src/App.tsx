@@ -182,7 +182,7 @@ export default function App() {
 
           {hud.phase === 'shop' && (
             <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-10 bg-[#0b1120]/90 border border-emerald-500/40 rounded-lg px-4 py-2 text-xs text-emerald-300 font-medium whitespace-nowrap">
-              Wave {hud.wave} Cleared · Use the 3D Shop Board &amp; Red Lever
+              Wave {hud.wave} Cleared · Trader Truck Parked · Pull Front Red Lever for Next Wave
             </div>
           )}
 
@@ -262,7 +262,7 @@ export default function App() {
           {/* Bottom-Right Ammo & Reload */}
           <div className="absolute bottom-4 right-4 z-10 bg-[#0b1120]/90 border border-slate-700/80 rounded-lg px-4 py-3 flex items-center gap-4">
             <div className="text-right">
-              <div className="text-[11px] text-slate-400">Service Pistol</div>
+              <div className="text-[11px] text-slate-400">{hud.weaponName}</div>
               <div className="font-display font-bold text-2xl font-mono-num text-slate-100">
                 {hud.infiniteAmmo ? (
                   <span className="text-emerald-300">∞</span>

@@ -1,23 +1,34 @@
 import * as THREE from 'three';
 import {
   AMMO_BOX_CONFIG,
+  ATTACHMENTS,
   CART_CONFIG,
   COLORS,
   FOG_UNIFORMS,
+  MAG_TIERS,
+  TRADER_CONFIG,
   UPGRADES,
-  UpgradeId,
+  WEAPONS,
   applyDirectionalFog,
 } from './config';
-import { GameState, getLanternFogScale, getUpgradeCost } from './state';
+import {
+  GameState,
+  ShopOffer,
+  ZombieSide,
+  getLanternFogScale,
+  getMagAtLocation,
+  getOfferCost,
+  gunNeedsAttachment,
+  hasAnyFreeHand,
+} from './state';
 
 export type WorldInteractAction =
   | 'nextWave'
-  | 'buy:repair'
-  | 'buy:damage'
-  | 'buy:fireRate'
-  | 'buy:magSize'
-  | 'buy:leftLantern'
-  | 'buy:rightLantern';
+  | 'offer:0'
+  | 'offer:1'
+  | 'offer:2'
+  | 'offer:3'
+  | 'crushScrap';
 
 interface ScrollEntry {
   x: number;
@@ -29,21 +40,33 @@ interface ScrollEntry {
   rotY: number;
 }
 
-interface ShopButtonSlot {
+interface OfferCardSlot {
+  index: number;
   action: WorldInteractAction;
   hitMesh: THREE.Mesh;
   faceMat: THREE.MeshBasicMaterial;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   texture: THREE.CanvasTexture;
+  baseX: number;
+  baseY: number;
+  errorTimer: number;
 }
 
 export interface WorldController {
   cartGroup: THREE.Group;
   interactables: THREE.Object3D[];
   ammoRefillAnchor: THREE.Object3D;
+  scrapAnchor: THREE.Object3D;
   setAmmoBoxHighlight: (highlighted: boolean, refilling: boolean) => void;
-  update: (dt: number, state: GameState) => void;
+  setScrapHighlight: (highlighted: boolean, hasMagInTray: boolean) => void;
+  triggerTruckArrival: (side: ZombieSide, autoOpen: boolean) => void;
+  openTruckShop: (fallbackSide: ZombieSide) => void;
+  triggerTruckDeparture: () => void;
+  triggerOfferError: (offerIndex: number) => void;
+  resetTruck: () => void;
+  isShopInteractive: () => boolean;
+  update: (dt: number, state: GameState, onTruckOpened?: () => void) => void;
   setHoveredInteractable: (obj: THREE.Object3D | null) => void;
   getInteractPrompt: (obj: THREE.Object3D | null, state: GameState) => string | null;
   refreshShopBoard: (state: GameState) => void;
@@ -609,173 +632,589 @@ export function createWorld(scene: THREE.Scene): WorldController {
   ammoCradleRing.visible = false;
   ammoBenchGroup.add(ammoCradleRing);
 
-  // --- 3D In-Cart Floating Shop Board (only shop UI for both Desktop & VR) ---
-  const shopGroup = new THREE.Group();
-  shopGroup.position.set(0, deckY + 1.56, -1.26);
-  shopGroup.rotation.x = 0.1;
-  shopGroup.visible = false;
-  cartGroup.add(shopGroup);
-
-  const boardBack = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.74, 1.18, 0.05)),
-    trimMat,
+  // --- Animated 3D Trader Truck (parks along +X side during shop phase) ---
+  const truckGroup = new THREE.Group();
+  truckGroup.position.set(
+    TRADER_CONFIG.parkX,
+    0,
+    TRADER_CONFIG.parkZ + TRADER_CONFIG.entryOffsetZ,
   );
-  shopGroup.add(boardBack);
+  truckGroup.visible = false;
+  scene.add(truckGroup);
+
+  const truckBody = new THREE.Group();
+  truckGroup.add(truckBody);
+
+  const truckPaintMat = makeLambert(0x2d4a5e);
+  const truckAccentMat = makeLambert(0xd97706);
+  const truckCabMat = makeLambert(0x223848);
+  const truckDarkMat = makeLambert(0x161b26);
+  const truckRoofStripMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0xfde68a }),
+  );
+  const truckHeadlightMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0xfff3c4 }),
+  );
+  const truckTaillightMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+  );
+
+  // Chassis & Tires
+  const truckChassis = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.36, 0.22, 3.6)),
+    truckDarkMat,
+  );
+  truckChassis.position.set(0, 0.42, 0.1);
+  truckBody.add(truckChassis);
+
+  const truckWheelGeo = trackDisposable(
+    new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10),
+  );
+  const truckWheels: THREE.Mesh[] = [];
+  for (const wz of [-1.18, 1.24]) {
+    for (const wx of [-0.66, 0.66]) {
+      const w = new THREE.Mesh(truckWheelGeo, truckDarkMat);
+      w.rotation.z = Math.PI / 2;
+      w.position.set(wx, 0.32, wz);
+      truckBody.add(w);
+      truckWheels.push(w);
+    }
+  }
+
+  // Front Cab (facing -Z)
+  const cabLower = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.32, 0.92, 1.05)),
+    truckCabMat,
+  );
+  cabLower.position.set(0, 0.98, -1.25);
+  truckBody.add(cabLower);
+
+  const cabUpper = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.26, 0.64, 0.78)),
+    truckCabMat,
+  );
+  cabUpper.position.set(0, 1.72, -1.12);
+  truckBody.add(cabUpper);
+
+  const windshield = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.12, 0.44, 0.05)),
+    trackDisposable(new THREE.MeshBasicMaterial({ color: 0x38bdf8 })),
+  );
+  windshield.position.set(0, 1.74, -1.52);
+  truckBody.add(windshield);
+
+  // Amber stripe & headlights / taillights
+  const frontBumper = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.42, 0.16, 0.14)),
+    truckDarkMat,
+  );
+  frontBumper.position.set(0, 0.48, -1.78);
+  truckBody.add(frontBumper);
+
+  for (const hx of [-0.46, 0.46]) {
+    const hl = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.2, 0.12, 0.05)),
+      truckHeadlightMat,
+    );
+    hl.position.set(hx, 0.78, -1.79);
+    truckBody.add(hl);
+
+    const tl = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.18, 0.1, 0.05)),
+      truckTaillightMat,
+    );
+    tl.position.set(hx, 0.68, 1.92);
+    truckBody.add(tl);
+  }
+
+  // Cargo Box (open on the -X cart-facing side)
+  const cargoRoof = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.44, 0.12, 2.58)),
+    truckPaintMat,
+  );
+  cargoRoof.position.set(0, 2.48, 0.6);
+  truckBody.add(cargoRoof);
+
+  const cargoFloor = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.44, 0.14, 2.58)),
+    truckDarkMat,
+  );
+  cargoFloor.position.set(0, 0.58, 0.6);
+  truckBody.add(cargoFloor);
+
+  const cargoBackWall = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.1, 1.84, 2.58)),
+    truckPaintMat,
+  );
+  cargoBackWall.position.set(0.67, 1.54, 0.6);
+  truckBody.add(cargoBackWall);
+
+  const cargoFrontBulkhead = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.44, 1.84, 0.1)),
+    truckPaintMat,
+  );
+  cargoFrontBulkhead.position.set(0, 1.54, -0.64);
+  truckBody.add(cargoFrontBulkhead);
+
+  const cargoRearBulkhead = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.44, 1.84, 0.1)),
+    truckPaintMat,
+  );
+  cargoRearBulkhead.position.set(0, 1.54, 1.84);
+  truckBody.add(cargoRearBulkhead);
+
+  const cargoStripe = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.06, 0.14, 2.56)),
+    truckAccentMat,
+  );
+  cargoStripe.position.set(-0.7, 0.72, 0.6);
+  truckBody.add(cargoStripe);
+
+  // Warm interior bar light (emissive mesh, zero dynamic point lights)
+  const bayLightBar = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.14, 0.06, 2.2)),
+    truckRoofStripMat,
+  );
+  bayLightBar.position.set(-0.4, 2.38, 0.6);
+  truckBody.add(bayLightBar);
+
+  // Short Upper Hydraulic Awning Door on -X side (stays well above eye level & outside cart deck)
+  const awningPivot = new THREE.Group();
+  awningPivot.position.set(-0.72, 2.42, 0.6);
+  truckBody.add(awningPivot);
+
+  const awningPanel = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.06, 0.8, 2.36)),
+    truckPaintMat,
+  );
+  awningPanel.position.set(0, -0.4, 0);
+  awningPivot.add(awningPanel);
+
+  const awningStripe = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.075, 0.14, 2.36)),
+    truckAccentMat,
+  );
+  awningStripe.position.set(0, -0.42, 0);
+  awningPivot.add(awningStripe);
+
+  // Fold-Out Service Counter on -X side (folds UP to seal lower opening when closed)
+  const counterPivot = new THREE.Group();
+  counterPivot.position.set(-0.72, 1.12, 0.6);
+  truckBody.add(counterPivot);
+
+  const counterBoard = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.5, 0.06, 2.36)),
+    deckMat,
+  );
+  counterBoard.position.set(-0.24, 0, 0);
+  counterPivot.add(counterBoard);
+
+  // Inside Shop Display Wall (faces -X toward the cart)
+  const displayGroup = new THREE.Group();
+  displayGroup.position.set(-0.22, 1.76, 0.52);
+  displayGroup.rotation.y = -Math.PI / 2;
+  truckBody.add(displayGroup);
 
   const headerCanvas = document.createElement('canvas');
-  headerCanvas.width = 640;
-  headerCanvas.height = 104;
+  headerCanvas.width = 768;
+  headerCanvas.height = 96;
   const headerCtx = headerCanvas.getContext('2d')!;
   const headerTex = trackDisposable(new THREE.CanvasTexture(headerCanvas));
   headerTex.colorSpace = THREE.SRGBColorSpace;
   const headerPlane = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(1.62, 0.24)),
+    trackDisposable(new THREE.PlaneGeometry(2.15, 0.25)),
     trackDisposable(new THREE.MeshBasicMaterial({ map: headerTex })),
   );
-  headerPlane.position.set(0, 0.44, 0.03);
-  shopGroup.add(headerPlane);
+  headerPlane.position.set(0, 0.44, 0.02);
+  displayGroup.add(headerPlane);
 
-  const buttonSlots: ShopButtonSlot[] = [];
-  const shopDefs: Array<{
-    action: WorldInteractAction;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  }> = [
-    { action: 'buy:repair', x: -0.4, y: 0.2, w: 0.76, h: 0.18 },
-    { action: 'buy:damage', x: 0.4, y: 0.2, w: 0.76, h: 0.18 },
-    { action: 'buy:fireRate', x: -0.4, y: 0.0, w: 0.76, h: 0.18 },
-    { action: 'buy:magSize', x: 0.4, y: 0.0, w: 0.76, h: 0.18 },
-    { action: 'buy:leftLantern', x: -0.4, y: -0.2, w: 0.76, h: 0.18 },
-    { action: 'buy:rightLantern', x: 0.4, y: -0.2, w: 0.76, h: 0.18 },
-    { action: 'nextWave', x: 0, y: -0.42, w: 1.56, h: 0.17 },
+  const offerSlots: OfferCardSlot[] = [];
+  const cardPositions: Array<{ x: number; y: number }> = [
+    { x: -0.53, y: 0.13 },
+    { x: 0.53, y: 0.13 },
+    { x: -0.53, y: -0.25 },
+    { x: 0.53, y: -0.25 },
   ];
 
-  for (const def of shopDefs) {
+  for (let i = 0; i < 4; i++) {
+    const action = `offer:${i}` as WorldInteractAction;
     const canvas = document.createElement('canvas');
-    canvas.width = 420;
-    canvas.height = 108;
+    canvas.width = 480;
+    canvas.height = 176;
     const ctx = canvas.getContext('2d')!;
     const texture = trackDisposable(new THREE.CanvasTexture(canvas));
     texture.colorSpace = THREE.SRGBColorSpace;
 
     const faceMat = trackDisposable(new THREE.MeshBasicMaterial({ map: texture }));
     const hitMesh = new THREE.Mesh(
-      trackDisposable(new THREE.PlaneGeometry(def.w, def.h)),
+      trackDisposable(new THREE.PlaneGeometry(1.0, 0.35)),
       faceMat,
     );
-    hitMesh.position.set(def.x, def.y, 0.032);
-    hitMesh.userData.interactAction = def.action;
-    shopGroup.add(hitMesh);
+    hitMesh.position.set(cardPositions[i].x, cardPositions[i].y, 0.02);
+    hitMesh.userData.interactAction = action;
+    displayGroup.add(hitMesh);
     interactables.push(hitMesh);
 
-    buttonSlots.push({
-      action: def.action,
+    offerSlots.push({
+      index: i,
+      action,
       hitMesh,
       faceMat,
       canvas,
       ctx,
       texture,
+      baseX: cardPositions[i].x,
+      baseY: cardPositions[i].y,
+      errorTimer: 0,
     });
   }
+
+  // --- Two-Step Scrap Tray + Big Red CRUSH Button on Counter ---
+  const scrapBayGroup = new THREE.Group();
+  scrapBayGroup.position.set(-0.2, 0.04, 0.72);
+  counterPivot.add(scrapBayGroup);
+
+  const scrapBase = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.24, 0.03, 0.24)),
+    makeLambert(0x3a1c1c),
+  );
+  scrapBayGroup.add(scrapBase);
+
+  const scrapAnchor = new THREE.Object3D();
+  scrapAnchor.position.set(0, 0.075, 0);
+  scrapBayGroup.add(scrapAnchor);
+
+  const scrapRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const scrapRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.075, 0.095, 16)),
+    scrapRingMat,
+  );
+  scrapRing.rotation.x = -Math.PI / 2;
+  scrapRing.position.set(0, 0.025, 0);
+  scrapRing.visible = false;
+  scrapBayGroup.add(scrapRing);
+
+  // Big Red CRUSH Button right next to Scrap Tray
+  const crushPedestal = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.18, 0.08, 0.22)),
+    makeLambert(0xca8a04),
+  );
+  crushPedestal.position.set(0, 0.04, -0.32);
+  scrapBayGroup.add(crushPedestal);
+
+  const crushCapMat = makeLambert(0xdc2626);
+  const crushCap = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.065, 0.072, 0.05, 12)),
+    crushCapMat,
+  );
+  crushCap.position.set(0, 0.095, -0.32);
+  scrapBayGroup.add(crushCap);
+
+  const crushCanvas = document.createElement('canvas');
+  crushCanvas.width = 256;
+  crushCanvas.height = 96;
+  const crushCtx = crushCanvas.getContext('2d')!;
+  const crushTex = trackDisposable(new THREE.CanvasTexture(crushCanvas));
+  crushTex.colorSpace = THREE.SRGBColorSpace;
+  const crushSign = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(0.24, 0.09)),
+    trackDisposable(new THREE.MeshBasicMaterial({ map: crushTex })),
+  );
+  crushSign.position.set(0.06, 0.14, -0.32);
+  crushSign.rotation.y = -Math.PI / 2;
+  scrapBayGroup.add(crushSign);
+
+  const crushHitbox = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.26, 0.24, 0.28)),
+    trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+  );
+  crushHitbox.position.set(0, 0.11, -0.32);
+  crushHitbox.userData.interactAction = 'crushScrap' satisfies WorldInteractAction;
+  scrapBayGroup.add(crushHitbox);
+  interactables.push(crushHitbox);
 
   let hoveredObject: THREE.Object3D | null = null;
   let lastShopKey = '';
   let currentLeverAngle = -0.35;
 
+  type TruckAnimState =
+    | 'hidden'
+    | 'approaching'
+    | 'parkedClosed'
+    | 'opening'
+    | 'open'
+    | 'closing'
+    | 'behind';
+  let truckAnimState: TruckAnimState = 'hidden';
+  let truckAnimTimer = 0;
+  let truckSideSign = 1; // +1 = right (+X), -1 = left (-X)
+  let autoOpenWhenParked = false;
+  let openEventPending = false;
+
+  const applyTruckSide = (side: ZombieSide) => {
+    // s = +1 when parked on right (+X), facing cart toward -X
+    // s = -1 when parked on left (-X), facing cart toward +X (cab still faces forward -Z)
+    const s = side === 'right' ? 1 : -1;
+    truckSideSign = s;
+    truckGroup.position.x = s * TRADER_CONFIG.parkX;
+
+    cargoBackWall.position.x = s * 0.67;
+    cargoStripe.position.x = s * -0.7;
+    bayLightBar.position.x = s * -0.4;
+
+    awningPivot.position.x = s * -0.72;
+    counterPivot.position.x = s * -0.72;
+    counterBoard.position.x = s * -0.24;
+
+    scrapBayGroup.position.x = s * -0.2;
+    crushSign.position.x = s * 0.06;
+    crushSign.rotation.y = s * (-Math.PI / 2);
+
+    displayGroup.position.x = s * -0.22;
+    displayGroup.rotation.y = s * (-Math.PI / 2);
+  };
+
+  applyTruckSide('right');
+
+  const drawOfferCard = (
+    slot: OfferCardSlot,
+    offer: ShopOffer | undefined,
+    state: GameState,
+    freeHandAvailable: boolean,
+  ) => {
+    const { ctx, canvas } = slot;
+    const isHovered = hoveredObject === slot.hitMesh;
+    const isSold = Boolean(state.soldOffers[slot.index]);
+    const isErrorFlash = slot.errorTimer > 0;
+
+    if (!offer || isSold) {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = isErrorFlash ? '#ef4444' : '#1e293b';
+      ctx.lineWidth = isErrorFlash ? 9 : 4;
+      ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+      ctx.fillStyle = '#475569';
+      ctx.font = 'bold 30px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(isSold ? 'SOLD' : 'SOLD OUT', canvas.width / 2, 86);
+      if (offer && isSold) {
+        const soldLabel =
+          offer.kind === 'repair'
+            ? 'REPAIR CART'
+            : offer.kind === 'upgrade'
+              ? UPGRADES[offer.upgradeId].label.toUpperCase()
+              : offer.kind === 'attachment'
+                ? ATTACHMENTS[offer.attachmentId].label.toUpperCase()
+                : offer.kind === 'weapon'
+                  ? WEAPONS[offer.weaponId].name.toUpperCase()
+                  : MAG_TIERS[offer.capacity].label.toUpperCase();
+        ctx.fillStyle = '#334155';
+        ctx.font = 'bold 20px sans-serif';
+        ctx.fillText(soldLabel, canvas.width / 2, 124);
+      }
+      slot.texture.needsUpdate = true;
+      return;
+    }
+
+    const cost = getOfferCost(state, offer);
+
+    let title = '';
+    let subtitle = '';
+    let badge = '';
+    let needsFreeHand = false;
+    let alreadyOwnedOrFull = false;
+
+    if (offer.kind === 'repair') {
+      const missing = Math.max(0, Math.ceil(state.maxCartHp - state.cartHp));
+      title = 'REPAIR CART';
+      subtitle = missing > 0 ? `Restore +${missing} HP ($1/HP)` : 'Cart at Full HP';
+      badge = 'FIX';
+      alreadyOwnedOrFull = missing <= 0;
+    } else if (offer.kind === 'upgrade') {
+      const cfg = UPGRADES[offer.upgradeId];
+      const lvl = state.upgrades[offer.upgradeId];
+      title = cfg.label.toUpperCase();
+      subtitle = `${cfg.description} · Lv ${lvl}/${cfg.maxLevel}`;
+      badge = 'UPG';
+      alreadyOwnedOrFull = lvl >= cfg.maxLevel;
+    } else if (offer.kind === 'attachment') {
+      const cfg = ATTACHMENTS[offer.attachmentId];
+      title = cfg.label.toUpperCase();
+      subtitle = cfg.description;
+      badge = 'MOD';
+      alreadyOwnedOrFull = !state.guns.some((g) =>
+        gunNeedsAttachment(g, offer.attachmentId),
+      );
+      if (alreadyOwnedOrFull) subtitle = 'Already Equipped';
+    } else if (offer.kind === 'weapon') {
+      const cfg = WEAPONS[offer.weaponId];
+      title = cfg.name.toUpperCase();
+      subtitle = cfg.description;
+      badge = cfg.shortLabel;
+      alreadyOwnedOrFull = state.guns.some((g) => g.weaponId === offer.weaponId);
+      if (alreadyOwnedOrFull) {
+        subtitle = 'Already Owned';
+      } else {
+        needsFreeHand = !freeHandAvailable;
+      }
+    } else {
+      const tier = MAG_TIERS[offer.capacity];
+      title = tier.label.toUpperCase();
+      subtitle = `Full ${tier.capacity}-rd clip · Fits all guns`;
+      badge = `${tier.capacity}x`;
+      needsFreeHand = !freeHandAvailable;
+    }
+
+    const canAfford = state.cash >= cost;
+    const blockedByHand = needsFreeHand && !alreadyOwnedOrFull;
+    const purchasable = !alreadyOwnedOrFull && !blockedByHand && canAfford;
+
+    // Card background & border
+    if (blockedByHand || alreadyOwnedOrFull) {
+      ctx.fillStyle = isHovered ? '#1f2530' : '#161b24';
+    } else if (purchasable) {
+      ctx.fillStyle = isHovered ? '#1e3a5f' : '#13233b';
+    } else {
+      ctx.fillStyle = isHovered ? '#231b22' : '#141722';
+    }
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = isErrorFlash
+      ? '#ef4444'
+      : blockedByHand
+        ? isHovered
+          ? '#94a3b8'
+          : '#475569'
+        : alreadyOwnedOrFull
+          ? '#334155'
+          : purchasable
+            ? isHovered
+              ? '#fbbf24'
+              : '#38bdf8'
+            : isHovered
+              ? '#f87171'
+              : '#475569';
+    ctx.lineWidth = isErrorFlash || isHovered ? 9 : 5;
+    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
+
+    // Left badge pill
+    ctx.fillStyle = blockedByHand
+      ? '#334155'
+      : offer.kind === 'weapon'
+        ? '#7c2d12'
+        : offer.kind === 'magazine'
+          ? '#065f46'
+          : offer.kind === 'attachment'
+            ? '#1e40af'
+            : offer.kind === 'repair'
+              ? '#92400e'
+              : '#334155';
+    ctx.fillRect(18, 22, 76, 52);
+    ctx.fillStyle = blockedByHand ? '#94a3b8' : '#f8fafc';
+    ctx.font = 'bold 24px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(badge, 56, 56);
+
+    // Title
+    ctx.fillStyle = blockedByHand || alreadyOwnedOrFull ? '#94a3b8' : '#f8fafc';
+    ctx.font = 'bold 30px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(title, 108, 56);
+
+    // Price
+    ctx.fillStyle = alreadyOwnedOrFull
+      ? '#64748b'
+      : blockedByHand
+        ? '#94a3b8'
+        : canAfford
+          ? '#fbbf24'
+          : '#ef4444';
+    ctx.font = 'bold 34px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(alreadyOwnedOrFull ? 'DONE' : `$${cost}`, canvas.width - 20, 56);
+
+    // Subtitle or "You need an empty hand for this"
+    if (blockedByHand) {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = 'bold 22px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('You need an empty hand for this', 20, 128);
+      ctx.fillStyle = '#64748b';
+      ctx.font = '18px sans-serif';
+      ctx.fillText('Holster gun or belt a clip first', 20, 155);
+    } else {
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '22px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(subtitle, 20, 128);
+    }
+
+    slot.texture.needsUpdate = true;
+  };
+
   const drawShopBoard = (state: GameState) => {
     headerCtx.fillStyle = '#0f172a';
     headerCtx.fillRect(0, 0, headerCanvas.width, headerCanvas.height);
     headerCtx.fillStyle = '#f59e0b';
-    headerCtx.font = 'bold 34px sans-serif';
+    headerCtx.font = 'bold 32px sans-serif';
     headerCtx.textAlign = 'left';
-    headerCtx.fillText(`STATION SHOP · WAVE ${state.wave}`, 20, 44);
+    headerCtx.fillText(`TRADER TRUCK · WAVE ${state.wave}`, 20, 40);
     headerCtx.fillStyle = '#34d399';
-    headerCtx.font = 'bold 32px monospace';
+    headerCtx.font = 'bold 34px monospace';
     headerCtx.textAlign = 'right';
-    headerCtx.fillText(`$${state.cash}`, headerCanvas.width - 20, 44);
+    headerCtx.fillText(`$${state.cash}`, headerCanvas.width - 20, 42);
     headerCtx.fillStyle = '#94a3b8';
-    headerCtx.font = '20px sans-serif';
+    headerCtx.font = '19px sans-serif';
     headerCtx.textAlign = 'left';
     headerCtx.fillText(
-      `CART ${Math.ceil(state.cartHp)}/${state.maxCartHp} HP · POINT & PRESS [E] OR CLICK`,
+      `CART ${Math.ceil(state.cartHp)}/${state.maxCartHp} HP · PULL FRONT RED LEVER FOR NEXT WAVE`,
       20,
-      82,
+      78,
     );
     headerTex.needsUpdate = true;
 
-    for (const slot of buttonSlots) {
-      const isHovered = hoveredObject === slot.hitMesh;
-      const { ctx, canvas } = slot;
-      if (slot.action === 'nextWave') {
-        ctx.fillStyle = isHovered ? '#dc2626' : '#991b1b';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.strokeStyle = isHovered ? '#fde68a' : '#ef4444';
-        ctx.lineWidth = isHovered ? 8 : 5;
-        ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 36px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(`NEXT WAVE (${state.wave + 1})`, canvas.width / 2, 66);
-        slot.texture.needsUpdate = true;
-        continue;
-      }
-
-      const id = slot.action.replace('buy:', '') as UpgradeId;
-      const cfg = UPGRADES[id];
-      const level = state.upgrades[id];
-      const maxed =
-        id === 'repair'
-          ? state.cartHp >= state.maxCartHp
-          : level >= cfg.maxLevel;
-      const cost = getUpgradeCost(state, id);
-      const canAfford = !maxed && state.cash >= cost;
-
-      ctx.fillStyle = canAfford
-        ? isHovered
-          ? '#1e3a5f'
-          : '#16243b'
-        : isHovered
-          ? '#1a2030'
-          : '#111622';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.strokeStyle = canAfford
-        ? isHovered
-          ? '#fbbf24'
-          : '#38bdf8'
-        : isHovered
-          ? '#64748b'
-          : '#334155';
-      ctx.lineWidth = isHovered ? 7 : 4;
-      ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
-
-      ctx.fillStyle = canAfford ? '#f8fafc' : '#64748b';
-      ctx.font = 'bold 28px sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(cfg.label, 18, 42);
-
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '20px sans-serif';
-      ctx.fillText(
-        id === 'repair'
-          ? cfg.description
-          : `${cfg.description} (${level}/${cfg.maxLevel})`,
-        18,
-        80,
-      );
-
-      ctx.fillStyle = maxed ? '#64748b' : canAfford ? '#fbbf24' : '#ef4444';
-      ctx.font = 'bold 30px monospace';
-      ctx.textAlign = 'right';
-      ctx.fillText(
-        id === 'repair' && maxed ? 'FULL' : maxed ? 'MAX' : `$${cost}`,
-        canvas.width - 18,
-        44,
-      );
-
-      slot.texture.needsUpdate = true;
+    const freeHand = hasAnyFreeHand(state);
+    for (let i = 0; i < offerSlots.length; i++) {
+      drawOfferCard(offerSlots[i], state.shopOffers[i], state, freeHand);
     }
+
+    // Draw CRUSH button sign
+    const scrapMag = getMagAtLocation(state, 'scrap');
+    const crushHovered = hoveredObject === crushHitbox;
+    crushCtx.fillStyle = scrapMag
+      ? crushHovered
+        ? '#dc2626'
+        : '#991b1b'
+      : '#1e293b';
+    crushCtx.fillRect(0, 0, crushCanvas.width, crushCanvas.height);
+    crushCtx.strokeStyle = scrapMag ? '#fca5a5' : '#475569';
+    crushCtx.lineWidth = 6;
+    crushCtx.strokeRect(3, 3, crushCanvas.width - 6, crushCanvas.height - 6);
+    crushCtx.fillStyle = scrapMag ? '#ffffff' : '#94a3b8';
+    crushCtx.font = 'bold 28px sans-serif';
+    crushCtx.textAlign = 'center';
+    if (scrapMag) {
+      const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
+      crushCtx.fillText('CRUSH CLIP', crushCanvas.width / 2, 42);
+      crushCtx.fillStyle = '#fde047';
+      crushCtx.font = 'bold 24px monospace';
+      crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
+    } else {
+      crushCtx.fillText('SCRAP', crushCanvas.width / 2, 42);
+      crushCtx.font = '18px sans-serif';
+      crushCtx.fillText('Drop clip here', crushCanvas.width / 2, 74);
+    }
+    crushTex.needsUpdate = true;
+    crushCapMat.color.setHex(
+      scrapMag ? (crushHovered ? 0xff4d4d : 0xdc2626) : 0x5c2626,
+    );
   };
 
   const getInteractPrompt = (
@@ -787,23 +1226,67 @@ export function createWorld(scene: THREE.Scene): WorldController {
     if (!action) return null;
 
     if (action === 'nextWave') {
-      return `Start Wave ${state.wave + 1} [Click / E]`;
+      return `Start Wave ${state.wave + 1} [Trigger / E / Click]`;
     }
-    const id = action.replace('buy:', '') as UpgradeId;
-    const cfg = UPGRADES[id];
-    const level = state.upgrades[id];
-    const maxed =
-      id === 'repair'
-        ? state.cartHp >= state.maxCartHp
-        : level >= cfg.maxLevel;
-    if (maxed) {
-      return `${cfg.label} · ${id === 'repair' ? 'Cart Full' : 'Max Level'}`;
+    if (action === 'crushScrap') {
+      const scrapMag = getMagAtLocation(state, 'scrap');
+      if (!scrapMag) return 'Drop a clip onto the Scrap Tray first';
+      const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
+      return `Crush ${scrapMag.maxAmmo}-Rd Clip for +$${refund} [Trigger / E / Click]`;
     }
-    const cost = getUpgradeCost(state, id);
-    if (state.cash < cost) {
-      return `${cfg.label} · Need $${cost}`;
+    if (action.startsWith('offer:')) {
+      const idx = Number(action.slice(6));
+      if (state.soldOffers[idx]) return 'Already bought from this trader';
+      const offer = state.shopOffers[idx];
+      if (!offer) return null;
+      const cost = getOfferCost(state, offer);
+
+      if (
+        (offer.kind === 'magazine' ||
+          (offer.kind === 'weapon' &&
+            !state.guns.some((g) => g.weaponId === offer.weaponId))) &&
+        !hasAnyFreeHand(state)
+      ) {
+        return 'You need an empty hand for this';
+      }
+      if (offer.kind === 'repair') {
+        if (state.cartHp >= state.maxCartHp) return 'Cart already full';
+        return state.cash >= cost
+          ? `Repair Cart · $${cost} [Trigger / E / Click]`
+          : `Repair Cart · Need $${cost}`;
+      }
+      if (offer.kind === 'upgrade') {
+        const cfg = UPGRADES[offer.upgradeId];
+        if (state.upgrades[offer.upgradeId] >= cfg.maxLevel) return `${cfg.label} · Maxed`;
+        return state.cash >= cost
+          ? `Buy ${cfg.label} · $${cost}`
+          : `${cfg.label} · Need $${cost}`;
+      }
+      if (offer.kind === 'attachment') {
+        const cfg = ATTACHMENTS[offer.attachmentId];
+        const needed = state.guns.some((g) =>
+          gunNeedsAttachment(g, offer.attachmentId),
+        );
+        if (!needed) return `${cfg.label} · Equipped`;
+        return state.cash >= cost
+          ? `Buy ${cfg.label} · $${cost}`
+          : `${cfg.label} · Need $${cost}`;
+      }
+      if (offer.kind === 'weapon') {
+        const cfg = WEAPONS[offer.weaponId];
+        if (state.guns.some((g) => g.weaponId === offer.weaponId)) {
+          return `${cfg.name} · Owned`;
+        }
+        return state.cash >= cost
+          ? `Buy ${cfg.name} · $${cost}`
+          : `${cfg.name} · Need $${cost}`;
+      }
+      const tier = MAG_TIERS[offer.capacity];
+      return state.cash >= cost
+        ? `Buy ${tier.label} · $${cost}`
+        : `${tier.label} · Need $${cost}`;
     }
-    return `Buy ${cfg.label} · $${cost} [Click / E]`;
+    return null;
   };
 
   const lanternGlowPalette = [0xe89b2d, 0xffcf6e, 0xfff1d6, 0xfffdf6];
@@ -812,6 +1295,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     cartGroup,
     interactables,
     ammoRefillAnchor,
+    scrapAnchor,
     setAmmoBoxHighlight(highlighted: boolean, refilling: boolean) {
       ammoCradleRing.visible = highlighted || refilling;
       if (refilling) {
@@ -821,6 +1305,88 @@ export function createWorld(scene: THREE.Scene): WorldController {
         ammoRingMat.color.setHex(0xfbbf24);
         ammoRingMat.opacity = 0.88;
       }
+    },
+    setScrapHighlight(highlighted: boolean, hasMagInTray: boolean) {
+      scrapRing.visible = highlighted || hasMagInTray;
+      if (highlighted) {
+        scrapRingMat.color.setHex(0xef4444);
+        scrapRingMat.opacity = 0.95;
+      } else if (hasMagInTray) {
+        scrapRingMat.color.setHex(0xfca5a5);
+        scrapRingMat.opacity = 0.72;
+      }
+    },
+    triggerTruckArrival(side: ZombieSide, autoOpen: boolean) {
+      applyTruckSide(side);
+      truckGroup.visible = true;
+      truckAnimState = 'approaching';
+      truckAnimTimer = 0;
+      autoOpenWhenParked = autoOpen;
+      openEventPending = false;
+      truckGroup.position.set(
+        truckSideSign * TRADER_CONFIG.parkX,
+        0,
+        TRADER_CONFIG.parkZ + TRADER_CONFIG.entryOffsetZ,
+      );
+      truckBody.rotation.set(0, 0, 0);
+      truckBody.position.y = 0;
+      awningPivot.rotation.z = 0;
+      counterPivot.rotation.z = truckSideSign * (-Math.PI / 2);
+      lastShopKey = '';
+    },
+    openTruckShop(fallbackSide: ZombieSide) {
+      if (truckAnimState === 'hidden' || truckAnimState === 'behind') {
+        applyTruckSide(fallbackSide);
+        truckGroup.visible = true;
+        truckAnimState = 'approaching';
+        truckAnimTimer = 0;
+        autoOpenWhenParked = true;
+        openEventPending = false;
+        truckGroup.position.set(
+          truckSideSign * TRADER_CONFIG.parkX,
+          0,
+          TRADER_CONFIG.parkZ + TRADER_CONFIG.entryOffsetZ,
+        );
+        awningPivot.rotation.z = 0;
+        counterPivot.rotation.z = truckSideSign * (-Math.PI / 2);
+      } else if (truckAnimState === 'approaching') {
+        autoOpenWhenParked = true;
+      } else if (truckAnimState === 'parkedClosed') {
+        truckAnimState = 'opening';
+        truckAnimTimer = 0;
+        openEventPending = true;
+      }
+      lastShopKey = '';
+    },
+    triggerTruckDeparture() {
+      autoOpenWhenParked = false;
+      openEventPending = false;
+      // Keep the awning & counter open as the train pulls away behind the parked truck
+      if (truckAnimState !== 'hidden') {
+        truckAnimState = 'behind';
+        truckAnimTimer = 0;
+      }
+    },
+    triggerOfferError(offerIndex: number) {
+      const slot = offerSlots[offerIndex];
+      if (!slot) return;
+      slot.errorTimer = 0.38;
+      lastShopKey = '';
+    },
+    resetTruck() {
+      truckAnimState = 'hidden';
+      autoOpenWhenParked = false;
+      openEventPending = false;
+      truckAnimTimer = 0;
+      truckGroup.visible = false;
+      truckBody.rotation.set(0, 0, 0);
+      truckBody.position.y = 0;
+      awningPivot.rotation.z = 0;
+      counterPivot.rotation.z = truckSideSign * (-Math.PI / 2);
+      lastShopKey = '';
+    },
+    isShopInteractive() {
+      return truckAnimState === 'open' || truckAnimState === 'opening';
     },
     setHoveredInteractable(obj: THREE.Object3D | null) {
       if (hoveredObject !== obj) {
@@ -832,9 +1398,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
     },
     getInteractPrompt,
     refreshShopBoard(state: GameState) {
+      lastShopKey = '';
       drawShopBoard(state);
     },
-    update(dt: number, state: GameState) {
+    update(dt: number, state: GameState, onTruckOpened?: () => void) {
       // Smoothly update per-side directional fog distance based on lantern upgrades
       const targetLeftScale = getLanternFogScale(state.upgrades.leftLantern);
       const targetRightScale = getLanternFogScale(state.upgrades.rightLantern);
@@ -869,15 +1436,140 @@ export function createWorld(scene: THREE.Scene): WorldController {
         }
       }
 
-      // Visibility & ready strip state
+      // Trader Truck arrival / idle / opening / parked-departure state machine
+      if (state.phase === 'title' || state.phase === 'gameover') {
+        if (truckAnimState !== 'hidden') {
+          truckAnimState = 'hidden';
+          autoOpenWhenParked = false;
+          openEventPending = false;
+          truckGroup.visible = false;
+          truckBody.rotation.set(0, 0, 0);
+          truckBody.position.y = 0;
+        }
+      } else if (truckAnimState === 'approaching') {
+        truckAnimTimer += dt;
+        const p = Math.min(1, truckAnimTimer / TRADER_CONFIG.arriveDuration);
+        // Gentle quadratic ease-out for a semi-realistic braking pull-up
+        const easeOut = 1 - (1 - p) * (1 - p);
+        const prevZ = truckGroup.position.z;
+        const nextZ =
+          TRADER_CONFIG.parkZ + TRADER_CONFIG.entryOffsetZ * (1 - easeOut);
+        truckGroup.position.z = nextZ;
+        const dWheel = (nextZ - prevZ) / 0.32;
+        for (const w of truckWheels) w.rotation.x += dWheel;
+
+        // Subtle braking dip & settle near the stop
+        const brakeBounce =
+          p > 0.72
+            ? Math.sin(((p - 0.72) / 0.28) * Math.PI * 1.5) * 0.025 * (1 - (p - 0.72) / 0.28)
+            : 0;
+        truckBody.rotation.x = -brakeBounce;
+        truckBody.position.y = Math.abs(brakeBounce) * 0.3;
+        awningPivot.rotation.z = 0;
+        counterPivot.rotation.z = truckSideSign * (-Math.PI / 2);
+
+        if (p >= 1) {
+          truckGroup.position.z = TRADER_CONFIG.parkZ;
+          truckBody.rotation.set(0, 0, 0);
+          truckBody.position.y = 0;
+          if (autoOpenWhenParked) {
+            truckAnimState = 'opening';
+            truckAnimTimer = 0;
+            openEventPending = true;
+          } else {
+            truckAnimState = 'parkedClosed';
+          }
+        }
+      } else if (truckAnimState === 'parkedClosed') {
+        truckBody.position.y = Math.sin(performance.now() * 0.02) * 0.002;
+        awningPivot.rotation.z = 0;
+        counterPivot.rotation.z = truckSideSign * (-Math.PI / 2);
+      } else if (truckAnimState === 'opening') {
+        if (openEventPending) {
+          openEventPending = false;
+          onTruckOpened?.();
+        }
+        truckAnimTimer += dt;
+        const openT = Math.min(1, truckAnimTimer / TRADER_CONFIG.openDuration);
+        const popSpring =
+          openT < 1
+            ? 1 - Math.pow(1 - openT, 2) + Math.sin(openT * Math.PI) * 0.08
+            : 1;
+        // Steep upward angle (-2.25 rad ≈ 129°) clears head height & cart rail cleanly
+        awningPivot.rotation.z = truckSideSign * -2.25 * popSpring;
+        counterPivot.rotation.z =
+          truckSideSign * (-Math.PI / 2) * (1 - Math.min(1, openT * 1.25));
+        truckBody.position.y = Math.sin(performance.now() * 0.02) * 0.002;
+
+        if (openT >= 1) {
+          truckAnimState = 'open';
+          awningPivot.rotation.z = truckSideSign * -2.25;
+          counterPivot.rotation.z = 0;
+        }
+      } else if (truckAnimState === 'open') {
+        truckBody.position.y = Math.sin(performance.now() * 0.02) * 0.002;
+        awningPivot.rotation.z = truckSideSign * -2.25;
+        counterPivot.rotation.z = 0;
+      } else if (truckAnimState === 'closing') {
+        truckAnimTimer += dt;
+        const closeT = Math.min(
+          1,
+          truckAnimTimer / TRADER_CONFIG.departCloseDuration,
+        );
+        awningPivot.rotation.z = truckSideSign * -2.25 * (1 - closeT);
+        counterPivot.rotation.z = truckSideSign * (-Math.PI / 2) * closeT;
+        truckBody.position.y = 0;
+        truckBody.rotation.set(0, 0, 0);
+        // Stay stationary relative to ground while train pulls away (+Z)
+        if (state.driveSpeed > 0.01) {
+          truckGroup.position.z += state.driveSpeed * dt;
+        }
+        if (closeT >= 1) {
+          truckAnimState = 'behind';
+        }
+      } else if (truckAnimState === 'behind') {
+        // Leave awning & counter open as the truck fades behind the departing cart
+        if (state.driveSpeed > 0.01) {
+          truckGroup.position.z += state.driveSpeed * dt;
+        }
+        if (truckGroup.position.z > TRADER_CONFIG.exitDespawnZ) {
+          truckAnimState = 'hidden';
+          truckGroup.visible = false;
+        }
+      }
+
+      // Animate brief horizontal shake on offer cards when wrong hand / invalid buy occurs
+      let anyErrorFlash = false;
+      for (let i = 0; i < offerSlots.length; i++) {
+        const slot = offerSlots[i];
+        if (slot.errorTimer > 0) {
+          slot.errorTimer = Math.max(0, slot.errorTimer - dt);
+          const fade = slot.errorTimer / 0.38;
+          slot.hitMesh.position.x =
+            slot.baseX + Math.sin(slot.errorTimer * 52) * 0.036 * fade;
+          if (slot.errorTimer > 0) anyErrorFlash = true;
+          else lastShopKey = '';
+        } else {
+          slot.hitMesh.position.x = slot.baseX;
+        }
+      }
+
+      // Refresh trader truck shop cards when visible & state changes
       const inShop = state.phase === 'shop';
-      shopGroup.visible = inShop;
       readyStripMat.color.setHex(
         inShop ? 0x22c55e : state.phase === 'driving' ? 0xf59e0b : 0x374151,
       );
 
       if (inShop) {
-        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}|${state.upgrades.damage}|${state.upgrades.fireRate}|${state.upgrades.magSize}|${state.upgrades.leftLantern}|${state.upgrades.rightLantern}|${hoveredObject?.uuid ?? ''}`;
+        const scrapMag = getMagAtLocation(state, 'scrap');
+        const gunSig = state.guns
+          .map(
+            (g) =>
+              `${g.weaponId}:${g.hasLaser ? 1 : 0}${g.hasReflex ? 1 : 0}${g.hasExtendedBarrel ? 1 : 0}`,
+          )
+          .join(',');
+        const errSig = anyErrorFlash ? 'err' : 'ok';
+        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.upgrades.cartHp}|${state.upgrades.playerHp}|${state.upgrades.leftLantern}|${state.upgrades.rightLantern}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
         if (key !== lastShopKey) {
           lastShopKey = key;
           drawShopBoard(state);

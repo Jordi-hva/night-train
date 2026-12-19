@@ -1,9 +1,15 @@
 import {
+  ATTACHMENTS,
+  AttachmentId,
   CART_CONFIG,
   LANTERN_FOG_SCALES,
+  MAG_TIERS,
+  MagCapacity,
   UPGRADES,
   UpgradeId,
+  WEAPON_ORDER,
   WEAPONS,
+  WeaponId,
   ZombieTypeId,
 } from './config';
 
@@ -16,13 +22,18 @@ export type HolsterSlot = 'holster-left' | 'holster-right';
 export type HandSide = 'hand-left' | 'hand-right';
 
 export type GunLocation = HandSide | HolsterSlot;
-export type MagLocation = HandSide | BeltMagSlot | 'gun' | 'ammobox';
+export type MagLocation =
+  | HandSide
+  | BeltMagSlot
+  | 'gun'
+  | 'ammobox'
+  | 'scrap';
 export type AmmoTypeId = 'standard';
 
 export interface MagazineData {
   id: number;
   ammo: number;
-  maxAmmo: number;
+  maxAmmo: MagCapacity;
   ammoType: AmmoTypeId;
   location: MagLocation;
   refillAccum: number;
@@ -30,9 +41,21 @@ export interface MagazineData {
 
 export interface GunData {
   id: number;
+  weaponId: WeaponId;
   location: GunLocation;
   loadedMagId: number | null;
+  hasLaser: boolean;
+  hasReflex: boolean;
+  hasExtendedBarrel: boolean;
+  cooldownTimer: number;
 }
+
+export type ShopOffer =
+  | { kind: 'repair' }
+  | { kind: 'upgrade'; upgradeId: Exclude<UpgradeId, 'repair'> }
+  | { kind: 'attachment'; attachmentId: AttachmentId }
+  | { kind: 'weapon'; weaponId: WeaponId }
+  | { kind: 'magazine'; capacity: MagCapacity };
 
 export interface ZombieData {
   id: number;
@@ -59,9 +82,8 @@ export interface ZombieData {
 
 export interface UpgradeLevels {
   repair: number;
-  damage: number;
-  fireRate: number;
-  magSize: number;
+  cartHp: number;
+  playerHp: number;
   leftLantern: number;
   rightLantern: number;
 }
@@ -87,7 +109,14 @@ export interface GameState {
   playerPitch: number;
   upgrades: UpgradeLevels;
   guns: GunData[];
+  nextGunId: number;
+  activeGunId: number;
   magazines: MagazineData[];
+  nextMagId: number;
+  shopOffers: ShopOffer[];
+  soldOffers: boolean[];
+  truckSide: ZombieSide;
+  truckDispatched: boolean;
   zombies: ZombieData[];
   nextZombieId: number;
   waveTotalZombies: number;
@@ -120,9 +149,11 @@ export interface HudSnapshot {
   isReloading: boolean;
   reloadProgress: number;
   upgrades: UpgradeLevels;
-  upgradeCosts: Record<UpgradeId, number>;
+  weaponName: string;
   damagePerShot: number;
-  fireRateRps: number;
+  hasLaser: boolean;
+  hasReflex: boolean;
+  hasExtendedBarrel: boolean;
   hitMarkerKind: 'body' | 'head' | null;
   hoveredPrompt: string | null;
   cartDamageFlash: boolean;
@@ -134,17 +165,27 @@ export interface HudSnapshot {
 
 export function createInitialLoadout(): {
   guns: GunData[];
+  nextGunId: number;
+  activeGunId: number;
   magazines: MagazineData[];
+  nextMagId: number;
 } {
-  const clipSize = WEAPONS.pistol.magSize;
+  const clipSize: MagCapacity = 10;
   return {
     guns: [
       {
         id: 1,
+        weaponId: 'pistol',
         location: 'hand-right',
         loadedMagId: 1,
+        hasLaser: false,
+        hasReflex: false,
+        hasExtendedBarrel: false,
+        cooldownTimer: 0,
       },
     ],
+    nextGunId: 2,
+    activeGunId: 1,
     magazines: [
       {
         id: 1,
@@ -171,6 +212,7 @@ export function createInitialLoadout(): {
         refillAccum: 0,
       },
     ],
+    nextMagId: 4,
   };
 }
 
@@ -197,14 +239,20 @@ export function createInitialState(): GameState {
     playerPitch: -0.06,
     upgrades: {
       repair: 0,
-      damage: 0,
-      fireRate: 0,
-      magSize: 0,
+      cartHp: 0,
+      playerHp: 0,
       leftLantern: 0,
       rightLantern: 0,
     },
     guns: loadout.guns,
+    nextGunId: loadout.nextGunId,
+    activeGunId: loadout.activeGunId,
     magazines: loadout.magazines,
+    nextMagId: loadout.nextMagId,
+    shopOffers: [],
+    soldOffers: [false, false, false, false],
+    truckSide: 'right',
+    truckDispatched: false,
     zombies: [],
     nextZombieId: 1,
     waveTotalZombies: 0,
@@ -235,7 +283,10 @@ export function resetGameState(state: GameState): void {
 }
 
 export function getPrimaryGun(state: GameState): GunData | undefined {
-  return state.guns[0];
+  return (
+    state.guns.find((g) => g.id === state.activeGunId) ??
+    state.guns[0]
+  );
 }
 
 export function getGunInHand(state: GameState, hand: HandSide): GunData | undefined {
@@ -244,6 +295,13 @@ export function getGunInHand(state: GameState, hand: HandSide): GunData | undefi
 
 export function getGunInHolster(state: GameState, slot: HolsterSlot): GunData | undefined {
   return state.guns.find((g) => g.location === slot);
+}
+
+export function getFirstFreeHolster(state: GameState): HolsterSlot | null {
+  for (const slot of ['holster-left', 'holster-right'] as const) {
+    if (!getGunInHolster(state, slot)) return slot;
+  }
+  return null;
 }
 
 export function getMagInHand(state: GameState, hand: HandSide): MagazineData | undefined {
@@ -265,16 +323,45 @@ export function getLoadedMagForGun(
   return state.magazines.find((m) => m.id === gun.loadedMagId);
 }
 
+export function isHandEmpty(state: GameState, hand: HandSide): boolean {
+  return !getGunInHand(state, hand) && !getMagInHand(state, hand);
+}
+
+export function getFreeHands(state: GameState): HandSide[] {
+  const free: HandSide[] = [];
+  for (const h of ['hand-left', 'hand-right'] as const) {
+    if (isHandEmpty(state, h)) {
+      free.push(h);
+    }
+  }
+  return free;
+}
+
+export function hasAnyFreeHand(state: GameState): boolean {
+  if (!state.inVR) return true;
+  return getFreeHands(state).length > 0;
+}
+
+export function getFirstFreeMagSlot(state: GameState): BeltMagSlot | 'ammobox' | null {
+  for (const slot of ['belt-0', 'belt-1', 'belt-2', 'ammobox'] as const) {
+    if (!getMagAtLocation(state, slot)) {
+      return slot;
+    }
+  }
+  return null;
+}
+
+export function getEffectiveDamageForGun(gun: GunData | undefined): number {
+  const cfg = WEAPONS[gun?.weaponId ?? 'pistol'];
+  return gun?.hasExtendedBarrel ? cfg.baseDamage * 1.25 : cfg.baseDamage;
+}
+
 export function getEffectiveDamage(state: GameState): number {
-  return WEAPONS.pistol.baseDamage + state.upgrades.damage * 8;
+  return getEffectiveDamageForGun(getPrimaryGun(state));
 }
 
-export function getEffectiveFireInterval(state: GameState): number {
-  return WEAPONS.pistol.fireInterval * Math.pow(0.86, state.upgrades.fireRate);
-}
-
-export function getEffectiveMagSize(state: GameState): number {
-  return WEAPONS.pistol.magSize + state.upgrades.magSize * 4;
+export function getEffectiveFireInterval(gun?: GunData): number {
+  return WEAPONS[gun?.weaponId ?? 'pistol'].fireInterval;
 }
 
 export function getLanternFogScale(level: number): number {
@@ -282,16 +369,110 @@ export function getLanternFogScale(level: number): number {
   return LANTERN_FOG_SCALES[idx];
 }
 
+export function getRepairCost(state: GameState): number {
+  return Math.max(0, Math.ceil(state.maxCartHp - state.cartHp));
+}
+
 export function getUpgradeCost(state: GameState, id: UpgradeId): number {
+  if (id === 'repair') return getRepairCost(state);
   const cfg = UPGRADES[id];
+  if (cfg.costMultiplier === 1.0) return cfg.baseCost;
   const lvl = state.upgrades[id];
-  return Math.round((cfg.baseCost * Math.pow(cfg.costMultiplier, lvl)) / 5) * 5;
+  return Math.max(
+    1,
+    Math.round((cfg.baseCost * Math.pow(cfg.costMultiplier, lvl)) / 5) * 5,
+  );
+}
+
+export function getOfferCost(state: GameState, offer: ShopOffer): number {
+  if (offer.kind === 'repair') return getRepairCost(state);
+  if (offer.kind === 'upgrade') return getUpgradeCost(state, offer.upgradeId);
+  if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].price;
+  if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].price;
+  return MAG_TIERS[offer.capacity].price;
+}
+
+export function gunNeedsAttachment(gun: GunData, id: AttachmentId): boolean {
+  if (id === 'laser') return !gun.hasLaser;
+  if (id === 'reflex') return !gun.hasReflex;
+  return !gun.hasExtendedBarrel;
+}
+
+export function rollShopOffers(state: GameState): ShopOffer[] {
+  const offers: ShopOffer[] = [];
+  const repairNeeded = state.cartHp < state.maxCartHp;
+  if (repairNeeded) {
+    offers.push({ kind: 'repair' });
+  }
+
+  const upgradePool: ShopOffer[] = [];
+  const upgradeKeys: Array<Exclude<UpgradeId, 'repair'>> = [
+    'cartHp',
+    'playerHp',
+    'leftLantern',
+    'rightLantern',
+  ];
+  for (const id of upgradeKeys) {
+    if (state.upgrades[id] < UPGRADES[id].maxLevel) {
+      upgradePool.push({ kind: 'upgrade', upgradeId: id });
+    }
+  }
+
+  const attachPool: ShopOffer[] = [];
+  for (const attId of ['laser', 'reflex', 'barrel'] as const) {
+    if (state.guns.some((g) => gunNeedsAttachment(g, attId))) {
+      attachPool.push({ kind: 'attachment', attachmentId: attId });
+    }
+  }
+
+  const ownedWeapons = new Set(state.guns.map((g) => g.weaponId));
+  const weaponPool: ShopOffer[] = WEAPON_ORDER.filter(
+    (w) => !ownedWeapons.has(w),
+  ).map((weaponId) => ({ kind: 'weapon', weaponId }));
+
+  const magPool: Array<Extract<ShopOffer, { kind: 'magazine' }>> = [
+    { kind: 'magazine', capacity: 10 },
+    { kind: 'magazine', capacity: 20 },
+    { kind: 'magazine', capacity: 30 },
+    { kind: 'magazine', capacity: 50 },
+    { kind: 'magazine', capacity: 100 },
+  ];
+
+  // Guarantee at least 1 unowned gun offer if slots allow so new weapons surface quickly
+  if (weaponPool.length > 0 && offers.length < 4) {
+    const pickIdx = Math.floor(Math.random() * weaponPool.length);
+    offers.push(weaponPool.splice(pickIdx, 1)[0]);
+  }
+
+  // Combine remaining pools (max 2 mags per truck visit)
+  const combined: ShopOffer[] = [...upgradePool, ...attachPool, ...weaponPool];
+  const shuffledMags = [...magPool].sort(() => Math.random() - 0.5).slice(0, 2);
+  combined.push(...shuffledMags);
+
+  for (let i = combined.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [combined[i], combined[j]] = [combined[j], combined[i]];
+  }
+
+  for (let i = 0; i < combined.length && offers.length < 4; i++) {
+    offers.push(combined[i]);
+  }
+  for (let i = 0; i < magPool.length && offers.length < 4; i++) {
+    if (
+      !offers.some(
+        (o) => o.kind === 'magazine' && o.capacity === magPool[i].capacity,
+      )
+    ) {
+      offers.push(magPool[i]);
+    }
+  }
+
+  return offers;
 }
 
 export function buildHudSnapshot(state: GameState): HudSnapshot {
   const remainingAlive = state.zombies.filter((z) => z.state !== 'dying').length;
   const unspawned = Math.max(0, state.waveTotalZombies - state.waveSpawnedZombies);
-  const fireInterval = getEffectiveFireInterval(state);
   const primaryGun = getPrimaryGun(state);
   const loadedMag = primaryGun ? getLoadedMagForGun(state, primaryGun) : undefined;
   const currentAmmo = state.inVR ? (loadedMag?.ammo ?? 0) : state.magSize;
@@ -312,21 +493,13 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     magSize: currentMax,
     infiniteAmmo: !state.inVR,
     isReloading: state.isReloading,
-    reloadProgress:
-      state.isReloading && state.reloadDuration > 0
-        ? Math.min(1, 1 - state.reloadTimer / state.reloadDuration)
-        : 0,
+    reloadProgress: 0,
     upgrades: { ...state.upgrades },
-    upgradeCosts: {
-      repair: getUpgradeCost(state, 'repair'),
-      damage: getUpgradeCost(state, 'damage'),
-      fireRate: getUpgradeCost(state, 'fireRate'),
-      magSize: getUpgradeCost(state, 'magSize'),
-      leftLantern: getUpgradeCost(state, 'leftLantern'),
-      rightLantern: getUpgradeCost(state, 'rightLantern'),
-    },
+    weaponName: WEAPONS[primaryGun?.weaponId ?? 'pistol'].name,
     damagePerShot: getEffectiveDamage(state),
-    fireRateRps: Number((1 / fireInterval).toFixed(1)),
+    hasLaser: Boolean(primaryGun?.hasLaser),
+    hasReflex: Boolean(primaryGun?.hasReflex),
+    hasExtendedBarrel: Boolean(primaryGun?.hasExtendedBarrel),
     hitMarkerKind: state.hitMarker.timer > 0 ? state.hitMarker.kind : null,
     hoveredPrompt: state.hoveredPrompt,
     cartDamageFlash: state.cartHitFlashTimer > 0,
