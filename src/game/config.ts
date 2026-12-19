@@ -3,10 +3,31 @@ import * as THREE from 'three';
 export type WeaponId =
   | 'pistol'
   | 'smg'
+  | 'carbine'
   | 'rifle'
   | 'lmg'
   | 'sniper'
   | 'shotgun';
+
+export type Rarity = 'common' | 'rare' | 'veryRare';
+
+export const RARITY_WEIGHTS: Record<Rarity, number> = {
+  common: 10,
+  rare: 4,
+  veryRare: 1.5,
+};
+
+export const RARITY_LABELS: Record<Rarity, string> = {
+  common: 'COMMON',
+  rare: 'RARE',
+  veryRare: 'VERY RARE',
+};
+
+export const RARITY_COLORS: Record<Rarity, string> = {
+  common: '#94a3b8',
+  rare: '#38bdf8',
+  veryRare: '#c084fc',
+};
 
 export interface WeaponConfig {
   id: WeaponId;
@@ -14,9 +35,12 @@ export interface WeaponConfig {
   shortLabel: string;
   description: string;
   price: number;
+  rarity: Rarity;
   baseDamage: number;
   headshotMultiplier: number;
   fireInterval: number;
+  burstCount?: number;
+  burstInterval?: number;
   pellets: number;
   spread: number;
   auto: boolean;
@@ -28,6 +52,7 @@ export interface WeaponConfig {
 export const WEAPON_ORDER: WeaponId[] = [
   'pistol',
   'smg',
+  'carbine',
   'rifle',
   'lmg',
   'sniper',
@@ -41,6 +66,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'PST',
     description: '5 DMG · Semi · Med spread',
     price: 1,
+    rarity: 'common',
     baseDamage: 5,
     headshotMultiplier: 2.0,
     fireInterval: 0.045,
@@ -57,6 +83,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'SMG',
     description: '4 DMG · Full Auto · High ROF',
     price: 1,
+    rarity: 'rare',
     baseDamage: 4,
     headshotMultiplier: 2.0,
     fireInterval: 0.085,
@@ -67,12 +94,32 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     magSize: 10,
     reloadTime: 1.0,
   },
+  carbine: {
+    id: 'carbine',
+    name: 'Burst Carbine',
+    shortLabel: 'CBR',
+    description: '7 DMG · 3-Rd Burst · Tight',
+    price: 1,
+    rarity: 'rare',
+    baseDamage: 7,
+    headshotMultiplier: 2.0,
+    fireInterval: 0.36,
+    burstCount: 3,
+    burstInterval: 0.068,
+    pellets: 1,
+    spread: 0.015,
+    auto: false,
+    range: 72,
+    magSize: 10,
+    reloadTime: 1.0,
+  },
   rifle: {
     id: 'rifle',
     name: 'Assault Rifle',
     shortLabel: 'AR',
     description: '8 DMG · Full Auto · Balanced',
     price: 1,
+    rarity: 'veryRare',
     baseDamage: 8,
     headshotMultiplier: 2.0,
     fireInterval: 0.14,
@@ -89,6 +136,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'LMG',
     description: '10 DMG · Full Auto · Heavy',
     price: 1,
+    rarity: 'veryRare',
     baseDamage: 10,
     headshotMultiplier: 2.0,
     fireInterval: 0.22,
@@ -103,9 +151,10 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     id: 'sniper',
     name: 'Sniper Rifle',
     shortLabel: 'SNP',
-    description: '14 DMG · Bolt · Pinpoint',
+    description: '25 DMG · Bolt · Pinpoint',
     price: 1,
-    baseDamage: 14,
+    rarity: 'rare',
+    baseDamage: 25,
     headshotMultiplier: 2.0,
     fireInterval: 1.04,
     pellets: 1,
@@ -121,6 +170,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'SHG',
     description: '5x5 DMG · Tight Cone · Pump',
     price: 1,
+    rarity: 'common',
     baseDamage: 5,
     headshotMultiplier: 2.0,
     fireInterval: 0.8,
@@ -201,55 +251,163 @@ export interface MagTierConfig {
   capacity: MagCapacity;
   label: string;
   price: number;
+  rarity: Rarity;
   scrapRefund: number;
 }
 
 export const MAG_TIERS: Record<MagCapacity, MagTierConfig> = {
-  10: { capacity: 10, label: '10-Rd Clip', price: 1, scrapRefund: 5 },
-  20: { capacity: 20, label: '20-Rd Ext', price: 1, scrapRefund: 11 },
-  30: { capacity: 30, label: '30-Rd Long', price: 1, scrapRefund: 18 },
-  50: { capacity: 50, label: '50-Rd Quad', price: 1, scrapRefund: 32 },
-  100: { capacity: 100, label: '100-Rd Drum', price: 1, scrapRefund: 64 },
+  10: { capacity: 10, label: '10-Rd Clip', price: 1, rarity: 'common', scrapRefund: 5 },
+  20: { capacity: 20, label: '20-Rd Ext', price: 1, rarity: 'common', scrapRefund: 11 },
+  30: { capacity: 30, label: '30-Rd Long', price: 1, rarity: 'rare', scrapRefund: 18 },
+  50: { capacity: 50, label: '50-Rd Quad', price: 1, rarity: 'veryRare', scrapRefund: 32 },
+  100: { capacity: 100, label: '100-Rd Drum', price: 1, rarity: 'veryRare', scrapRefund: 64 },
 };
 
 export const MAG_CAPACITIES: MagCapacity[] = [10, 20, 30, 50, 100];
 
-export type AttachmentId = 'laser' | 'reflex' | 'barrel';
+export type AttachmentId =
+  | 'laser'
+  | 'reflex'
+  | 'barrel'
+  | 'flashlight'
+  | 'bayonet'
+  | 'quickMag';
 
 export interface AttachmentConfig {
   id: AttachmentId;
   label: string;
   description: string;
   price: number;
+  rarity: Rarity;
 }
 
 export const ATTACHMENTS: Record<AttachmentId, AttachmentConfig> = {
   laser: {
     id: 'laser',
-    label: 'Laser Sight',
-    description: 'Aim beam on gun',
+    label: 'Red Laser',
+    description: 'Red aim beam on gun',
     price: 1,
+    rarity: 'rare',
   },
   reflex: {
     id: 'reflex',
     label: 'Reflex Sight',
-    description: 'Glowing top dot',
+    description: 'Bigger optic · -35% spread',
     price: 1,
+    rarity: 'rare',
   },
   barrel: {
     id: 'barrel',
     label: 'Extended Barrel',
     description: '+25% Weapon DMG',
     price: 1,
+    rarity: 'rare',
+  },
+  flashlight: {
+    id: 'flashlight',
+    label: 'Flashlight',
+    description: 'Cuts fog where aimed',
+    price: 1,
+    rarity: 'rare',
+  },
+  bayonet: {
+    id: 'bayonet',
+    label: 'Bayonet',
+    description: '14 DMG close melee jab',
+    price: 1,
+    rarity: 'rare',
+  },
+  quickMag: {
+    id: 'quickMag',
+    label: 'Quick-Eject Well',
+    description: '1-hand belt mag swap',
+    price: 1,
+    rarity: 'veryRare',
   },
 };
+
+export type AmmoTypeId = 'standard' | 'incendiary' | 'ap' | 'shock';
+
+export type SpecialAmmoId = Exclude<AmmoTypeId, 'standard'>;
+
+export const SPECIAL_AMMO_ORDER: SpecialAmmoId[] = ['incendiary', 'ap', 'shock'];
+
+export interface AmmoTypeConfig {
+  id: AmmoTypeId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  price: number;
+  crateRounds: number;
+  rarity: Rarity;
+  bulletColor: number;
+  tracerColor: number;
+  crateColor: number;
+}
+
+export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
+  standard: {
+    id: 'standard',
+    label: 'Standard',
+    shortLabel: 'STD',
+    description: 'Infinite bench ammo',
+    price: 0,
+    crateRounds: 0,
+    rarity: 'common',
+    bulletColor: 0xd4a348,
+    tracerColor: 0xffe999,
+    crateColor: 0x4a5b3c,
+  },
+  incendiary: {
+    id: 'incendiary',
+    label: 'Incendiary Box',
+    shortLabel: 'INC',
+    description: '200 rds · Burns 2.5 DMG/s',
+    price: 1,
+    crateRounds: 200,
+    rarity: 'rare',
+    bulletColor: 0xff6b24,
+    tracerColor: 0xff8533,
+    crateColor: 0x7c2d12,
+  },
+  ap: {
+    id: 'ap',
+    label: 'AP Rounds Box',
+    shortLabel: 'AP',
+    description: '200 rds · Pierces 2 · +40% Brute',
+    price: 1,
+    crateRounds: 200,
+    rarity: 'veryRare',
+    bulletColor: 0xe2e8f0,
+    tracerColor: 0xf1f5f9,
+    crateColor: 0x334155,
+  },
+  shock: {
+    id: 'shock',
+    label: 'Shock Rounds Box',
+    shortLabel: 'SHK',
+    description: '200 rds · Slows 60% (2.2s)',
+    price: 1,
+    crateRounds: 200,
+    rarity: 'rare',
+    bulletColor: 0x38bdf8,
+    tracerColor: 0x7dd3fc,
+    crateColor: 0x0c4a6e,
+  },
+};
+
+export const SPEED_LOADER_RATES = [3.0, 5.0, 7.5, 10.0] as const;
+export const BARBED_RAIL_DAMAGE = [0, 3, 6, 10] as const;
 
 export type UpgradeId =
   | 'repair'
   | 'cartHp'
   | 'playerHp'
   | 'leftLantern'
-  | 'rightLantern';
+  | 'rightLantern'
+  | 'speedLoader'
+  | 'leftBarbed'
+  | 'rightBarbed';
 
 export interface UpgradeConfig {
   id: UpgradeId;
@@ -258,6 +416,7 @@ export interface UpgradeConfig {
   baseCost: number;
   costMultiplier: number;
   maxLevel: number;
+  rarity: Rarity;
 }
 
 export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
@@ -268,6 +427,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 999,
+    rarity: 'common',
   },
   cartHp: {
     id: 'cartHp',
@@ -276,6 +436,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 6,
+    rarity: 'common',
   },
   playerHp: {
     id: 'playerHp',
@@ -284,6 +445,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 6,
+    rarity: 'common',
   },
   leftLantern: {
     id: 'leftLantern',
@@ -292,6 +454,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 3,
+    rarity: 'common',
   },
   rightLantern: {
     id: 'rightLantern',
@@ -300,6 +463,34 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 3,
+    rarity: 'common',
+  },
+  speedLoader: {
+    id: 'speedLoader',
+    label: 'Speed Loader',
+    description: 'Faster ammo box refill',
+    baseCost: 1,
+    costMultiplier: 1.0,
+    maxLevel: 3,
+    rarity: 'rare',
+  },
+  leftBarbed: {
+    id: 'leftBarbed',
+    label: 'Left Barbed Rail',
+    description: 'Thorns DMG Left (-X)',
+    baseCost: 1,
+    costMultiplier: 1.0,
+    maxLevel: 3,
+    rarity: 'rare',
+  },
+  rightBarbed: {
+    id: 'rightBarbed',
+    label: 'Right Barbed Rail',
+    description: 'Thorns DMG Right (+X)',
+    baseCost: 1,
+    costMultiplier: 1.0,
+    maxLevel: 3,
+    rarity: 'rare',
   },
 };
 
@@ -377,19 +568,25 @@ export const LANTERN_FOG_SCALES = [1.0, 0.68, 0.44, 0.27] as const;
 export const FOG_UNIFORMS = {
   uLeftFogScale: { value: 1.0 },
   uRightFogScale: { value: 1.0 },
+  uFlashOrigin: { value: new THREE.Vector3(0, 1.5, 0) },
+  uFlashDir: { value: new THREE.Vector3(0, 0, -1) },
+  uFlashActive: { value: 0.0 },
 };
 
 export function applyDirectionalFog(mat: THREE.Material): void {
-  mat.customProgramCacheKey = () => 'nt-dir-fog';
+  mat.customProgramCacheKey = () => 'nt-dir-fog-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uLeftFogScale = FOG_UNIFORMS.uLeftFogScale;
     shader.uniforms.uRightFogScale = FOG_UNIFORMS.uRightFogScale;
+    shader.uniforms.uFlashOrigin = FOG_UNIFORMS.uFlashOrigin;
+    shader.uniforms.uFlashDir = FOG_UNIFORMS.uFlashDir;
+    shader.uniforms.uFlashActive = FOG_UNIFORMS.uFlashActive;
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <fog_pars_vertex>',
         `#include <fog_pars_vertex>
-        varying float vNtWorldX;`,
+        varying vec3 vNtWorldPos;`,
       )
       .replace(
         '#include <fog_vertex>',
@@ -399,7 +596,7 @@ export function applyDirectionalFog(mat: THREE.Material): void {
           ntWp = instanceMatrix * ntWp;
         #endif
         ntWp = modelMatrix * ntWp;
-        vNtWorldX = ntWp.x;`,
+        vNtWorldPos = ntWp.xyz;`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -408,13 +605,27 @@ export function applyDirectionalFog(mat: THREE.Material): void {
         `#include <fog_pars_fragment>
         uniform float uLeftFogScale;
         uniform float uRightFogScale;
-        varying float vNtWorldX;`,
+        uniform vec3 uFlashOrigin;
+        uniform vec3 uFlashDir;
+        uniform float uFlashActive;
+        varying vec3 vNtWorldPos;`,
       )
       .replace(
         '#include <fog_fragment>',
         `#ifdef USE_FOG
-          float ntSideScale = mix(uLeftFogScale, uRightFogScale, smoothstep(-1.6, 1.6, vNtWorldX));
-          float ntDensity = fogDensity * ntSideScale;
+          float ntSideScale = mix(uLeftFogScale, uRightFogScale, smoothstep(-1.6, 1.6, vNtWorldPos.x));
+          float ntFlashBoost = 0.0;
+          if (uFlashActive > 0.5) {
+            vec3 ntToFrag = vNtWorldPos - uFlashOrigin;
+            float ntDist = length(ntToFrag);
+            if (ntDist > 0.1 && ntDist < 30.0) {
+              float ntCos = dot(ntToFrag / ntDist, uFlashDir);
+              float ntCone = smoothstep(0.84, 0.96, ntCos);
+              float ntRange = 1.0 - smoothstep(14.0, 30.0, ntDist);
+              ntFlashBoost = ntCone * ntRange * 0.62;
+            }
+          }
+          float ntDensity = fogDensity * ntSideScale * (1.0 - ntFlashBoost);
           float fogFactor = 1.0 - exp( - ntDensity * ntDensity * vFogDepth * vFogDepth );
           gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
         #endif`,

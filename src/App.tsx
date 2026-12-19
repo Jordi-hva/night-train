@@ -262,25 +262,34 @@ export default function App() {
           {/* Bottom-Right Ammo & Reload */}
           <div className="absolute bottom-4 right-4 z-10 bg-[#0b1120]/90 border border-slate-700/80 rounded-lg px-4 py-3 flex items-center gap-4">
             <div className="text-right">
-              <div className="text-[11px] text-slate-400">{hud.weaponName}</div>
+              <div className="text-[11px] text-slate-400">
+                {hud.weaponName}
+                {hud.ammoType !== 'standard' && (
+                  <span className="ml-1.5 font-mono-num font-semibold text-amber-300 uppercase">
+                    · {hud.ammoType} ({hud.specialAmmoReserve})
+                  </span>
+                )}
+              </div>
               <div className="font-display font-bold text-2xl font-mono-num text-slate-100">
                 {hud.infiniteAmmo ? (
                   <span className="text-emerald-300">∞</span>
                 ) : hud.isReloading ? (
                   <span className="text-amber-400 text-lg">Reloading...</span>
-                ) : (
+                ) : hud.inVR ? (
                   <>
                     <span className={hud.ammo <= 3 ? 'text-red-400' : 'text-slate-100'}>
                       {hud.ammo}
                     </span>
                     <span className="text-slate-500 text-base"> / {hud.magSize}</span>
                   </>
+                ) : (
+                  <span className="text-amber-300">{hud.specialAmmoReserve}</span>
                 )}
               </div>
             </div>
-            {hud.infiniteAmmo ? (
+            {!hud.inVR ? (
               <div className="px-2.5 py-1.5 rounded-md bg-slate-800/80 text-[11px] font-medium text-slate-300 border border-slate-700 whitespace-nowrap">
-                Infinite (PC)
+                {hud.ammoType === 'standard' ? 'Infinite (Tab Ammo)' : 'Tab Ammo'}
               </div>
             ) : (
               <button

@@ -1,11 +1,16 @@
 import * as THREE from 'three';
 import {
   AMMO_BOX_CONFIG,
+  AMMO_TYPES,
   ATTACHMENTS,
+  AmmoTypeId,
   CART_CONFIG,
   COLORS,
   FOG_UNIFORMS,
   MAG_TIERS,
+  RARITY_COLORS,
+  RARITY_LABELS,
+  SpecialAmmoId,
   TRADER_CONFIG,
   UPGRADES,
   WEAPONS,
@@ -18,6 +23,7 @@ import {
   getLanternFogScale,
   getMagAtLocation,
   getOfferCost,
+  getOfferRarity,
   gunNeedsAttachment,
   hasAnyFreeHand,
 } from './state';
@@ -57,8 +63,13 @@ export interface WorldController {
   cartGroup: THREE.Group;
   interactables: THREE.Object3D[];
   ammoRefillAnchor: THREE.Object3D;
+  ammoAnchors: Record<AmmoTypeId, THREE.Object3D>;
   scrapAnchor: THREE.Object3D;
-  setAmmoBoxHighlight: (highlighted: boolean, refilling: boolean) => void;
+  setAmmoBoxHighlight: (
+    highlighted: boolean,
+    refilling: boolean,
+    type?: AmmoTypeId,
+  ) => void;
   setScrapHighlight: (highlighted: boolean, hasMagInTray: boolean) => void;
   triggerTruckArrival: (side: ZombieSide, autoOpen: boolean) => void;
   openTruckShop: (fallbackSide: ZombieSide) => void;
@@ -305,6 +316,62 @@ export function createWorld(scene: THREE.Scene): WorldController {
       cartGroup.add(post);
     }
   }
+
+  // Barbed Rail Spike Tiers (left -X and right +X guardrails, Lv 1-3)
+  const spikeSteelMat = makeLambert(0x94a3b8);
+  const spikeDarkMat = makeLambert(0x475569);
+  const spikeGeo = trackDisposable(new THREE.ConeGeometry(0.032, 0.16, 4));
+  const barbedBarGeo = trackDisposable(
+    new THREE.BoxGeometry(0.04, 0.04, CART_CONFIG.length - 0.2),
+  );
+  const buildBarbedRailSide = (sideSign: -1 | 1): THREE.Group[] => {
+    const railX = sideSign * (halfW + 0.04);
+    const levels: THREE.Group[] = [];
+    for (let lvl = 1; lvl <= 3; lvl++) {
+      const g = new THREE.Group();
+      g.visible = false;
+      const bar = new THREE.Mesh(barbedBarGeo, spikeDarkMat);
+      bar.position.set(railX, deckY + CART_CONFIG.railHeight - 0.08, 0);
+      g.add(bar);
+      const count = lvl === 1 ? 6 : lvl === 2 ? 10 : 14;
+      for (let i = 0; i < count; i++) {
+        const z = -1.45 + (i / (count - 1)) * 2.9;
+        const sp = new THREE.Mesh(spikeGeo, spikeSteelMat);
+        sp.rotation.z = sideSign * -Math.PI * 0.42;
+        sp.position.set(
+          railX + sideSign * 0.08,
+          deckY + CART_CONFIG.railHeight - 0.06,
+          z,
+        );
+        g.add(sp);
+        if (lvl >= 2) {
+          const sp2 = new THREE.Mesh(spikeGeo, spikeSteelMat);
+          sp2.rotation.z = sideSign * -Math.PI * 0.6;
+          sp2.position.set(
+            railX + sideSign * 0.075,
+            deckY + CART_CONFIG.railHeight - 0.28,
+            z + 0.08,
+          );
+          g.add(sp2);
+        }
+        if (lvl >= 3) {
+          const sp3 = new THREE.Mesh(spikeGeo, spikeSteelMat);
+          sp3.rotation.z = sideSign * -Math.PI * 0.24;
+          sp3.position.set(
+            railX + sideSign * 0.05,
+            deckY + CART_CONFIG.railHeight + 0.08,
+            z,
+          );
+          g.add(sp3);
+        }
+      }
+      cartGroup.add(g);
+      levels.push(g);
+    }
+    return levels;
+  };
+  const leftBarbedTiers = buildBarbedRailSide(-1);
+  const rightBarbedTiers = buildBarbedRailSide(1);
 
   // Front & back low rails
   const endRailGeo = trackDisposable(
@@ -561,7 +628,89 @@ export function createWorld(scene: THREE.Scene): WorldController {
   leverPivot.add(leverHitbox);
   interactables.push(leverHitbox);
 
-  // --- Rear Ammo Bench & Standard Ammo Box (with room for future ammo types) ---
+  // --- On-Cart Scrap Tray + Big Red CRUSH Button (front-left deck next to throttle lever) ---
+  const scrapPedestal = new THREE.Group();
+  scrapPedestal.position.set(-0.62, deckY, -1.42);
+  cartGroup.add(scrapPedestal);
+
+  const scrapPedBody = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.56, 0.68, 0.3)),
+    trimMat,
+  );
+  scrapPedBody.position.set(0, 0.34, 0);
+  scrapPedestal.add(scrapPedBody);
+
+  const scrapBayGroup = new THREE.Group();
+  scrapBayGroup.position.set(0, 0.695, 0);
+  scrapPedestal.add(scrapBayGroup);
+
+  const scrapBase = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.24, 0.03, 0.24)),
+    makeLambert(0x3a1c1c),
+  );
+  scrapBase.position.set(-0.14, 0, 0);
+  scrapBayGroup.add(scrapBase);
+
+  const scrapAnchor = new THREE.Object3D();
+  scrapAnchor.position.set(-0.14, 0.075, 0);
+  scrapBayGroup.add(scrapAnchor);
+
+  const scrapRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const scrapRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.075, 0.095, 16)),
+    scrapRingMat,
+  );
+  scrapRing.rotation.x = -Math.PI / 2;
+  scrapRing.position.set(-0.14, 0.025, 0);
+  scrapRing.visible = false;
+  scrapBayGroup.add(scrapRing);
+
+  // Big Red CRUSH Button right beside the Scrap Tray
+  const crushPedestalBlock = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.2, 0.08, 0.22)),
+    makeLambert(0xca8a04),
+  );
+  crushPedestalBlock.position.set(0.14, 0.04, 0);
+  scrapBayGroup.add(crushPedestalBlock);
+
+  const crushCapMat = makeLambert(0xdc2626);
+  const crushCap = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.068, 0.076, 0.055, 12)),
+    crushCapMat,
+  );
+  crushCap.position.set(0.14, 0.098, 0);
+  scrapBayGroup.add(crushCap);
+
+  const crushCanvas = document.createElement('canvas');
+  crushCanvas.width = 256;
+  crushCanvas.height = 96;
+  const crushCtx = crushCanvas.getContext('2d')!;
+  const crushTex = trackDisposable(new THREE.CanvasTexture(crushCanvas));
+  crushTex.colorSpace = THREE.SRGBColorSpace;
+  const crushSign = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(0.46, 0.17)),
+    trackDisposable(new THREE.MeshBasicMaterial({ map: crushTex })),
+  );
+  crushSign.position.set(0, 0.56, 0.158);
+  scrapPedestal.add(crushSign);
+
+  const crushHitbox = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.28, 0.26, 0.28)),
+    trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+  );
+  crushHitbox.position.set(0.14, 0.11, 0);
+  crushHitbox.userData.interactAction = 'crushScrap' satisfies WorldInteractAction;
+  scrapBayGroup.add(crushHitbox);
+  interactables.push(crushHitbox);
+
+  // --- Rear Ammo Bench: Standard + 3 Special Ammo Crates (Incendiary, AP, Shock) ---
   const ammoBenchGroup = new THREE.Group();
   ammoBenchGroup.position.set(
     AMMO_BOX_CONFIG.localX,
@@ -571,7 +720,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   cartGroup.add(ammoBenchGroup);
 
   const benchLegsGeo = trackDisposable(new THREE.BoxGeometry(0.08, 0.56, 0.08));
-  for (const bx of [-0.5, 0.5]) {
+  for (const bx of [-0.68, 0.68]) {
     for (const bz of [-0.14, 0.14]) {
       const leg = new THREE.Mesh(benchLegsGeo, trimMat);
       leg.position.set(bx, 0.28, bz);
@@ -579,58 +728,148 @@ export function createWorld(scene: THREE.Scene): WorldController {
     }
   }
   const benchTop = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.16, 0.06, 0.38)),
+    trackDisposable(new THREE.BoxGeometry(1.56, 0.06, 0.4)),
     deckMat,
   );
   benchTop.position.set(0, 0.58, 0);
   ammoBenchGroup.add(benchTop);
 
-  // Reserved left & right trays for future special ammo crates
-  const reservePadMat = makeLambert(0x1f2633);
-  const reservePadGeo = trackDisposable(new THREE.BoxGeometry(0.28, 0.015, 0.26));
-  for (const rx of [-0.38, 0.38]) {
-    const pad = new THREE.Mesh(reservePadGeo, reservePadMat);
-    pad.position.set(rx, 0.618, 0);
-    ammoBenchGroup.add(pad);
+  // Speed Loader emerald coil fins on rear bench back edge (Lv 1–3)
+  const speedLoaderCoils: THREE.Mesh[] = [];
+  const coilMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0x34d399 }),
+  );
+  const coilGeo = trackDisposable(new THREE.BoxGeometry(0.08, 0.18, 0.08));
+  for (let i = 0; i < 3; i++) {
+    const coil = new THREE.Mesh(coilGeo, coilMat);
+    coil.position.set(-0.2 + i * 0.2, 0.72, 0.18);
+    coil.visible = false;
+    ammoBenchGroup.add(coil);
+    speedLoaderCoils.push(coil);
   }
 
-  // Olive-steel standard ammo crate in center
-  const oliveMat = makeLambert(0x4a5b3c);
-  const ammoCrate = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.32, 0.18, 0.26)),
-    oliveMat,
-  );
-  ammoCrate.position.set(0, 0.7, 0);
-  ammoBenchGroup.add(ammoCrate);
+  const ammoAnchorDefs: Array<{ type: AmmoTypeId; x: number }> = [
+    { type: 'incendiary', x: -0.54 },
+    { type: 'standard', x: -0.18 },
+    { type: 'ap', x: 0.18 },
+    { type: 'shock', x: 0.54 },
+  ];
 
-  const crateClasp = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.1, 0.06, 0.02)),
-    brassMat,
-  );
-  crateClasp.position.set(0, 0.72, -0.135);
-  ammoBenchGroup.add(crateClasp);
+  const ammoAnchors: Record<AmmoTypeId, THREE.Object3D> = {
+    standard: new THREE.Object3D(),
+    incendiary: new THREE.Object3D(),
+    ap: new THREE.Object3D(),
+    shock: new THREE.Object3D(),
+  };
+  const ammoRings: Record<
+    AmmoTypeId,
+    { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }
+  > = {} as Record<AmmoTypeId, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
+  const specialCrateBars: Partial<
+    Record<
+      SpecialAmmoId,
+      {
+        canvas: HTMLCanvasElement;
+        ctx: CanvasRenderingContext2D;
+        tex: THREE.CanvasTexture;
+        lidMat: THREE.MeshLambertMaterial;
+      }
+    >
+  > = {};
 
-  // Open Refill Cradle + visual proximity/refill ring
-  const ammoRefillAnchor = new THREE.Object3D();
-  ammoRefillAnchor.position.set(0, 0.84, 0);
-  ammoBenchGroup.add(ammoRefillAnchor);
+  const crateGeo = trackDisposable(new THREE.BoxGeometry(0.29, 0.17, 0.25));
+  const ringGeoAmmo = trackDisposable(new THREE.RingGeometry(0.062, 0.082, 16));
 
-  const ammoRingMat = trackDisposable(
-    new THREE.MeshBasicMaterial({
-      color: 0x64748b,
-      transparent: true,
-      opacity: 0.45,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const ammoCradleRing = new THREE.Mesh(
-    trackDisposable(new THREE.RingGeometry(0.065, 0.085, 16)),
-    ammoRingMat,
-  );
-  ammoCradleRing.rotation.x = -Math.PI / 2;
-  ammoCradleRing.position.set(0, 0.795, 0);
-  ammoCradleRing.visible = false;
-  ammoBenchGroup.add(ammoCradleRing);
+  for (const def of ammoAnchorDefs) {
+    const cfg = AMMO_TYPES[def.type];
+    const crateMat = makeLambert(cfg.crateColor);
+    const crate = new THREE.Mesh(crateGeo, crateMat);
+    crate.position.set(def.x, 0.695, 0);
+    ammoBenchGroup.add(crate);
+
+    const clasp = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.09, 0.055, 0.02)),
+      brassMat,
+    );
+    clasp.position.set(def.x, 0.72, -0.13);
+    ammoBenchGroup.add(clasp);
+
+    const anchor = ammoAnchors[def.type];
+    anchor.position.set(def.x, 0.835, 0);
+    ammoBenchGroup.add(anchor);
+
+    const rMat = trackDisposable(
+      new THREE.MeshBasicMaterial({
+        color: 0x64748b,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const rMesh = new THREE.Mesh(ringGeoAmmo, rMat);
+    rMesh.rotation.x = -Math.PI / 2;
+    rMesh.position.set(def.x, 0.79, 0);
+    rMesh.visible = false;
+    ammoBenchGroup.add(rMesh);
+    ammoRings[def.type] = { mesh: rMesh, mat: rMat };
+
+    const cCanvas = document.createElement('canvas');
+    cCanvas.width = 192;
+    cCanvas.height = 80;
+    const cCtx = cCanvas.getContext('2d')!;
+    const cTex = trackDisposable(new THREE.CanvasTexture(cCanvas));
+    cTex.colorSpace = THREE.SRGBColorSpace;
+    const sign = new THREE.Mesh(
+      trackDisposable(new THREE.PlaneGeometry(0.28, 0.11)),
+      trackDisposable(new THREE.MeshBasicMaterial({ map: cTex })),
+    );
+    sign.position.set(def.x, 0.67, -0.145);
+    sign.rotation.y = Math.PI;
+    ammoBenchGroup.add(sign);
+
+    if (def.type === 'standard') {
+      cCtx.fillStyle = '#1e293b';
+      cCtx.fillRect(0, 0, 192, 80);
+      cCtx.fillStyle = '#d4a348';
+      cCtx.font = 'bold 28px monospace';
+      cCtx.textAlign = 'center';
+      cCtx.fillText('STD ∞', 96, 50);
+      cTex.needsUpdate = true;
+    } else {
+      specialCrateBars[def.type] = {
+        canvas: cCanvas,
+        ctx: cCtx,
+        tex: cTex,
+        lidMat: crateMat,
+      };
+    }
+  }
+
+  const ammoRefillAnchor = ammoAnchors.standard;
+  let lastSpecialAmmoSig = '';
+  const drawSpecialAmmoSigns = (state: GameState) => {
+    for (const type of ['incendiary', 'ap', 'shock'] as const) {
+      const ref = specialCrateBars[type];
+      if (!ref) continue;
+      const cfg = AMMO_TYPES[type];
+      const count = state.specialAmmo[type];
+      const hex = `#${cfg.bulletColor.toString(16).padStart(6, '0')}`;
+      ref.ctx.fillStyle = count > 0 ? '#0f172a' : '#111827';
+      ref.ctx.fillRect(0, 0, 192, 80);
+      ref.ctx.strokeStyle = count > 0 ? hex : '#334155';
+      ref.ctx.lineWidth = 6;
+      ref.ctx.strokeRect(3, 3, 186, 74);
+      ref.ctx.fillStyle = count > 0 ? hex : '#475569';
+      ref.ctx.font = 'bold 26px monospace';
+      ref.ctx.textAlign = 'center';
+      ref.ctx.fillText(cfg.shortLabel, 96, 33);
+      ref.ctx.fillStyle = count > 0 ? '#f8fafc' : '#64748b';
+      ref.ctx.font = 'bold 26px monospace';
+      ref.ctx.fillText(count > 0 ? `${count}` : 'EMPTY', 96, 65);
+      ref.tex.needsUpdate = true;
+      ref.lidMat.color.setHex(count > 0 ? cfg.crateColor : 0x1e2430);
+    }
+  };
 
   // --- Animated 3D Trader Truck (parks along +X side during shop phase) ---
   const truckGroup = new THREE.Group();
@@ -869,79 +1108,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
     });
   }
 
-  // --- Two-Step Scrap Tray + Big Red CRUSH Button on Counter ---
-  const scrapBayGroup = new THREE.Group();
-  scrapBayGroup.position.set(-0.2, 0.04, 0.72);
-  counterPivot.add(scrapBayGroup);
-
-  const scrapBase = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.24, 0.03, 0.24)),
-    makeLambert(0x3a1c1c),
-  );
-  scrapBayGroup.add(scrapBase);
-
-  const scrapAnchor = new THREE.Object3D();
-  scrapAnchor.position.set(0, 0.075, 0);
-  scrapBayGroup.add(scrapAnchor);
-
-  const scrapRingMat = trackDisposable(
-    new THREE.MeshBasicMaterial({
-      color: 0xef4444,
-      transparent: true,
-      opacity: 0.9,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const scrapRing = new THREE.Mesh(
-    trackDisposable(new THREE.RingGeometry(0.075, 0.095, 16)),
-    scrapRingMat,
-  );
-  scrapRing.rotation.x = -Math.PI / 2;
-  scrapRing.position.set(0, 0.025, 0);
-  scrapRing.visible = false;
-  scrapBayGroup.add(scrapRing);
-
-  // Big Red CRUSH Button right next to Scrap Tray
-  const crushPedestal = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.18, 0.08, 0.22)),
-    makeLambert(0xca8a04),
-  );
-  crushPedestal.position.set(0, 0.04, -0.32);
-  scrapBayGroup.add(crushPedestal);
-
-  const crushCapMat = makeLambert(0xdc2626);
-  const crushCap = new THREE.Mesh(
-    trackDisposable(new THREE.CylinderGeometry(0.065, 0.072, 0.05, 12)),
-    crushCapMat,
-  );
-  crushCap.position.set(0, 0.095, -0.32);
-  scrapBayGroup.add(crushCap);
-
-  const crushCanvas = document.createElement('canvas');
-  crushCanvas.width = 256;
-  crushCanvas.height = 96;
-  const crushCtx = crushCanvas.getContext('2d')!;
-  const crushTex = trackDisposable(new THREE.CanvasTexture(crushCanvas));
-  crushTex.colorSpace = THREE.SRGBColorSpace;
-  const crushSign = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(0.24, 0.09)),
-    trackDisposable(new THREE.MeshBasicMaterial({ map: crushTex })),
-  );
-  crushSign.position.set(0.06, 0.14, -0.32);
-  crushSign.rotation.y = -Math.PI / 2;
-  scrapBayGroup.add(crushSign);
-
-  const crushHitbox = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.26, 0.24, 0.28)),
-    trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
-  );
-  crushHitbox.position.set(0, 0.11, -0.32);
-  crushHitbox.userData.interactAction = 'crushScrap' satisfies WorldInteractAction;
-  scrapBayGroup.add(crushHitbox);
-  interactables.push(crushHitbox);
-
   let hoveredObject: THREE.Object3D | null = null;
   let lastShopKey = '';
+  let lastScrapSig = '';
   let currentLeverAngle = -0.35;
 
   type TruckAnimState =
@@ -972,10 +1141,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
     awningPivot.position.x = s * -0.72;
     counterPivot.position.x = s * -0.72;
     counterBoard.position.x = s * -0.24;
-
-    scrapBayGroup.position.x = s * -0.2;
-    crushSign.position.x = s * 0.06;
-    crushSign.rotation.y = s * (-Math.PI / 2);
 
     displayGroup.position.x = s * -0.22;
     displayGroup.rotation.y = s * (-Math.PI / 2);
@@ -1014,7 +1179,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
                 ? ATTACHMENTS[offer.attachmentId].label.toUpperCase()
                 : offer.kind === 'weapon'
                   ? WEAPONS[offer.weaponId].name.toUpperCase()
-                  : MAG_TIERS[offer.capacity].label.toUpperCase();
+                  : offer.kind === 'ammoCrate'
+                    ? AMMO_TYPES[offer.ammoType].label.toUpperCase()
+                    : MAG_TIERS[offer.capacity].label.toUpperCase();
         ctx.fillStyle = '#334155';
         ctx.font = 'bold 20px sans-serif';
         ctx.fillText(soldLabel, canvas.width / 2, 124);
@@ -1055,15 +1222,19 @@ export function createWorld(scene: THREE.Scene): WorldController {
       if (alreadyOwnedOrFull) subtitle = 'Already Equipped';
     } else if (offer.kind === 'weapon') {
       const cfg = WEAPONS[offer.weaponId];
+      const ownedCount = state.guns.filter((g) => g.weaponId === offer.weaponId).length;
       title = cfg.name.toUpperCase();
+      subtitle =
+        ownedCount > 0
+          ? `${cfg.description} · Owned x${ownedCount}`
+          : `${cfg.description} · No clip`;
+      badge = cfg.shortLabel;
+      needsFreeHand = !freeHandAvailable;
+    } else if (offer.kind === 'ammoCrate') {
+      const cfg = AMMO_TYPES[offer.ammoType];
+      title = cfg.label.toUpperCase();
       subtitle = cfg.description;
       badge = cfg.shortLabel;
-      alreadyOwnedOrFull = state.guns.some((g) => g.weaponId === offer.weaponId);
-      if (alreadyOwnedOrFull) {
-        subtitle = 'Already Owned';
-      } else {
-        needsFreeHand = !freeHandAvailable;
-      }
     } else {
       const tier = MAG_TIERS[offer.capacity];
       title = tier.label.toUpperCase();
@@ -1156,7 +1327,48 @@ export function createWorld(scene: THREE.Scene): WorldController {
       ctx.fillText(subtitle, 20, 128);
     }
 
+    // Rarity label in bottom-right corner
+    if (offer.kind !== 'repair') {
+      const rarity = getOfferRarity(offer);
+      ctx.fillStyle = RARITY_COLORS[rarity];
+      ctx.font = 'bold 18px monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText(RARITY_LABELS[rarity], canvas.width - 20, 155);
+    }
+
     slot.texture.needsUpdate = true;
+  };
+
+  const drawCrushSign = (state: GameState) => {
+    const scrapMag = getMagAtLocation(state, 'scrap');
+    const crushHovered = hoveredObject === crushHitbox;
+    crushCtx.fillStyle = scrapMag
+      ? crushHovered
+        ? '#dc2626'
+        : '#991b1b'
+      : '#1e293b';
+    crushCtx.fillRect(0, 0, crushCanvas.width, crushCanvas.height);
+    crushCtx.strokeStyle = scrapMag ? '#fca5a5' : '#475569';
+    crushCtx.lineWidth = 6;
+    crushCtx.strokeRect(3, 3, crushCanvas.width - 6, crushCanvas.height - 6);
+    crushCtx.fillStyle = scrapMag ? '#ffffff' : '#94a3b8';
+    crushCtx.font = 'bold 28px sans-serif';
+    crushCtx.textAlign = 'center';
+    if (scrapMag) {
+      const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
+      crushCtx.fillText('CRUSH CLIP', crushCanvas.width / 2, 42);
+      crushCtx.fillStyle = '#fde047';
+      crushCtx.font = 'bold 24px monospace';
+      crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
+    } else {
+      crushCtx.fillText('SCRAP TRAY', crushCanvas.width / 2, 42);
+      crushCtx.font = '18px sans-serif';
+      crushCtx.fillText('Drop clip here', crushCanvas.width / 2, 74);
+    }
+    crushTex.needsUpdate = true;
+    crushCapMat.color.setHex(
+      scrapMag ? (crushHovered ? 0xff4d4d : 0xdc2626) : 0x5c2626,
+    );
   };
 
   const drawShopBoard = (state: GameState) => {
@@ -1185,36 +1397,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       drawOfferCard(offerSlots[i], state.shopOffers[i], state, freeHand);
     }
 
-    // Draw CRUSH button sign
-    const scrapMag = getMagAtLocation(state, 'scrap');
-    const crushHovered = hoveredObject === crushHitbox;
-    crushCtx.fillStyle = scrapMag
-      ? crushHovered
-        ? '#dc2626'
-        : '#991b1b'
-      : '#1e293b';
-    crushCtx.fillRect(0, 0, crushCanvas.width, crushCanvas.height);
-    crushCtx.strokeStyle = scrapMag ? '#fca5a5' : '#475569';
-    crushCtx.lineWidth = 6;
-    crushCtx.strokeRect(3, 3, crushCanvas.width - 6, crushCanvas.height - 6);
-    crushCtx.fillStyle = scrapMag ? '#ffffff' : '#94a3b8';
-    crushCtx.font = 'bold 28px sans-serif';
-    crushCtx.textAlign = 'center';
-    if (scrapMag) {
-      const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
-      crushCtx.fillText('CRUSH CLIP', crushCanvas.width / 2, 42);
-      crushCtx.fillStyle = '#fde047';
-      crushCtx.font = 'bold 24px monospace';
-      crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
-    } else {
-      crushCtx.fillText('SCRAP', crushCanvas.width / 2, 42);
-      crushCtx.font = '18px sans-serif';
-      crushCtx.fillText('Drop clip here', crushCanvas.width / 2, 74);
-    }
-    crushTex.needsUpdate = true;
-    crushCapMat.color.setHex(
-      scrapMag ? (crushHovered ? 0xff4d4d : 0xdc2626) : 0x5c2626,
-    );
+    drawCrushSign(state);
   };
 
   const getInteractPrompt = (
@@ -1242,9 +1425,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       const cost = getOfferCost(state, offer);
 
       if (
-        (offer.kind === 'magazine' ||
-          (offer.kind === 'weapon' &&
-            !state.guns.some((g) => g.weaponId === offer.weaponId))) &&
+        (offer.kind === 'magazine' || offer.kind === 'weapon') &&
         !hasAnyFreeHand(state)
       ) {
         return 'You need an empty hand for this';
@@ -1274,12 +1455,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
       if (offer.kind === 'weapon') {
         const cfg = WEAPONS[offer.weaponId];
-        if (state.guns.some((g) => g.weaponId === offer.weaponId)) {
-          return `${cfg.name} · Owned`;
-        }
         return state.cash >= cost
-          ? `Buy ${cfg.name} · $${cost}`
+          ? `Buy ${cfg.name} (No Clip) · $${cost}`
           : `${cfg.name} · Need $${cost}`;
+      }
+      if (offer.kind === 'ammoCrate') {
+        const cfg = AMMO_TYPES[offer.ammoType];
+        return state.cash >= cost
+          ? `Buy ${cfg.label} (+200 rds) · $${cost}`
+          : `${cfg.label} · Need $${cost}`;
       }
       const tier = MAG_TIERS[offer.capacity];
       return state.cash >= cost
@@ -1295,15 +1479,22 @@ export function createWorld(scene: THREE.Scene): WorldController {
     cartGroup,
     interactables,
     ammoRefillAnchor,
+    ammoAnchors,
     scrapAnchor,
-    setAmmoBoxHighlight(highlighted: boolean, refilling: boolean) {
-      ammoCradleRing.visible = highlighted || refilling;
+    setAmmoBoxHighlight(
+      highlighted: boolean,
+      refilling: boolean,
+      type: AmmoTypeId = 'standard',
+    ) {
+      const r = ammoRings[type];
+      if (!r) return;
+      r.mesh.visible = highlighted || refilling;
       if (refilling) {
-        ammoRingMat.color.setHex(0x34d399);
-        ammoRingMat.opacity = 0.92;
+        r.mat.color.setHex(0x34d399);
+        r.mat.opacity = 0.92;
       } else if (highlighted) {
-        ammoRingMat.color.setHex(0xfbbf24);
-        ammoRingMat.opacity = 0.88;
+        r.mat.color.setHex(0xfbbf24);
+        r.mat.opacity = 0.88;
       }
     },
     setScrapHighlight(highlighted: boolean, hasMagInTray: boolean) {
@@ -1436,6 +1627,29 @@ export function createWorld(scene: THREE.Scene): WorldController {
         }
       }
 
+      // Sync Speed Loader emerald coils on rear bench (Lv 1–3)
+      const speedLvl = Math.min(3, state.upgrades.speedLoader);
+      for (let i = 0; i < speedLoaderCoils.length; i++) {
+        speedLoaderCoils[i].visible = i < speedLvl;
+      }
+
+      // Sync Barbed Rail spike tiers on left & right guardrails
+      const leftBarbedLvl = Math.min(3, state.upgrades.leftBarbed);
+      const rightBarbedLvl = Math.min(3, state.upgrades.rightBarbed);
+      for (let i = 0; i < leftBarbedTiers.length; i++) {
+        leftBarbedTiers[i].visible = i === leftBarbedLvl - 1;
+      }
+      for (let i = 0; i < rightBarbedTiers.length; i++) {
+        rightBarbedTiers[i].visible = i === rightBarbedLvl - 1;
+      }
+
+      // Update special ammo crate reserve counters when changed
+      const specialSig = `${state.specialAmmo.incendiary}|${state.specialAmmo.ap}|${state.specialAmmo.shock}`;
+      if (specialSig !== lastSpecialAmmoSig) {
+        lastSpecialAmmoSig = specialSig;
+        drawSpecialAmmoSigns(state);
+      }
+
       // Trader Truck arrival / idle / opening / parked-departure state machine
       if (state.phase === 'title' || state.phase === 'gameover') {
         if (truckAnimState !== 'hidden') {
@@ -1560,8 +1774,14 @@ export function createWorld(scene: THREE.Scene): WorldController {
         inShop ? 0x22c55e : state.phase === 'driving' ? 0xf59e0b : 0x374151,
       );
 
+      const scrapMag = getMagAtLocation(state, 'scrap');
+      const scrapSig = `${scrapMag?.id ?? 0}|${hoveredObject === crushHitbox ? 1 : 0}`;
+      if (scrapSig !== lastScrapSig) {
+        lastScrapSig = scrapSig;
+        drawCrushSign(state);
+      }
+
       if (inShop) {
-        const scrapMag = getMagAtLocation(state, 'scrap');
         const gunSig = state.guns
           .map(
             (g) =>

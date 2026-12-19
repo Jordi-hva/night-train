@@ -1,10 +1,18 @@
 import {
+  AMMO_TYPES,
   ATTACHMENTS,
+  AmmoTypeId,
   AttachmentId,
   CART_CONFIG,
   LANTERN_FOG_SCALES,
+  MAG_CAPACITIES,
   MAG_TIERS,
   MagCapacity,
+  RARITY_WEIGHTS,
+  Rarity,
+  SPECIAL_AMMO_ORDER,
+  SPEED_LOADER_RATES,
+  SpecialAmmoId,
   UPGRADES,
   UpgradeId,
   WEAPON_ORDER,
@@ -27,8 +35,11 @@ export type MagLocation =
   | BeltMagSlot
   | 'gun'
   | 'ammobox'
+  | 'ammobox-incendiary'
+  | 'ammobox-ap'
+  | 'ammobox-shock'
   | 'scrap';
-export type AmmoTypeId = 'standard';
+export type { AmmoTypeId };
 
 export interface MagazineData {
   id: number;
@@ -47,7 +58,13 @@ export interface GunData {
   hasLaser: boolean;
   hasReflex: boolean;
   hasExtendedBarrel: boolean;
+  hasFlashlight: boolean;
+  hasBayonet: boolean;
+  hasQuickMag: boolean;
   cooldownTimer: number;
+  burstRemaining: number;
+  burstTimer: number;
+  meleeCooldown: number;
 }
 
 export type ShopOffer =
@@ -55,7 +72,8 @@ export type ShopOffer =
   | { kind: 'upgrade'; upgradeId: Exclude<UpgradeId, 'repair'> }
   | { kind: 'attachment'; attachmentId: AttachmentId }
   | { kind: 'weapon'; weaponId: WeaponId }
-  | { kind: 'magazine'; capacity: MagCapacity };
+  | { kind: 'magazine'; capacity: MagCapacity }
+  | { kind: 'ammoCrate'; ammoType: SpecialAmmoId };
 
 export interface ZombieData {
   id: number;
@@ -78,6 +96,9 @@ export interface ZombieData {
   headHitFlashTimer: number;
   lungeTimer: number;
   deathTimer: number;
+  burnTimer: number;
+  burnTickTimer: number;
+  slowTimer: number;
 }
 
 export interface UpgradeLevels {
@@ -86,6 +107,9 @@ export interface UpgradeLevels {
   playerHp: number;
   leftLantern: number;
   rightLantern: number;
+  speedLoader: number;
+  leftBarbed: number;
+  rightBarbed: number;
 }
 
 export interface GameState {
@@ -108,6 +132,8 @@ export interface GameState {
   playerYaw: number;
   playerPitch: number;
   upgrades: UpgradeLevels;
+  specialAmmo: Record<SpecialAmmoId, number>;
+  desktopAmmoType: AmmoTypeId;
   guns: GunData[];
   nextGunId: number;
   activeGunId: number;
@@ -145,6 +171,8 @@ export interface HudSnapshot {
   maxPlayerHp: number;
   ammo: number;
   magSize: number;
+  ammoType: AmmoTypeId;
+  specialAmmoReserve: number;
   infiniteAmmo: boolean;
   isReloading: boolean;
   reloadProgress: number;
@@ -181,7 +209,13 @@ export function createInitialLoadout(): {
         hasLaser: false,
         hasReflex: false,
         hasExtendedBarrel: false,
+        hasFlashlight: false,
+        hasBayonet: false,
+        hasQuickMag: false,
         cooldownTimer: 0,
+        burstRemaining: 0,
+        burstTimer: 0,
+        meleeCooldown: 0,
       },
     ],
     nextGunId: 2,
@@ -243,7 +277,16 @@ export function createInitialState(): GameState {
       playerHp: 0,
       leftLantern: 0,
       rightLantern: 0,
+      speedLoader: 0,
+      leftBarbed: 0,
+      rightBarbed: 0,
     },
+    specialAmmo: {
+      incendiary: 0,
+      ap: 0,
+      shock: 0,
+    },
+    desktopAmmoType: 'standard',
     guns: loadout.guns,
     nextGunId: loadout.nextGunId,
     activeGunId: loadout.activeGunId,
@@ -364,6 +407,11 @@ export function getEffectiveFireInterval(gun?: GunData): number {
   return WEAPONS[gun?.weaponId ?? 'pistol'].fireInterval;
 }
 
+export function getEffectiveSpreadForGun(gun: GunData | undefined): number {
+  const cfg = WEAPONS[gun?.weaponId ?? 'pistol'];
+  return gun?.hasReflex ? cfg.spread * 0.65 : cfg.spread;
+}
+
 export function getLanternFogScale(level: number): number {
   const idx = Math.max(0, Math.min(LANTERN_FOG_SCALES.length - 1, level));
   return LANTERN_FOG_SCALES[idx];
@@ -384,18 +432,36 @@ export function getUpgradeCost(state: GameState, id: UpgradeId): number {
   );
 }
 
+export function getSpeedLoaderRate(level: number): number {
+  const idx = Math.max(0, Math.min(SPEED_LOADER_RATES.length - 1, level));
+  return SPEED_LOADER_RATES[idx];
+}
+
 export function getOfferCost(state: GameState, offer: ShopOffer): number {
   if (offer.kind === 'repair') return getRepairCost(state);
   if (offer.kind === 'upgrade') return getUpgradeCost(state, offer.upgradeId);
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].price;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].price;
+  if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].price;
   return MAG_TIERS[offer.capacity].price;
+}
+
+export function getOfferRarity(offer: ShopOffer): Rarity {
+  if (offer.kind === 'repair') return UPGRADES.repair.rarity;
+  if (offer.kind === 'upgrade') return UPGRADES[offer.upgradeId].rarity;
+  if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].rarity;
+  if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].rarity;
+  if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].rarity;
+  return MAG_TIERS[offer.capacity].rarity;
 }
 
 export function gunNeedsAttachment(gun: GunData, id: AttachmentId): boolean {
   if (id === 'laser') return !gun.hasLaser;
   if (id === 'reflex') return !gun.hasReflex;
-  return !gun.hasExtendedBarrel;
+  if (id === 'barrel') return !gun.hasExtendedBarrel;
+  if (id === 'flashlight') return !gun.hasFlashlight;
+  if (id === 'bayonet') return !gun.hasBayonet;
+  return !gun.hasQuickMag;
 }
 
 export function rollShopOffers(state: GameState): ShopOffer[] {
@@ -405,65 +471,100 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     offers.push({ kind: 'repair' });
   }
 
-  const upgradePool: ShopOffer[] = [];
+  interface WeightedCandidate {
+    offer: ShopOffer;
+    weight: number;
+  }
+
+  const candidates: WeightedCandidate[] = [];
+
   const upgradeKeys: Array<Exclude<UpgradeId, 'repair'>> = [
     'cartHp',
     'playerHp',
     'leftLantern',
     'rightLantern',
+    'speedLoader',
+    'leftBarbed',
+    'rightBarbed',
   ];
   for (const id of upgradeKeys) {
     if (state.upgrades[id] < UPGRADES[id].maxLevel) {
-      upgradePool.push({ kind: 'upgrade', upgradeId: id });
+      candidates.push({
+        offer: { kind: 'upgrade', upgradeId: id },
+        weight: RARITY_WEIGHTS[UPGRADES[id].rarity],
+      });
     }
   }
 
-  const attachPool: ShopOffer[] = [];
-  for (const attId of ['laser', 'reflex', 'barrel'] as const) {
+  for (const attId of [
+    'laser',
+    'reflex',
+    'barrel',
+    'flashlight',
+    'bayonet',
+    'quickMag',
+  ] as const) {
     if (state.guns.some((g) => gunNeedsAttachment(g, attId))) {
-      attachPool.push({ kind: 'attachment', attachmentId: attId });
+      candidates.push({
+        offer: { kind: 'attachment', attachmentId: attId },
+        weight: RARITY_WEIGHTS[ATTACHMENTS[attId].rarity],
+      });
     }
   }
 
+  for (const ammoType of SPECIAL_AMMO_ORDER) {
+    candidates.push({
+      offer: { kind: 'ammoCrate', ammoType },
+      weight: RARITY_WEIGHTS[AMMO_TYPES[ammoType].rarity],
+    });
+  }
+
+  // Include all weapons; owned weapons spawn significantly less often (0.2x weight)
   const ownedWeapons = new Set(state.guns.map((g) => g.weaponId));
-  const weaponPool: ShopOffer[] = WEAPON_ORDER.filter(
-    (w) => !ownedWeapons.has(w),
-  ).map((weaponId) => ({ kind: 'weapon', weaponId }));
-
-  const magPool: Array<Extract<ShopOffer, { kind: 'magazine' }>> = [
-    { kind: 'magazine', capacity: 10 },
-    { kind: 'magazine', capacity: 20 },
-    { kind: 'magazine', capacity: 30 },
-    { kind: 'magazine', capacity: 50 },
-    { kind: 'magazine', capacity: 100 },
-  ];
-
-  // Guarantee at least 1 unowned gun offer if slots allow so new weapons surface quickly
-  if (weaponPool.length > 0 && offers.length < 4) {
-    const pickIdx = Math.floor(Math.random() * weaponPool.length);
-    offers.push(weaponPool.splice(pickIdx, 1)[0]);
+  for (const weaponId of WEAPON_ORDER) {
+    const baseWeight = RARITY_WEIGHTS[WEAPONS[weaponId].rarity];
+    candidates.push({
+      offer: { kind: 'weapon', weaponId },
+      weight: ownedWeapons.has(weaponId) ? baseWeight * 0.2 : baseWeight,
+    });
   }
 
-  // Combine remaining pools (max 2 mags per truck visit)
-  const combined: ShopOffer[] = [...upgradePool, ...attachPool, ...weaponPool];
-  const shuffledMags = [...magPool].sort(() => Math.random() - 0.5).slice(0, 2);
-  combined.push(...shuffledMags);
-
-  for (let i = combined.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [combined[i], combined[j]] = [combined[j], combined[i]];
+  for (const cap of MAG_CAPACITIES) {
+    candidates.push({
+      offer: { kind: 'magazine', capacity: cap },
+      weight: RARITY_WEIGHTS[MAG_TIERS[cap].rarity],
+    });
   }
 
-  for (let i = 0; i < combined.length && offers.length < 4; i++) {
-    offers.push(combined[i]);
-  }
-  for (let i = 0; i < magPool.length && offers.length < 4; i++) {
-    if (
-      !offers.some(
-        (o) => o.kind === 'magazine' && o.capacity === magPool[i].capacity,
-      )
-    ) {
-      offers.push(magPool[i]);
+  let magCount = 0;
+  while (offers.length < 4 && candidates.length > 0) {
+    const eligible = candidates.filter(
+      (c) => !(c.offer.kind === 'magazine' && magCount >= 2),
+    );
+    if (eligible.length === 0) break;
+
+    let totalWeight = 0;
+    for (let i = 0; i < eligible.length; i++) {
+      totalWeight += eligible[i].weight;
+    }
+
+    let roll = Math.random() * totalWeight;
+    let chosen = eligible[eligible.length - 1];
+    for (let i = 0; i < eligible.length; i++) {
+      roll -= eligible[i].weight;
+      if (roll <= 0) {
+        chosen = eligible[i];
+        break;
+      }
+    }
+
+    offers.push(chosen.offer);
+    if (chosen.offer.kind === 'magazine') {
+      magCount += 1;
+    }
+    const removeIdx = candidates.indexOf(chosen);
+    if (removeIdx >= 0) {
+      candidates.splice(removeIdx, 1);
     }
   }
 
@@ -475,8 +576,13 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
   const unspawned = Math.max(0, state.waveTotalZombies - state.waveSpawnedZombies);
   const primaryGun = getPrimaryGun(state);
   const loadedMag = primaryGun ? getLoadedMagForGun(state, primaryGun) : undefined;
+  const activeAmmoType: AmmoTypeId = state.inVR
+    ? (loadedMag?.ammoType ?? 'standard')
+    : state.desktopAmmoType;
   const currentAmmo = state.inVR ? (loadedMag?.ammo ?? 0) : state.magSize;
   const currentMax = state.inVR ? (loadedMag?.maxAmmo ?? state.magSize) : state.magSize;
+  const specialReserve =
+    activeAmmoType === 'standard' ? 0 : state.specialAmmo[activeAmmoType];
 
   return {
     phase: state.phase,
@@ -491,7 +597,9 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     maxPlayerHp: state.maxPlayerHp,
     ammo: currentAmmo,
     magSize: currentMax,
-    infiniteAmmo: !state.inVR,
+    ammoType: activeAmmoType,
+    specialAmmoReserve: specialReserve,
+    infiniteAmmo: !state.inVR && activeAmmoType === 'standard',
     isReloading: state.isReloading,
     reloadProgress: 0,
     upgrades: { ...state.upgrades },

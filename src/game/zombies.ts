@@ -35,11 +35,14 @@ export interface ZombieManager {
     zombieId: number,
     damage: number,
     isHeadshot: boolean,
-  ) => { killed: boolean; cashEarned: number };
+  ) => { killed: boolean; cashEarned: number; type?: ZombieTypeId };
+  applyBurn: (state: GameState, zombieId: number, duration?: number) => void;
+  applySlow: (state: GameState, zombieId: number, duration?: number) => void;
   update: (
     dt: number,
     state: GameState,
-    onCartAttacked: (damage: number) => void,
+    onCartAttacked: (damage: number, zombie: ZombieData) => void,
+    onBurnKill?: (zombie: ZombieData) => void,
   ) => void;
   clearAll: (state: GameState) => void;
   dispose: () => void;
@@ -203,6 +206,9 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         headHitFlashTimer: 0,
         lungeTimer: 0,
         deathTimer: 0,
+        burnTimer: 0,
+        burnTickTimer: 0,
+        slowTimer: 0,
       };
 
       state.zombies.push(data);
@@ -245,22 +251,73 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             obj.userData.zombieId = -1;
           });
         }
-        return { killed: true, cashEarned };
+        return { killed: true, cashEarned, type: z.type };
       }
 
-      return { killed: false, cashEarned: 0 };
+      return { killed: false, cashEarned: 0, type: z.type };
     },
 
-    update(dt: number, state: GameState, onCartAttacked: (damage: number) => void) {
+    applyBurn(state: GameState, zombieId: number, duration = 3.0) {
+      const z = state.zombies.find((item) => item.id === zombieId);
+      if (!z || z.state === 'dying') return;
+      z.burnTimer = Math.max(z.burnTimer, duration);
+    },
+
+    applySlow(state: GameState, zombieId: number, duration = 2.2) {
+      const z = state.zombies.find((item) => item.id === zombieId);
+      if (!z || z.state === 'dying') return;
+      z.slowTimer = Math.max(z.slowTimer, duration);
+    },
+
+    update(
+      dt: number,
+      state: GameState,
+      onCartAttacked: (damage: number, zombie: ZombieData) => void,
+      onBurnKill?: (zombie: ZombieData) => void,
+    ) {
       for (let i = state.zombies.length - 1; i >= 0; i--) {
         const z = state.zombies[i];
         const rig = rigs.get(z.id);
         if (!rig) continue;
 
+        if (z.state !== 'dying') {
+          if (z.slowTimer > 0) {
+            z.slowTimer = Math.max(0, z.slowTimer - dt);
+          }
+          if (z.burnTimer > 0) {
+            z.burnTimer = Math.max(0, z.burnTimer - dt);
+            z.burnTickTimer -= dt;
+            if (z.burnTickTimer <= 0) {
+              z.burnTickTimer = 0.5;
+              z.hp -= 1.25;
+              z.hitFlashTimer = 0.06;
+              if (z.hp <= 0) {
+                z.hp = 0;
+                z.state = 'dying';
+                z.deathTimer = 0.22;
+                const cfg = ZOMBIE_TYPES[z.type];
+                state.cash += cfg.cashReward;
+                state.kills += 1;
+                rig.headMesh.userData.zombieId = -1;
+                rig.bodyGroup.traverse((obj) => {
+                  obj.userData.zombieId = -1;
+                });
+                onBurnKill?.(z);
+              }
+            }
+          }
+        }
+
         if (z.hitFlashTimer > 0) {
           z.hitFlashTimer -= dt;
           rig.shirtMat.color.setHex(0xffffff);
           rig.bodyMat.color.setHex(0xffb4a2);
+        } else if (z.burnTimer > 0) {
+          rig.shirtMat.color.setHex(0xc2410c);
+          rig.bodyMat.color.setHex(0xfb923c);
+        } else if (z.slowTimer > 0) {
+          rig.shirtMat.color.setHex(0x0284c7);
+          rig.bodyMat.color.setHex(0x7dd3fc);
         } else {
           rig.shirtMat.color.setHex(rig.baseShirtColor);
           rig.bodyMat.color.setHex(rig.baseSkinColor);
@@ -269,6 +326,10 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         if (z.headHitFlashTimer > 0) {
           z.headHitFlashTimer -= dt;
           rig.headMat.color.setHex(0xffe066);
+        } else if (z.burnTimer > 0) {
+          rig.headMat.color.setHex(0xfdba74);
+        } else if (z.slowTimer > 0) {
+          rig.headMat.color.setHex(0xbae6fd);
         } else {
           rig.headMat.color.setHex(rig.baseSkinColor);
         }
@@ -293,8 +354,9 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           const dx = z.targetX - z.x;
           const dz = z.targetZ - z.z;
           const dist = Math.hypot(dx, dz);
-          const step = z.speed * dt;
-          z.walkPhase += dt * z.speed * 4.4;
+          const effectiveSpeed = z.slowTimer > 0 ? z.speed * 0.4 : z.speed;
+          const step = effectiveSpeed * dt;
+          z.walkPhase += dt * effectiveSpeed * 4.4;
 
           if (dist <= step + 0.05) {
             z.x = z.targetX;
@@ -322,7 +384,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           if (z.attackTimer <= 0) {
             z.attackTimer = z.attackCooldown;
             z.lungeTimer = 0.24;
-            onCartAttacked(z.damage);
+            onCartAttacked(z.damage, z);
           }
 
           let lungeOffset = 0;

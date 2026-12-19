@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BELT_CONFIG, COLORS, MagCapacity, WeaponId } from './config';
+import { AMMO_TYPES, BELT_CONFIG, COLORS, MagCapacity, WeaponId } from './config';
 import {
   BeltMagSlot,
   GameState,
@@ -37,6 +37,7 @@ interface MagVisual {
   fillTopY: number;
   fillFullHeight: number;
   topBullet: THREE.Mesh;
+  topBulletMat: THREE.MeshLambertMaterial;
 }
 
 export interface BeltSlotRefs {
@@ -67,7 +68,7 @@ export interface WeaponSystem {
   isControllerHoldingGun: (ctrl: THREE.Object3D) => boolean;
   getMagWellWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
   setMagWellHighlight: (gunId: number | null, canInsert: boolean) => void;
-  setBeltSlotHighlight: (slot: BeltMagSlot, active: boolean) => void;
+  setBeltSlotHighlight: (slot: BeltMagSlot, active: boolean, colorHex?: number) => void;
   setHolsterHighlight: (slot: HolsterSlot, active: boolean) => void;
   getMuzzleRay: (
     gunId: number,
@@ -75,20 +76,28 @@ export interface WeaponSystem {
     outDir: THREE.Vector3,
   ) => boolean;
   getMuzzleWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
+  getBayonetTipWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
   setLaserDistance: (
     gunId: number | null,
     dist: number | null,
     modeColor?: 'shop' | 'combat',
   ) => void;
+  setHandPointer: (hand: HandSide, dist: number | null) => void;
   triggerRecoilAndFlash: (gunId: number) => void;
+  triggerBayonetJab: (gunId: number) => void;
   triggerHandShake: (hand: HandSide) => void;
-  spawnTracer: (start: THREE.Vector3, end: THREE.Vector3, isHeadshot: boolean) => void;
+  spawnTracer: (
+    start: THREE.Vector3,
+    end: THREE.Vector3,
+    isHeadshot: boolean,
+    colorHex?: number,
+  ) => void;
   spawnSparks: (pos: THREE.Vector3, colorHex: number, count?: number) => void;
   syncEquipmentAndBelt: (
     dt: number,
     state: GameState,
     camera: THREE.Camera,
-    ammoRefillAnchor: THREE.Object3D,
+    ammoAnchors: Record<'standard' | 'incendiary' | 'ap' | 'shock', THREE.Object3D>,
     scrapAnchor: THREE.Object3D,
   ) => void;
   update: (dt: number, isReloading: boolean, reloadProgress: number) => void;
@@ -148,6 +157,33 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
   const rightHandMagAnchor = new THREE.Object3D();
   rightHandMagAnchor.position.set(0, -0.008, -0.032);
   rightHandMagAnchor.rotation.set(-0.35, 0, 0);
+
+  // Per-hand yellow shop pointer rays (stay active even when weapons are holstered!)
+  const handPointerGeo = track(new THREE.BoxGeometry(0.0036, 0.0036, 1));
+  const handPointerDotGeo = track(new THREE.BoxGeometry(0.02, 0.02, 0.02));
+  const handPointerMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    }),
+  );
+  const handPointerDotMat = track(new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+  const handPointers: Record<HandSide, { beam: THREE.Mesh; dot: THREE.Mesh }> = {
+    'hand-left': {
+      beam: new THREE.Mesh(handPointerGeo, handPointerMat),
+      dot: new THREE.Mesh(handPointerDotGeo, handPointerDotMat),
+    },
+    'hand-right': {
+      beam: new THREE.Mesh(handPointerGeo, handPointerMat),
+      dot: new THREE.Mesh(handPointerDotGeo, handPointerDotMat),
+    },
+  };
+  for (const h of ['hand-left', 'hand-right'] as const) {
+    handPointers[h].beam.visible = false;
+    handPointers[h].dot.visible = false;
+  }
 
   // --- 3D Toolbelt (2 hip holsters + 3 front ammo clip slots) ---
   const beltGroup = new THREE.Group();
@@ -285,7 +321,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     }
 
     const group = new THREE.Group();
-    const topBullet = new THREE.Mesh(magBulletGeo, magBulletMat);
+    const topBulletMat = track(
+      new THREE.MeshLambertMaterial({ color: AMMO_TYPES.standard.bulletColor, flatShading: true }),
+    );
+    const topBullet = new THREE.Mesh(magBulletGeo, topBulletMat);
     topBullet.position.set(0, 0.047, -0.002);
 
     let bodyH = 0.088;
@@ -347,6 +386,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       fillTopY,
       fillFullHeight,
       topBullet,
+      topBulletMat,
     };
     magVisuals.set(id, visual);
     return visual;
@@ -418,6 +458,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       beltGroup.visible = false;
       leftHandGlove.visible = false;
       rightHandGlove.visible = false;
+      for (const h of ['hand-left', 'hand-right'] as const) {
+        handPointers[h].beam.visible = false;
+        handPointers[h].dot.visible = false;
+      }
       for (const b of beltSlots) b.ring.visible = false;
       for (const h of holsterSlots) h.ring.visible = false;
       for (const rig of gunRigs.values()) {
@@ -438,10 +482,14 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       if (leftCtrl) {
         leftCtrl.add(leftHandGlove);
         leftCtrl.add(leftHandMagAnchor);
+        leftCtrl.add(handPointers['hand-left'].beam);
+        leftCtrl.add(handPointers['hand-left'].dot);
       }
       if (rightCtrl) {
         rightCtrl.add(rightHandGlove);
         rightCtrl.add(rightHandMagAnchor);
+        rightCtrl.add(handPointers['hand-right'].beam);
+        rightCtrl.add(handPointers['hand-right'].dot);
       }
     },
 
@@ -478,12 +526,12 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       }
     },
 
-    setBeltSlotHighlight(slot: BeltMagSlot, active: boolean) {
+    setBeltSlotHighlight(slot: BeltMagSlot, active: boolean, colorHex = 0x34d399) {
       const found = beltSlots.find((b) => b.slot === slot);
       if (!found) return;
       found.ring.visible = active;
       if (active) {
-        found.ringMat.color.setHex(0x34d399);
+        found.ringMat.color.setHex(colorHex);
         found.ringMat.opacity = 0.92;
       }
     },
@@ -527,6 +575,14 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       return true;
     },
 
+    getBayonetTipWorldPosition(gunId: number, out: THREE.Vector3): boolean {
+      const rig = gunRigs.get(gunId);
+      if (!rig) return false;
+      rig.root.updateWorldMatrix(true, false);
+      rig.bayonetTip.getWorldPosition(out);
+      return true;
+    },
+
     setLaserDistance(
       gunId: number | null,
       dist: number | null,
@@ -561,6 +617,22 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       }
     },
 
+    setHandPointer(hand: HandSide, dist: number | null) {
+      const ptr = handPointers[hand];
+      const ctrl = hand === 'hand-left' ? leftControllerRef : rightControllerRef;
+      if (!ctrl || dist === null) {
+        ptr.beam.visible = false;
+        ptr.dot.visible = false;
+        return;
+      }
+      const len = Math.max(0.15, Math.min(12, dist));
+      ptr.beam.visible = true;
+      ptr.beam.scale.set(1, 1, len);
+      ptr.beam.position.set(0, 0, -len * 0.5);
+      ptr.dot.visible = true;
+      ptr.dot.position.set(0, 0, -len);
+    },
+
     triggerRecoilAndFlash(gunId: number) {
       const rig = gunRigs.get(gunId);
       if (!rig) return;
@@ -573,11 +645,22 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       rig.flashGroup.scale.set(s, s, s);
     },
 
+    triggerBayonetJab(gunId: number) {
+      const rig = gunRigs.get(gunId);
+      if (!rig) return;
+      rig.jabKick = 1.0;
+    },
+
     triggerHandShake(hand: HandSide) {
       handShakeTimers[hand] = 0.34;
     },
 
-    spawnTracer(start: THREE.Vector3, end: THREE.Vector3, isHeadshot: boolean) {
+    spawnTracer(
+      start: THREE.Vector3,
+      end: THREE.Vector3,
+      isHeadshot: boolean,
+      colorHex?: number,
+    ) {
       const slot = tracerPool[nextTracerIdx];
       nextTracerIdx = (nextTracerIdx + 1) % tracerPool.length;
 
@@ -588,7 +671,9 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       slot.mesh.position.copy(_mid);
       slot.mesh.lookAt(end);
       slot.mesh.scale.set(isHeadshot ? 1.55 : 1, isHeadshot ? 1.55 : 1, len);
-      slot.mat.color.setHex(isHeadshot ? 0xffef62 : COLORS.tracer);
+      slot.mat.color.setHex(
+        colorHex ?? (isHeadshot ? 0xffef62 : COLORS.tracer),
+      );
       slot.mat.opacity = 0.95;
       slot.life = slot.maxLife;
       slot.mesh.visible = true;
@@ -618,7 +703,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       dt: number,
       state: GameState,
       camera: THREE.Camera,
-      ammoRefillAnchor: THREE.Object3D,
+      ammoAnchors: Record<'standard' | 'incendiary' | 'ap' | 'shock', THREE.Object3D>,
       scrapAnchor: THREE.Object3D,
     ) {
       desktopCameraRef = camera;
@@ -643,7 +728,16 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       for (const gun of state.guns) {
         const rig = getOrCreateGunRig(gun);
         rig.reflexGroup.visible = gun.hasReflex;
+        if (rig.hideOnSightGroup) {
+          rig.hideOnSightGroup.visible = !gun.hasReflex;
+        }
         rig.laserModule.visible = gun.hasLaser;
+        rig.flashlightGroup.visible = gun.hasFlashlight;
+        rig.bayonetGroup.visible = gun.hasBayonet;
+        rig.bayonetGroup.position.z = gun.hasExtendedBarrel
+          ? rig.bayonetBaseZ - 0.08
+          : rig.bayonetBaseZ;
+        rig.quickMagGroup.visible = gun.hasQuickMag;
         rig.extBarrelGroup.visible = gun.hasExtendedBarrel;
         const muzzleZ = gun.hasExtendedBarrel
           ? rig.extBarrelMuzzleZ
@@ -772,7 +866,13 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         } else if (mag.location === 'belt-2') {
           magParent = beltSlots[2].anchor;
         } else if (mag.location === 'ammobox') {
-          magParent = ammoRefillAnchor;
+          magParent = ammoAnchors.standard;
+        } else if (mag.location === 'ammobox-incendiary') {
+          magParent = ammoAnchors.incendiary;
+        } else if (mag.location === 'ammobox-ap') {
+          magParent = ammoAnchors.ap;
+        } else if (mag.location === 'ammobox-shock') {
+          magParent = ammoAnchors.shock;
         } else if (mag.location === 'scrap') {
           magParent = scrapAnchor;
         }
@@ -785,6 +885,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
 
         const ratio = Math.max(0, Math.min(1, mag.ammo / Math.max(1, mag.maxAmmo)));
         mv.topBullet.visible = mag.ammo > 0;
+        mv.topBulletMat.color.setHex(AMMO_TYPES[mag.ammoType].bulletColor);
         const bottomAnchorY = mv.fillTopY - mv.fillFullHeight;
         if (mag.ammo <= 0) {
           mv.fillBar.scale.y = 0.08;
@@ -831,13 +932,14 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         }
         rig.recoilKick = THREE.MathUtils.damp(rig.recoilKick, 0, 18, dt);
         rig.slideKick = THREE.MathUtils.damp(rig.slideKick, 0, 22, dt);
+        rig.jabKick = THREE.MathUtils.damp(rig.jabKick, 0, 14, dt);
         rig.slideGroup.position.z = rig.slideBaseZ + rig.slideKick;
 
         if (mode === 'desktop' && id === activeDesktopGunId && rig.root.parent === desktopCameraRef) {
           rig.root.position.set(
             0.24 + rightShakeX,
             -0.2 - reloadTilt * 0.1 + rig.recoilKick * 0.015,
-            -0.4 + rig.recoilKick * 0.035,
+            -0.4 + rig.recoilKick * 0.035 - rig.jabKick * 0.18,
           );
           rig.root.rotation.set(
             rig.recoilKick * 0.22 - reloadTilt * 0.65,
@@ -851,7 +953,11 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         ) {
           const sx =
             rig.root.parent === leftControllerRef ? leftShakeX : rightShakeX;
-          rig.root.position.set(sx, -0.015, -0.03 + rig.recoilKick * 0.02);
+          rig.root.position.set(
+            sx,
+            -0.015,
+            -0.03 + rig.recoilKick * 0.02 - rig.jabKick * 0.12,
+          );
           rig.root.rotation.set(-0.22 + rig.recoilKick * 0.2, 0, 0);
         } else {
           rig.root.position.set(0, 0, 0);

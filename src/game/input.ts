@@ -16,6 +16,8 @@ export interface GameActions {
   interactWithObject: (obj: THREE.Object3D, vrHand?: HandSide) => boolean;
   startNextWave: () => void;
   selectWeaponByIndex: (idx: number) => void;
+  cycleAmmoType: () => void;
+  jabBayonet: () => void;
   toggleMute: () => void;
   getInteractables: () => THREE.Object3D[];
   getLaserTargetDistance: (origin: THREE.Vector3, direction: THREE.Vector3) => {
@@ -121,9 +123,14 @@ export function createInputManager(
       actions.reload();
     } else if (e.code === 'KeyM') {
       actions.toggleMute();
+    } else if (e.code === 'Tab' && !state.inVR) {
+      e.preventDefault();
+      actions.cycleAmmoType();
+    } else if (!e.repeat && e.code === 'KeyV' && !state.inVR) {
+      actions.jabBayonet();
     } else if (!e.repeat && e.code.startsWith('Digit') && !state.inVR) {
       const idx = Number(e.code.slice(5)) - 1;
-      if (idx >= 0 && idx <= 5) {
+      if (idx >= 0 && idx <= 6) {
         actions.selectWeaponByIndex(idx);
       }
     } else if (
@@ -250,6 +257,17 @@ export function createInputManager(
   canvas.addEventListener('contextmenu', onContextMenu);
   document.addEventListener('pointerlockchange', onPointerLockChange);
 
+  const getControllerHandRay = (
+    controller: THREE.XRTargetRaySpace,
+    outOrigin: THREE.Vector3,
+    outDir: THREE.Vector3,
+  ) => {
+    controller.updateMatrixWorld(true);
+    _rotMatrix.identity().extractRotation(controller.matrixWorld);
+    outOrigin.setFromMatrixPosition(controller.matrixWorld);
+    outDir.set(0, 0, -1).applyMatrix4(_rotMatrix).normalize();
+  };
+
   const getControllerRay = (
     controller: THREE.XRTargetRaySpace,
     outOrigin: THREE.Vector3,
@@ -262,24 +280,23 @@ export function createInputManager(
         return;
       }
     }
-    controller.updateMatrixWorld(true);
-    _rotMatrix.identity().extractRotation(controller.matrixWorld);
-    outOrigin.setFromMatrixPosition(controller.matrixWorld);
-    outDir.set(0, 0, -1).applyMatrix4(_rotMatrix).normalize();
+    getControllerHandRay(controller, outOrigin, outDir);
   };
 
   const handleVRSelectStart = (controller: THREE.XRTargetRaySpace) => {
     audio.unlock();
     if (!state.inVR) return;
     const hand = getHandForController(controller);
-    getControllerRay(controller, _origin, _dir);
 
     if (state.phase === 'shop') {
+      // Match the exact hand-attached yellow shop pointing line
+      getControllerHandRay(controller, _origin, _dir);
       if (tryInteractFromRay(_origin, _dir, hand)) {
         return;
       }
     }
 
+    getControllerRay(controller, _origin, _dir);
     vrTriggerHeld[hand] = true;
     if (
       state.phase === 'wave' ||
@@ -392,6 +409,8 @@ export function createInputManager(
       vrTriggerHeld['hand-right'] = false;
       weapons.attachToDesktopCamera(camera);
       weapons.setLaserDistance(null, null);
+      weapons.setHandPointer('hand-left', null);
+      weapons.setHandPointer('hand-right', null);
       hoveredShopObj = null;
       cursorHoveredObj = null;
       actions.onHoverInteractable(null);
@@ -431,7 +450,30 @@ export function createInputManager(
           }
         }
 
-        // Aim laser & shop hover (prefer gun-holding hand)
+        // Yellow shop pointing lines stay attached directly to hands (works even when weapons are holstered!)
+        if (state.phase === 'shop') {
+          let hovered: THREE.Object3D | null = null;
+          for (const hand of ['hand-left', 'hand-right'] as const) {
+            const ctrl = hand === 'hand-left' ? leftController : rightController;
+            if (!ctrl) {
+              weapons.setHandPointer(hand, null);
+              continue;
+            }
+            getControllerHandRay(ctrl, _origin, _dir);
+            const ptr = actions.getLaserTargetDistance(_origin, _dir);
+            weapons.setHandPointer(hand, Math.min(12, ptr.distance));
+            if (ptr.hoveredInteractable) {
+              hovered = ptr.hoveredInteractable;
+            }
+          }
+          actions.onHoverInteractable(hovered);
+        } else {
+          weapons.setHandPointer('hand-left', null);
+          weapons.setHandPointer('hand-right', null);
+          actions.onHoverInteractable(null);
+        }
+
+        // Red Laser attachment beam on held gun (combat & shop)
         const activeLaserGun =
           getGunInHand(state, 'hand-right') ??
           getGunInHand(state, 'hand-left') ??
@@ -443,40 +485,12 @@ export function createInputManager(
               ? rightController
               : null;
 
-        if (gunHandCtrl && activeLaserGun) {
+        if (gunHandCtrl && activeLaserGun && activeLaserGun.hasLaser) {
           getControllerRay(gunHandCtrl, _origin, _dir);
           const laser = actions.getLaserTargetDistance(_origin, _dir);
-          if (state.phase === 'shop') {
-            if (laser.hoveredInteractable) {
-              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'shop');
-            } else if (activeLaserGun.hasLaser) {
-              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'combat');
-            } else {
-              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'shop');
-            }
-            actions.onHoverInteractable(laser.hoveredInteractable);
-          } else {
-            actions.onHoverInteractable(null);
-            if (activeLaserGun.hasLaser) {
-              weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'combat');
-            } else {
-              weapons.setLaserDistance(null, null);
-            }
-          }
+          weapons.setLaserDistance(activeLaserGun.id, laser.distance, 'combat');
         } else {
           weapons.setLaserDistance(null, null);
-          if (state.phase === 'shop') {
-            const fallbackCtrl = rightController ?? leftController ?? vrController0;
-            if (fallbackCtrl) {
-              getControllerRay(fallbackCtrl, _origin, _dir);
-              const laser = actions.getLaserTargetDistance(_origin, _dir);
-              actions.onHoverInteractable(laser.hoveredInteractable);
-            } else {
-              actions.onHoverInteractable(null);
-            }
-          } else {
-            actions.onHoverInteractable(null);
-          }
         }
         return;
       }

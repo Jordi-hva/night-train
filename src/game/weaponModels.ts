@@ -9,7 +9,12 @@ export interface WeaponMaterials {
   olive: THREE.MeshLambertMaterial;
   sightCyan: THREE.MeshBasicMaterial;
   lensGlass: THREE.MeshBasicMaterial;
+  scopeHollow: THREE.MeshLambertMaterial;
   laserLens: THREE.MeshBasicMaterial;
+  flashLens: THREE.MeshBasicMaterial;
+  flashCone: THREE.MeshBasicMaterial;
+  bladeSteel: THREE.MeshLambertMaterial;
+  quickMagTrim: THREE.MeshLambertMaterial;
   flashMat: THREE.MeshBasicMaterial;
 }
 
@@ -27,7 +32,13 @@ export interface WeaponRig {
   magWellRing: THREE.Mesh;
   magWellMat: THREE.MeshBasicMaterial;
   reflexGroup: THREE.Group;
+  hideOnSightGroup: THREE.Group | null;
   laserModule: THREE.Group;
+  flashlightGroup: THREE.Group;
+  bayonetGroup: THREE.Group;
+  bayonetBaseZ: number;
+  bayonetTip: THREE.Object3D;
+  quickMagGroup: THREE.Group;
   flashGroup: THREE.Group;
   laserBeam: THREE.Mesh;
   laserMat: THREE.MeshBasicMaterial;
@@ -37,6 +48,7 @@ export interface WeaponRig {
   laserOriginZ: number;
   recoilKick: number;
   slideKick: number;
+  jabKick: number;
   flashTimer: number;
 }
 
@@ -51,7 +63,27 @@ export function createWeaponMaterials(
     olive: track(new THREE.MeshLambertMaterial({ color: 0x3c4a3e, flatShading: true })),
     sightCyan: track(new THREE.MeshBasicMaterial({ color: 0x38bdf8 })),
     lensGlass: track(new THREE.MeshBasicMaterial({ color: 0x7dd3fc })),
+    scopeHollow: track(
+      new THREE.MeshLambertMaterial({
+        color: 0x1e2430,
+        flatShading: true,
+        side: THREE.DoubleSide,
+      }),
+    ),
     laserLens: track(new THREE.MeshBasicMaterial({ color: 0xef4444 })),
+    flashLens: track(new THREE.MeshBasicMaterial({ color: 0xfff3c4 })),
+    flashCone: track(
+      new THREE.MeshBasicMaterial({
+        color: 0xffe8a3,
+        transparent: true,
+        opacity: 0.065,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      }),
+    ),
+    bladeSteel: track(new THREE.MeshLambertMaterial({ color: 0xb6c2d4, flatShading: true })),
+    quickMagTrim: track(new THREE.MeshLambertMaterial({ color: 0xd97706, flatShading: true })),
     flashMat: track(
       new THREE.MeshBasicMaterial({
         color: COLORS.muzzleFlash,
@@ -92,11 +124,12 @@ function buildReflexSight(
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.visible = false;
-  addBox(g, 0.032, 0.008, 0.048, mats.darkFrame, 0, 0, 0, track);
-  addBox(g, 0.005, 0.024, 0.028, mats.darkFrame, -0.014, 0.015, 0, track);
-  addBox(g, 0.005, 0.024, 0.028, mats.darkFrame, 0.014, 0.015, 0, track);
-  addBox(g, 0.033, 0.005, 0.028, mats.darkFrame, 0, 0.027, 0, track);
-  const dot = addBox(g, 0.0042, 0.0042, 0.0042, mats.sightCyan, 0, 0.015, 0, track);
+  // Wide, tall open window so looking through the sight feels effortless in VR & PC
+  addBox(g, 0.056, 0.008, 0.054, mats.darkFrame, 0, 0, 0, track);
+  addBox(g, 0.0055, 0.044, 0.036, mats.darkFrame, -0.0255, 0.026, 0, track);
+  addBox(g, 0.0055, 0.044, 0.036, mats.darkFrame, 0.0255, 0.026, 0, track);
+  addBox(g, 0.056, 0.0055, 0.036, mats.darkFrame, 0, 0.048, 0, track);
+  const dot = addBox(g, 0.0056, 0.0056, 0.0056, mats.sightCyan, 0, 0.026, 0, track);
   dot.name = 'reflexDot';
   parent.add(g);
   return g;
@@ -116,6 +149,109 @@ function buildLaserModule(
   addBox(g, 0.024, 0.02, 0.056, mats.darkFrame, 0, 0, 0, track);
   addBox(g, 0.009, 0.009, 0.006, mats.laserLens, 0, 0, -0.03, track);
   parent.add(g);
+  return g;
+}
+
+function buildFlashlightModule(
+  parent: THREE.Object3D,
+  mats: WeaponMaterials,
+  x: number,
+  y: number,
+  z: number,
+  track: <T extends { dispose: () => void }>(item: T) => T,
+): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  g.visible = false;
+  const body = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.014, 0.013, 0.072, 8)),
+    mats.darkFrame,
+  );
+  body.rotation.x = Math.PI / 2;
+  g.add(body);
+  const bezel = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.017, 0.014, 0.018, 8)),
+    mats.steel,
+  );
+  bezel.rotation.x = Math.PI / 2;
+  bezel.position.z = -0.04;
+  g.add(bezel);
+  const lens = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.014, 0.014, 0.004, 8)),
+    mats.flashLens,
+  );
+  lens.rotation.x = Math.PI / 2;
+  lens.position.z = -0.05;
+  g.add(lens);
+  // Fake additive light cone (zero dynamic lights for Quest 3 FPS)
+  const coneLen = 7.5;
+  const cone = new THREE.Mesh(
+    track(new THREE.ConeGeometry(1.55, coneLen, 10, 1, true)),
+    mats.flashCone,
+  );
+  cone.rotation.x = Math.PI / 2;
+  cone.position.z = -0.05 - coneLen * 0.5;
+  g.add(cone);
+  parent.add(g);
+  return g;
+}
+
+function buildBayonet(
+  parent: THREE.Object3D,
+  mats: WeaponMaterials,
+  y: number,
+  z: number,
+  track: <T extends { dispose: () => void }>(item: T) => T,
+): { group: THREE.Group; tip: THREE.Object3D } {
+  const group = new THREE.Group();
+  group.position.set(0, y, z);
+  group.visible = false;
+  // Mount collar + crossguard
+  addBox(group, 0.024, 0.036, 0.028, mats.darkFrame, 0, 0.01, 0, track);
+  addBox(group, 0.012, 0.058, 0.01, mats.darkFrame, 0, -0.008, -0.022, track);
+  // Tapered tactical blade
+  const blade = new THREE.Mesh(
+    track(new THREE.BoxGeometry(0.007, 0.024, 0.165)),
+    mats.bladeSteel,
+  );
+  blade.position.set(0, -0.014, -0.11);
+  group.add(blade);
+  const tipGeo = track(new THREE.ConeGeometry(0.014, 0.055, 4));
+  const tipMesh = new THREE.Mesh(tipGeo, mats.bladeSteel);
+  tipMesh.rotation.x = -Math.PI / 2;
+  tipMesh.rotation.y = Math.PI / 4;
+  tipMesh.scale.set(0.35, 1, 1.0);
+  tipMesh.position.set(0, -0.014, -0.215);
+  group.add(tipMesh);
+
+  const tip = new THREE.Object3D();
+  tip.position.set(0, -0.014, -0.24);
+  group.add(tip);
+  parent.add(group);
+  return { group, tip };
+}
+
+function buildQuickMagWell(
+  magAnchor: THREE.Object3D,
+  mats: WeaponMaterials,
+  track: <T extends { dispose: () => void }>(item: T) => T,
+): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(0, 0.024, 0);
+  g.visible = false;
+  // Flared amber/steel funnel skirt around the magwell entry
+  const funnel = new THREE.Mesh(
+    track(new THREE.BoxGeometry(0.046, 0.018, 0.064)),
+    mats.quickMagTrim,
+  );
+  funnel.position.set(0, 0.008, 0);
+  const lip = new THREE.Mesh(
+    track(new THREE.BoxGeometry(0.056, 0.01, 0.074)),
+    mats.darkFrame,
+  );
+  lip.position.set(0, -0.004, 0);
+  g.add(funnel, lip);
+  magAnchor.add(g);
   return g;
 }
 
@@ -165,6 +301,7 @@ export function buildWeaponRig(
   let laserOriginZ = -0.1;
   let flashScale = 1.0;
   let reflexGroup: THREE.Group;
+  let hideOnSightGroup: THREE.Group | null = null;
   let laserModule: THREE.Group;
   let magRingRotX = Math.PI / 2;
 
@@ -248,6 +385,56 @@ export function buildWeaponRig(
 
     magAnchor.position.set(0, -0.056, -0.095);
     magWellPoint.position.set(0, -0.105, -0.095);
+  } else if (weaponId === 'carbine') {
+    // Sleek Tactical 3-Round Burst Carbine with angled foregrip & vented shroud
+    addBox(root, 0.032, 0.096, 0.042, mats.darkFrame, 0, -0.048, 0.042, track, 0.22);
+    // Compact collapsible stock
+    addBox(root, 0.014, 0.014, 0.16, mats.steel, 0, 0.022, 0.16, track);
+    addBox(root, 0.036, 0.088, 0.024, mats.darkFrame, 0, 0.004, 0.24, track);
+    // Slim angular receiver & full top rail
+    addBox(root, 0.042, 0.064, 0.22, mats.gunmetal, 0, 0.024, -0.04, track);
+    addBox(root, 0.026, 0.01, 0.26, mats.steel, 0, 0.061, -0.06, track);
+    // Vented short forend + angled foregrip
+    addBox(root, 0.042, 0.044, 0.16, mats.darkFrame, 0, 0.026, -0.215, track);
+    addBox(root, 0.026, 0.056, 0.03, mats.olive, 0, -0.018, -0.205, track, -0.35);
+    // Medium precision barrel + flash hider
+    const barrel = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.011, 0.011, 0.14, 8)),
+      mats.steel,
+    );
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.032, -0.34);
+    root.add(barrel);
+    addBox(root, 0.02, 0.02, 0.034, mats.darkFrame, 0, 0.032, -0.405, track);
+
+    slideBaseZ = -0.03;
+    slideGroup.position.set(0, 0.038, slideBaseZ);
+    root.add(slideGroup);
+    addBox(slideGroup, 0.014, 0.012, 0.038, mats.steel, 0.026, 0, 0, track);
+
+    reflexGroup = buildReflexSight(root, mats, 0, 0.066, -0.02, track);
+    laserModule = buildLaserModule(root, mats, 0.028, 0.018, -0.23, track);
+    laserOriginY = 0.018;
+    laserOriginZ = -0.26;
+
+    const extTube = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.014, 0.013, 0.12, 8)),
+      mats.darkFrame,
+    );
+    extTube.rotation.x = Math.PI / 2;
+    extTube.position.set(0, 0.032, -0.46);
+    extBarrelGroup.add(extTube);
+    root.add(extBarrelGroup);
+
+    muzzleY = 0.032;
+    baseMuzzleZ = -0.43;
+    extBarrelMuzzleZ = -0.53;
+    flashScale = 1.05;
+
+    magAnchor.position.set(0, -0.06, -0.088);
+    magAnchor.rotation.x = 0.06;
+    magWellPoint.position.set(0, -0.106, -0.09);
+    magRingRotX = Math.PI / 2 + 0.06;
   } else if (weaponId === 'rifle') {
     // Balanced Assault Rifle
     addBox(root, 0.032, 0.098, 0.042, mats.darkFrame, 0, -0.048, 0.042, track, 0.22);
@@ -304,10 +491,12 @@ export function buildWeaponRig(
     addBox(root, 0.048, 0.084, 0.19, mats.wood, 0, 0.004, 0.185, track);
     // Bulky wide receiver
     addBox(root, 0.064, 0.082, 0.26, mats.gunmetal, 0, 0.026, -0.04, track);
-    // Top carry handle
-    addBox(root, 0.016, 0.03, 0.018, mats.darkFrame, 0, 0.082, -0.01, track);
-    addBox(root, 0.016, 0.03, 0.018, mats.darkFrame, 0, 0.082, -0.11, track);
-    addBox(root, 0.022, 0.016, 0.125, mats.darkFrame, 0, 0.098, -0.06, track);
+    // Top carry handle (hidden automatically when a Reflex Sight is attached)
+    hideOnSightGroup = new THREE.Group();
+    addBox(hideOnSightGroup, 0.016, 0.03, 0.018, mats.darkFrame, 0, 0.082, -0.01, track);
+    addBox(hideOnSightGroup, 0.016, 0.03, 0.018, mats.darkFrame, 0, 0.082, -0.11, track);
+    addBox(hideOnSightGroup, 0.022, 0.016, 0.125, mats.darkFrame, 0, 0.098, -0.06, track);
+    root.add(hideOnSightGroup);
     // Perforated barrel shroud
     addBox(root, 0.052, 0.056, 0.24, mats.darkFrame, 0, 0.028, -0.26, track);
     // Heavy barrel + folded bipod legs underneath
@@ -326,7 +515,7 @@ export function buildWeaponRig(
     root.add(slideGroup);
     addBox(slideGroup, 0.016, 0.014, 0.045, mats.steel, 0.038, 0, 0, track);
 
-    reflexGroup = buildReflexSight(root, mats, 0, 0.07, 0.035, track);
+    reflexGroup = buildReflexSight(root, mats, 0, 0.07, -0.04, track);
     laserModule = buildLaserModule(root, mats, 0.038, 0.024, -0.31, track);
     laserOriginY = 0.024;
     laserOriginZ = -0.34;
@@ -365,23 +554,56 @@ export function buildWeaponRig(
     // Muzzle brake
     addBox(root, 0.024, 0.024, 0.045, mats.darkFrame, 0, 0.034, -0.65, track);
 
-    // Top scope tube (mounted on twin rings)
-    addBox(root, 0.02, 0.022, 0.016, mats.darkFrame, 0, 0.056, 0.01, track);
-    addBox(root, 0.02, 0.022, 0.016, mats.darkFrame, 0, 0.056, -0.1, track);
-    const scopeTube = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.018, 0.018, 0.2, 8)),
+    // Twin scope mounting rings (always visible, enlarged for clear sight picture)
+    addBox(root, 0.03, 0.026, 0.018, mats.darkFrame, 0, 0.058, 0.02, track);
+    addBox(root, 0.03, 0.026, 0.018, mats.darkFrame, 0, 0.058, -0.11, track);
+
+    // Closed scope tube (visible before buying the Sight attachment)
+    hideOnSightGroup = new THREE.Group();
+    const closedTube = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.028, 0.028, 0.24, 12)),
       mats.darkFrame,
     );
-    scopeTube.rotation.x = Math.PI / 2;
-    scopeTube.position.set(0, 0.082, -0.05);
-    root.add(scopeTube);
+    closedTube.rotation.x = Math.PI / 2;
+    closedTube.position.set(0, 0.095, -0.045);
+    hideOnSightGroup.add(closedTube);
     const scopeLens = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.015, 0.015, 0.01, 8)),
+      track(new THREE.CylinderGeometry(0.024, 0.024, 0.01, 12)),
       mats.lensGlass,
     );
     scopeLens.rotation.x = Math.PI / 2;
-    scopeLens.position.set(0, 0.082, -0.151);
-    root.add(scopeLens);
+    scopeLens.position.set(0, 0.095, -0.166);
+    hideOnSightGroup.add(scopeLens);
+    const rearCap = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.026, 0.026, 0.012, 12)),
+      mats.gunmetal,
+    );
+    rearCap.rotation.x = Math.PI / 2;
+    rearCap.position.set(0, 0.095, 0.077);
+    hideOnSightGroup.add(rearCap);
+    root.add(hideOnSightGroup);
+
+    // Opened hollow scope with crosshair & glowing center dot (shown once Sight is bought!)
+    reflexGroup = new THREE.Group();
+    reflexGroup.visible = false;
+    const openTube = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.034, 0.034, 0.24, 16, 1, true)),
+      mats.scopeHollow,
+    );
+    openTube.rotation.x = Math.PI / 2;
+    openTube.position.set(0, 0.098, -0.045);
+    reflexGroup.add(openTube);
+    const ringGeo = track(new THREE.RingGeometry(0.032, 0.038, 16));
+    const frontBezel = new THREE.Mesh(ringGeo, mats.scopeHollow);
+    frontBezel.position.set(0, 0.098, -0.165);
+    const rearBezel = new THREE.Mesh(ringGeo, mats.scopeHollow);
+    rearBezel.position.set(0, 0.098, 0.075);
+    reflexGroup.add(frontBezel, rearBezel);
+    // Crisp glowing crosshair inside the open tube
+    addBox(reflexGroup, 0.056, 0.0018, 0.0018, mats.sightCyan, 0, 0.098, -0.08, track);
+    addBox(reflexGroup, 0.0018, 0.056, 0.0018, mats.sightCyan, 0, 0.098, -0.08, track);
+    addBox(reflexGroup, 0.005, 0.005, 0.005, mats.sightCyan, 0, 0.098, -0.08, track);
+    root.add(reflexGroup);
 
     // Reciprocating bolt handle on right side
     slideBaseZ = 0.01;
@@ -395,7 +617,6 @@ export function buildWeaponRig(
     boltKnob.position.set(0.028, -0.004, 0);
     slideGroup.add(boltKnob);
 
-    reflexGroup = buildReflexSight(root, mats, 0, 0.102, -0.02, track); // backup top rail reflex!
     laserModule = buildLaserModule(root, mats, 0, -0.018, -0.22, track);
     laserOriginY = -0.018;
     laserOriginZ = -0.25;
@@ -495,6 +716,32 @@ export function buildWeaponRig(
   muzzlePoint.position.set(0, muzzleY, baseMuzzleZ);
   root.add(muzzlePoint);
 
+  // Flashlight mounted neatly opposite laser side near front rail
+  const flashlightX = weaponId === 'pistol' ? -0.028 : -0.036;
+  const flashlightY = weaponId === 'pistol' ? -0.008 : muzzleY - 0.006;
+  const flashlightZ = baseMuzzleZ + (weaponId === 'pistol' ? 0.06 : 0.16);
+  const flashlightGroup = buildFlashlightModule(
+    root,
+    mats,
+    flashlightX,
+    flashlightY,
+    flashlightZ,
+    track,
+  );
+
+  // Tactical Bayonet mounted underneath muzzle
+  const bayonetBaseZ = baseMuzzleZ + 0.025;
+  const { group: bayonetGroup, tip: bayonetTip } = buildBayonet(
+    root,
+    mats,
+    muzzleY - 0.024,
+    bayonetBaseZ,
+    track,
+  );
+
+  // Quick-Eject Flared Mag Well collar around the magazine entry
+  const quickMagGroup = buildQuickMagWell(magAnchor, mats, track);
+
   const flashGroup = buildMuzzleFlash(root, mats, flashScale, track);
   flashGroup.position.copy(muzzlePoint.position);
 
@@ -535,7 +782,13 @@ export function buildWeaponRig(
     magWellRing,
     magWellMat,
     reflexGroup,
+    hideOnSightGroup,
     laserModule,
+    flashlightGroup,
+    bayonetGroup,
+    bayonetBaseZ,
+    bayonetTip,
+    quickMagGroup,
     flashGroup,
     laserBeam,
     laserMat,
@@ -545,6 +798,7 @@ export function buildWeaponRig(
     laserOriginZ,
     recoilKick: 0,
     slideKick: 0,
+    jabKick: 0,
     flashTimer: 0,
   };
 }
