@@ -206,26 +206,52 @@ function buildBayonet(
   const group = new THREE.Group();
   group.position.set(0, y, z);
   group.visible = false;
-  // Mount collar + crossguard
-  addBox(group, 0.024, 0.036, 0.028, mats.darkFrame, 0, 0.01, 0, track);
-  addBox(group, 0.012, 0.058, 0.01, mats.darkFrame, 0, -0.008, -0.022, track);
-  // Tapered tactical blade
-  const blade = new THREE.Mesh(
-    track(new THREE.BoxGeometry(0.007, 0.024, 0.165)),
-    mats.bladeSteel,
+
+  // Slim under-barrel rail lug + muzzle ring
+  const lug = addBox(group, 0.016, 0.014, 0.036, mats.darkFrame, 0, 0.004, 0.01, track);
+  lug.name = 'bayonetLug';
+  const muzzleRing = new THREE.Mesh(
+    track(new THREE.TorusGeometry(0.015, 0.0032, 6, 12)),
+    mats.darkFrame,
   );
-  blade.position.set(0, -0.014, -0.11);
-  group.add(blade);
-  const tipGeo = track(new THREE.ConeGeometry(0.014, 0.055, 4));
-  const tipMesh = new THREE.Mesh(tipGeo, mats.bladeSteel);
-  tipMesh.rotation.x = -Math.PI / 2;
-  tipMesh.rotation.y = Math.PI / 4;
-  tipMesh.scale.set(0.35, 1, 1.0);
-  tipMesh.position.set(0, -0.014, -0.215);
-  group.add(tipMesh);
+  muzzleRing.position.set(0, 0.024, -0.012);
+  group.add(muzzleRing);
+
+  // Compact ribbed knife handle + slim flared crossguard
+  addBox(group, 0.014, 0.018, 0.042, mats.olive, 0, -0.01, 0.01, track);
+  addBox(group, 0.018, 0.048, 0.007, mats.darkFrame, 0, 0.004, -0.014, track);
+
+  // Low-poly clip-point tactical blade (extruded 2D profile oriented vertically along -Z)
+  const bladeShape = new THREE.Shape();
+  bladeShape.moveTo(0, 0.011); // top spine at guard
+  bladeShape.lineTo(0.14, 0.011); // straight spine
+  bladeShape.lineTo(0.195, -0.002); // clipped false edge down to sharp tip
+  bladeShape.lineTo(0.155, -0.012); // belly curve back
+  bladeShape.lineTo(0.0, -0.013); // main edge base
+  bladeShape.closePath();
+
+  const bladeGeo = track(
+    new THREE.ExtrudeGeometry(bladeShape, {
+      depth: 0.0042,
+      bevelEnabled: true,
+      bevelThickness: 0.0014,
+      bevelSize: 0.0012,
+      bevelSegments: 1,
+    }),
+  );
+  bladeGeo.translate(0, 0, -0.0021);
+  // Rotate so +X (blade length) points forward along -Z
+  bladeGeo.rotateY(Math.PI / 2);
+
+  const bladeMesh = new THREE.Mesh(bladeGeo, mats.bladeSteel);
+  bladeMesh.position.set(0, -0.011, -0.018);
+  group.add(bladeMesh);
+
+  // Subtle dark fuller groove along spine for crisp silhouette read
+  addBox(group, 0.0085, 0.0042, 0.098, mats.gunmetal, 0, -0.007, -0.078, track);
 
   const tip = new THREE.Object3D();
-  tip.position.set(0, -0.014, -0.24);
+  tip.position.set(0, -0.013, -0.215);
   group.add(tip);
   parent.add(group);
   return { group, tip };

@@ -37,7 +37,7 @@ interface MagVisual {
   fillTopY: number;
   fillFullHeight: number;
   topBullet: THREE.Mesh;
-  topBulletMat: THREE.MeshLambertMaterial;
+  topBulletMat: THREE.MeshBasicMaterial;
 }
 
 export interface BeltSlotRefs {
@@ -308,9 +308,6 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
   const magBaseMat = track(
     new THREE.MeshLambertMaterial({ color: 0x1b202b, flatShading: true }),
   );
-  const magBulletMat = track(
-    new THREE.MeshLambertMaterial({ color: 0xd4a348, flatShading: true }),
-  );
 
   const getOrCreateMagVisual = (id: number, capacity: MagCapacity): MagVisual => {
     const existing = magVisuals.get(id);
@@ -322,7 +319,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
 
     const group = new THREE.Group();
     const topBulletMat = track(
-      new THREE.MeshLambertMaterial({ color: AMMO_TYPES.standard.bulletColor, flatShading: true }),
+      new THREE.MeshBasicMaterial({ color: AMMO_TYPES.standard.bulletColor }),
     );
     const topBullet = new THREE.Mesh(magBulletGeo, topBulletMat);
     topBullet.position.set(0, 0.047, -0.002);
@@ -884,8 +881,9 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         }
 
         const ratio = Math.max(0, Math.min(1, mag.ammo / Math.max(1, mag.maxAmmo)));
+        const ammoColor = AMMO_TYPES[mag.ammoType].bulletColor;
         mv.topBullet.visible = mag.ammo > 0;
-        mv.topBulletMat.color.setHex(AMMO_TYPES[mag.ammoType].bulletColor);
+        mv.topBulletMat.color.setHex(ammoColor);
         const bottomAnchorY = mv.fillTopY - mv.fillFullHeight;
         if (mag.ammo <= 0) {
           mv.fillBar.scale.y = 0.08;
@@ -895,9 +893,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           const sy = Math.max(0.08, ratio);
           mv.fillBar.scale.y = sy;
           mv.fillBar.position.y = bottomAnchorY + mv.fillFullHeight * sy * 0.5;
-          mv.fillMat.color.setHex(
-            ratio > 0.5 ? 0x34d399 : ratio > 0.25 ? 0xfbbf24 : 0xef4444,
-          );
+          mv.fillMat.color.setHex(ammoColor);
         }
       }
     },

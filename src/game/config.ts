@@ -354,7 +354,7 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     price: 0,
     crateRounds: 0,
     rarity: 'common',
-    bulletColor: 0xd4a348,
+    bulletColor: 0xfacc15,
     tracerColor: 0xffe999,
     crateColor: 0x4a5b3c,
   },
@@ -366,8 +366,8 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     price: 1,
     crateRounds: 200,
     rarity: 'rare',
-    bulletColor: 0xff6b24,
-    tracerColor: 0xff8533,
+    bulletColor: 0xff3b30,
+    tracerColor: 0xff5a36,
     crateColor: 0x7c2d12,
   },
   ap: {
@@ -378,8 +378,8 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     price: 1,
     crateRounds: 200,
     rarity: 'veryRare',
-    bulletColor: 0xe2e8f0,
-    tracerColor: 0xf1f5f9,
+    bulletColor: 0xf1f5f9,
+    tracerColor: 0xf8fafc,
     crateColor: 0x334155,
   },
   shock: {
@@ -390,14 +390,14 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     price: 1,
     crateRounds: 200,
     rarity: 'rare',
-    bulletColor: 0x38bdf8,
-    tracerColor: 0x7dd3fc,
+    bulletColor: 0x00d9ff,
+    tracerColor: 0x38bdf8,
     crateColor: 0x0c4a6e,
   },
 };
 
 export const SPEED_LOADER_RATES = [3.0, 5.0, 7.5, 10.0] as const;
-export const BARBED_RAIL_DAMAGE = [0, 3, 6, 10] as const;
+export const BARBED_RAIL_DAMAGE = [0, 4, 9] as const;
 
 export type UpgradeId =
   | 'repair'
@@ -480,7 +480,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     description: 'Thorns DMG Left (-X)',
     baseCost: 1,
     costMultiplier: 1.0,
-    maxLevel: 3,
+    maxLevel: 2,
     rarity: 'rare',
   },
   rightBarbed: {
@@ -489,7 +489,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     description: 'Thorns DMG Right (+X)',
     baseCost: 1,
     costMultiplier: 1.0,
-    maxLevel: 3,
+    maxLevel: 2,
     rarity: 'rare',
   },
 };

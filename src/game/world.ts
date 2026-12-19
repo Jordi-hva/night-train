@@ -34,7 +34,8 @@ export type WorldInteractAction =
   | 'offer:1'
   | 'offer:2'
   | 'offer:3'
-  | 'crushScrap';
+  | 'crushScrap'
+  | 'restart';
 
 interface ScrollEntry {
   x: number;
@@ -69,8 +70,12 @@ export interface WorldController {
     highlighted: boolean,
     refilling: boolean,
     type?: AmmoTypeId,
+    quickHighlight?: boolean,
   ) => void;
   setScrapHighlight: (highlighted: boolean, hasMagInTray: boolean) => void;
+  showGameOverPanel: (state: GameState, camera: THREE.Camera) => void;
+  hideGameOverPanel: () => void;
+  getGameOverInteractables: () => THREE.Object3D[];
   triggerTruckArrival: (side: ZombieSide, autoOpen: boolean) => void;
   openTruckShop: (fallbackSide: ZombieSide) => void;
   triggerTruckDeparture: () => void;
@@ -294,11 +299,13 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const sideKickGeo = trackDisposable(
     new THREE.BoxGeometry(0.08, 0.18, CART_CONFIG.length),
   );
+  const sideTopRailHeight = 0.07;
   const sideTopRailGeo = trackDisposable(
-    new THREE.BoxGeometry(0.07, 0.07, CART_CONFIG.length),
+    new THREE.BoxGeometry(0.07, sideTopRailHeight, CART_CONFIG.length),
   );
+  const sideStanchionHeight = CART_CONFIG.railHeight - sideTopRailHeight;
   const sideStanchionGeo = trackDisposable(
-    new THREE.BoxGeometry(0.07, CART_CONFIG.railHeight, 0.07),
+    new THREE.BoxGeometry(0.07, sideStanchionHeight, 0.07),
   );
 
   for (const sx of [-halfW + 0.04, halfW - 0.04]) {
@@ -307,68 +314,114 @@ export function createWorld(scene: THREE.Scene): WorldController {
     cartGroup.add(kick);
 
     const topRail = new THREE.Mesh(sideTopRailGeo, railBarMat);
-    topRail.position.set(sx, deckY + CART_CONFIG.railHeight - 0.035, 0);
+    topRail.position.set(sx, deckY + CART_CONFIG.railHeight - sideTopRailHeight * 0.5, 0);
     cartGroup.add(topRail);
 
     for (const sz of [-halfL + 0.08, -0.6, 0.6, halfL - 0.08]) {
       const post = new THREE.Mesh(sideStanchionGeo, trimMat);
-      post.position.set(sx, deckY + CART_CONFIG.railHeight * 0.5, sz);
+      post.position.set(sx, deckY + sideStanchionHeight * 0.5, sz);
       cartGroup.add(post);
     }
   }
 
-  // Barbed Rail Spike Tiers (left -X and right +X guardrails, Lv 1-3)
+  // Barbed Rail Spike Tiers (left -X and right +X, 2 solidly anchored levels)
   const spikeSteelMat = makeLambert(0x94a3b8);
   const spikeDarkMat = makeLambert(0x475569);
-  const spikeGeo = trackDisposable(new THREE.ConeGeometry(0.032, 0.16, 4));
-  const barbedBarGeo = trackDisposable(
-    new THREE.BoxGeometry(0.04, 0.04, CART_CONFIG.length - 0.2),
+  const railSpikeLen = 0.22;
+  const floorSpikeLen = 0.36;
+  const railSpikeGeo = trackDisposable(new THREE.ConeGeometry(0.032, railSpikeLen, 4));
+  const floorSpikeGeo = trackDisposable(new THREE.ConeGeometry(0.044, floorSpikeLen, 4));
+  const railStripGeo = trackDisposable(
+    new THREE.BoxGeometry(0.038, 0.068, CART_CONFIG.length - 0.14),
   );
+  const floorBracketGeo = trackDisposable(
+    new THREE.BoxGeometry(0.072, 0.12, CART_CONFIG.length - 0.14),
+  );
+
+  // Helper: pivot sits directly on the bar face so spike base embeds slightly inside (zero floating!)
+  const addAnchoredSpike = (
+    parent: THREE.Object3D,
+    geo: THREE.ConeGeometry,
+    len: number,
+    px: number,
+    py: number,
+    pz: number,
+    rotZ: number,
+  ) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(px, py, pz);
+    pivot.rotation.z = rotZ;
+    const cone = new THREE.Mesh(geo, spikeSteelMat);
+    cone.position.y = len * 0.42; // base sits inside mounting bar
+    pivot.add(cone);
+    parent.add(pivot);
+  };
+
   const buildBarbedRailSide = (sideSign: -1 | 1): THREE.Group[] => {
-    const railX = sideSign * (halfW + 0.04);
-    const levels: THREE.Group[] = [];
-    for (let lvl = 1; lvl <= 3; lvl++) {
-      const g = new THREE.Group();
-      g.visible = false;
-      const bar = new THREE.Mesh(barbedBarGeo, spikeDarkMat);
-      bar.position.set(railX, deckY + CART_CONFIG.railHeight - 0.08, 0);
-      g.add(bar);
-      const count = lvl === 1 ? 6 : lvl === 2 ? 10 : 14;
-      for (let i = 0; i < count; i++) {
-        const z = -1.45 + (i / (count - 1)) * 2.9;
-        const sp = new THREE.Mesh(spikeGeo, spikeSteelMat);
-        sp.rotation.z = sideSign * -Math.PI * 0.42;
-        sp.position.set(
-          railX + sideSign * 0.08,
-          deckY + CART_CONFIG.railHeight - 0.06,
-          z,
-        );
-        g.add(sp);
-        if (lvl >= 2) {
-          const sp2 = new THREE.Mesh(spikeGeo, spikeSteelMat);
-          sp2.rotation.z = sideSign * -Math.PI * 0.6;
-          sp2.position.set(
-            railX + sideSign * 0.075,
-            deckY + CART_CONFIG.railHeight - 0.28,
-            z + 0.08,
-          );
-          g.add(sp2);
-        }
-        if (lvl >= 3) {
-          const sp3 = new THREE.Mesh(spikeGeo, spikeSteelMat);
-          sp3.rotation.z = sideSign * -Math.PI * 0.24;
-          sp3.position.set(
-            railX + sideSign * 0.05,
-            deckY + CART_CONFIG.railHeight + 0.08,
-            z,
-          );
-          g.add(sp3);
-        }
-      }
-      cartGroup.add(g);
-      levels.push(g);
+    // Side top rail outer face is at sideSign * (halfW - 0.005), y = deckY + railHeight - 0.035
+    const railFaceX = sideSign * (halfW - 0.005);
+    const railY = deckY + CART_CONFIG.railHeight - 0.035;
+    // Side kickboard outer face is at sideSign * halfW, resting on deckY
+    const floorFaceX = sideSign * halfW;
+    const floorY = deckY + 0.075;
+
+    const lv1 = new THREE.Group();
+    lv1.visible = false;
+    const railStrip = new THREE.Mesh(railStripGeo, spikeDarkMat);
+    railStrip.position.set(railFaceX + sideSign * 0.012, railY, 0);
+    lv1.add(railStrip);
+    const railCount = 9;
+    for (let i = 0; i < railCount; i++) {
+      const z = -1.48 + (i / (railCount - 1)) * 2.96;
+      addAnchoredSpike(
+        lv1,
+        railSpikeGeo,
+        railSpikeLen,
+        railFaceX + sideSign * 0.018,
+        railY,
+        z,
+        sideSign * -Math.PI * 0.42,
+      );
     }
-    return levels;
+
+    const lv2 = new THREE.Group();
+    lv2.visible = false;
+    // Reuse identical top-rail strip + spikes on Level 2
+    const railStrip2 = new THREE.Mesh(railStripGeo, spikeDarkMat);
+    railStrip2.position.set(railFaceX + sideSign * 0.012, railY, 0);
+    lv2.add(railStrip2);
+    for (let i = 0; i < railCount; i++) {
+      const z = -1.48 + (i / (railCount - 1)) * 2.96;
+      addAnchoredSpike(
+        lv2,
+        railSpikeGeo,
+        railSpikeLen,
+        railFaceX + sideSign * 0.018,
+        railY,
+        z,
+        sideSign * -Math.PI * 0.42,
+      );
+    }
+    // Level 2 floor bracket bolted flush to cart deck edge + longer outward/upward spikes
+    const floorBracket = new THREE.Mesh(floorBracketGeo, spikeDarkMat);
+    floorBracket.position.set(floorFaceX + sideSign * 0.02, deckY + 0.06, 0);
+    lv2.add(floorBracket);
+    const floorCount = 8;
+    for (let i = 0; i < floorCount; i++) {
+      const z = -1.36 + (i / (floorCount - 1)) * 2.72;
+      addAnchoredSpike(
+        lv2,
+        floorSpikeGeo,
+        floorSpikeLen,
+        floorFaceX + sideSign * 0.032,
+        floorY,
+        z,
+        sideSign * -Math.PI * 0.36,
+      );
+    }
+
+    cartGroup.add(lv1, lv2);
+    return [lv1, lv2];
   };
   const leftBarbedTiers = buildBarbedRailSide(-1);
   const rightBarbedTiers = buildBarbedRailSide(1);
@@ -1108,6 +1161,93 @@ export function createWorld(scene: THREE.Scene): WorldController {
     });
   }
 
+  // --- VR Game Over ("DERAILED") 3D Panel (visible right inside WebXR headset) ---
+  const gameOverGroup = new THREE.Group();
+  gameOverGroup.visible = false;
+  gameOverGroup.renderOrder = 30;
+  scene.add(gameOverGroup);
+
+  const goCanvas = document.createElement('canvas');
+  goCanvas.width = 640;
+  goCanvas.height = 400;
+  const goCtx = goCanvas.getContext('2d')!;
+  const goTex = trackDisposable(new THREE.CanvasTexture(goCanvas));
+  goTex.colorSpace = THREE.SRGBColorSpace;
+  const goPanelMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      map: goTex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  const goPanel = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(1.18, 0.74)),
+    goPanelMat,
+  );
+  goPanel.renderOrder = 30;
+  gameOverGroup.add(goPanel);
+
+  const retryHitbox = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(0.62, 0.19)),
+    trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+  );
+  retryHitbox.position.set(0, -0.22, 0.02);
+  retryHitbox.userData.interactAction = 'restart' satisfies WorldInteractAction;
+  gameOverGroup.add(retryHitbox);
+  const gameOverInteractables: THREE.Object3D[] = [retryHitbox];
+
+  const drawGameOverPanel = (state: GameState, retryHovered: boolean) => {
+    goCtx.clearRect(0, 0, 640, 400);
+    goCtx.fillStyle = 'rgba(12, 10, 18, 0.94)';
+    goCtx.fillRect(0, 0, 640, 400);
+    goCtx.strokeStyle = '#ef4444';
+    goCtx.lineWidth = 10;
+    goCtx.strokeRect(5, 5, 630, 390);
+
+    goCtx.textAlign = 'center';
+    goCtx.fillStyle = '#f87171';
+    goCtx.font = 'bold 64px sans-serif';
+    goCtx.fillText('DERAILED', 320, 88);
+
+    goCtx.fillStyle = '#cbd5e1';
+    goCtx.font = '24px sans-serif';
+    goCtx.fillText(`Reached Wave ${state.wave}`, 320, 134);
+
+    // 3 Stat boxes
+    const stats = [
+      { label: 'KILLS', val: `${state.kills}`, x: 140, color: '#f8fafc' },
+      { label: 'HEADSHOTS', val: `${state.headshots}`, x: 320, color: '#fbbf24' },
+      { label: 'CASH', val: `$${state.cash}`, x: 500, color: '#34d399' },
+    ];
+    for (const st of stats) {
+      goCtx.fillStyle = '#1e293b';
+      goCtx.fillRect(st.x - 76, 162, 152, 82);
+      goCtx.fillStyle = '#94a3b8';
+      goCtx.font = 'bold 17px monospace';
+      goCtx.fillText(st.label, st.x, 190);
+      goCtx.fillStyle = st.color;
+      goCtx.font = 'bold 34px monospace';
+      goCtx.fillText(st.val, st.x, 230);
+    }
+
+    // High-contrast Retry button
+    goCtx.fillStyle = retryHovered ? '#f87171' : '#dc2626';
+    goCtx.fillRect(160, 278, 320, 82);
+    goCtx.strokeStyle = '#fecaca';
+    goCtx.lineWidth = retryHovered ? 8 : 4;
+    goCtx.strokeRect(160, 278, 320, 82);
+    goCtx.fillStyle = '#ffffff';
+    goCtx.font = 'bold 36px sans-serif';
+    goCtx.fillText('PLAY AGAIN', 320, 331);
+    goTex.needsUpdate = true;
+  };
+
+  let lastGameOverHover = false;
+  let lastGameOverState: GameState | null = null;
+  const _goCamPos = new THREE.Vector3();
+  const _goCamDir = new THREE.Vector3();
+
   let hoveredObject: THREE.Object3D | null = null;
   let lastShopKey = '';
   let lastScrapSig = '';
@@ -1485,11 +1625,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
       highlighted: boolean,
       refilling: boolean,
       type: AmmoTypeId = 'standard',
+      quickHighlight = false,
     ) {
       const r = ammoRings[type];
       if (!r) return;
-      r.mesh.visible = highlighted || refilling;
-      if (refilling) {
+      r.mesh.visible = highlighted || refilling || quickHighlight;
+      if (quickHighlight) {
+        r.mat.color.setHex(0x38bdf8);
+        r.mat.opacity = 0.96;
+      } else if (refilling) {
         r.mat.color.setHex(0x34d399);
         r.mat.opacity = 0.92;
       } else if (highlighted) {
@@ -1506,6 +1650,30 @@ export function createWorld(scene: THREE.Scene): WorldController {
         scrapRingMat.color.setHex(0xfca5a5);
         scrapRingMat.opacity = 0.72;
       }
+    },
+    showGameOverPanel(state: GameState, camera: THREE.Camera) {
+      lastGameOverState = state;
+      camera.getWorldPosition(_goCamPos);
+      camera.getWorldDirection(_goCamDir);
+      _goCamDir.y = 0;
+      if (_goCamDir.lengthSq() < 0.001) _goCamDir.set(0, 0, -1);
+      _goCamDir.normalize();
+      gameOverGroup.position.set(
+        _goCamPos.x + _goCamDir.x * 1.48,
+        Math.max(CART_CONFIG.deckY + 1.15, _goCamPos.y - 0.04),
+        _goCamPos.z + _goCamDir.z * 1.48,
+      );
+      gameOverGroup.lookAt(_goCamPos.x, gameOverGroup.position.y, _goCamPos.z);
+      gameOverGroup.visible = true;
+      lastGameOverHover = false;
+      drawGameOverPanel(state, false);
+    },
+    hideGameOverPanel() {
+      gameOverGroup.visible = false;
+      lastGameOverState = null;
+    },
+    getGameOverInteractables() {
+      return gameOverInteractables;
     },
     triggerTruckArrival(side: ZombieSide, autoOpen: boolean) {
       applyTruckSide(side);
@@ -1586,6 +1754,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
       const leverHovered = obj === leverHitbox;
       leverHandleMat.color.setHex(leverHovered ? 0xff5b4a : COLORS.throttleRed);
+      const retryHovered = obj === retryHitbox;
+      if (gameOverGroup.visible && lastGameOverState && retryHovered !== lastGameOverHover) {
+        lastGameOverHover = retryHovered;
+        drawGameOverPanel(lastGameOverState, retryHovered);
+      }
     },
     getInteractPrompt,
     refreshShopBoard(state: GameState) {
@@ -1633,9 +1806,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
         speedLoaderCoils[i].visible = i < speedLvl;
       }
 
-      // Sync Barbed Rail spike tiers on left & right guardrails
-      const leftBarbedLvl = Math.min(3, state.upgrades.leftBarbed);
-      const rightBarbedLvl = Math.min(3, state.upgrades.rightBarbed);
+      // Sync Barbed Rail spike tiers on left & right guardrails (2 grounded levels)
+      const leftBarbedLvl = Math.min(2, state.upgrades.leftBarbed);
+      const rightBarbedLvl = Math.min(2, state.upgrades.rightBarbed);
       for (let i = 0; i < leftBarbedTiers.length; i++) {
         leftBarbedTiers[i].visible = i === leftBarbedLvl - 1;
       }

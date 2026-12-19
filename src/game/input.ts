@@ -288,8 +288,8 @@ export function createInputManager(
     if (!state.inVR) return;
     const hand = getHandForController(controller);
 
-    if (state.phase === 'shop') {
-      // Match the exact hand-attached yellow shop pointing line
+    if (state.phase === 'shop' || state.phase === 'gameover') {
+      // Match the exact hand-attached yellow pointing line
       getControllerHandRay(controller, _origin, _dir);
       if (tryInteractFromRay(_origin, _dir, hand)) {
         return;
@@ -450,8 +450,8 @@ export function createInputManager(
           }
         }
 
-        // Yellow shop pointing lines stay attached directly to hands (works even when weapons are holstered!)
-        if (state.phase === 'shop') {
+        // Yellow pointing lines stay attached directly to hands in shop & gameover (works even when weapons are holstered!)
+        if (state.phase === 'shop' || state.phase === 'gameover') {
           let hovered: THREE.Object3D | null = null;
           for (const hand of ['hand-left', 'hand-right'] as const) {
             const ctrl = hand === 'hand-left' ? leftController : rightController;

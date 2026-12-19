@@ -21,6 +21,8 @@ interface ZombieRig {
   shirtMat: THREE.MeshLambertMaterial;
   pantsMat: THREE.MeshLambertMaterial;
   headMat: THREE.MeshLambertMaterial;
+  flameGroup: THREE.Group;
+  flameTongues: THREE.Mesh[];
   baseSkinColor: number;
   baseShirtColor: number;
   basePantsColor: number;
@@ -43,6 +45,7 @@ export interface ZombieManager {
     state: GameState,
     onCartAttacked: (damage: number, zombie: ZombieData) => void,
     onBurnKill?: (zombie: ZombieData) => void,
+    onBurnTick?: (zombie: ZombieData, damage: number) => void,
   ) => void;
   clearAll: (state: GameState) => void;
   dispose: () => void;
@@ -54,12 +57,24 @@ const SHARED_GEO = {
   eyeStrip: new THREE.BoxGeometry(0.1, 0.06, 0.04),
   arm: new THREE.BoxGeometry(0.18, 0.6, 0.18),
   leg: new THREE.BoxGeometry(0.22, 0.62, 0.24),
+  flameOuter: new THREE.ConeGeometry(0.18, 0.62, 4),
+  flameInner: new THREE.ConeGeometry(0.11, 0.42, 4),
 };
 
 export function createZombieManager(scene: THREE.Scene): ZombieManager {
   const rigs = new Map<number, ZombieRig>();
   const hitTargets: THREE.Object3D[] = [];
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff5a36 });
+  const flameOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xff4512,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const flameInnerMat = new THREE.MeshBasicMaterial({
+    color: 0xffd026,
+    transparent: true,
+    opacity: 0.94,
+  });
 
   const rebuildHitTargets = () => {
     hitTargets.length = 0;
@@ -141,6 +156,21 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
     headMesh.add(leftEye, rightEye);
     root.add(headMesh);
 
+    // Lightweight stylized low-poly flame tongues (shared geo/mats, zero dynamic lights)
+    const flameGroup = new THREE.Group();
+    flameGroup.visible = false;
+    const f1 = new THREE.Mesh(SHARED_GEO.flameOuter, flameOuterMat);
+    f1.position.set(-0.18, 1.38, 0.04);
+    const f2 = new THREE.Mesh(SHARED_GEO.flameOuter, flameOuterMat);
+    f2.position.set(0.18, 1.34, -0.04);
+    const f3 = new THREE.Mesh(SHARED_GEO.flameInner, flameInnerMat);
+    f3.position.set(0, 1.92, 0.02);
+    const f4 = new THREE.Mesh(SHARED_GEO.flameInner, flameInnerMat);
+    f4.position.set(0.02, 1.24, 0.2);
+    flameGroup.add(f1, f2, f3, f4);
+    const flameTongues = [f1, f2, f3, f4];
+    root.add(flameGroup);
+
     scene.add(root);
     return {
       root,
@@ -154,6 +184,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       shirtMat,
       pantsMat,
       headMat,
+      flameGroup,
+      flameTongues,
       baseSkinColor: cfg.skinColor,
       baseShirtColor: cfg.shirtColor,
       basePantsColor: cfg.pantsColor,
@@ -274,7 +306,9 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       state: GameState,
       onCartAttacked: (damage: number, zombie: ZombieData) => void,
       onBurnKill?: (zombie: ZombieData) => void,
+      onBurnTick?: (zombie: ZombieData, damage: number) => void,
     ) {
+      const burnClock = performance.now() * 0.016;
       for (let i = state.zombies.length - 1; i >= 0; i--) {
         const z = state.zombies[i];
         const rig = rigs.get(z.id);
@@ -289,8 +323,10 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             z.burnTickTimer -= dt;
             if (z.burnTickTimer <= 0) {
               z.burnTickTimer = 0.5;
-              z.hp -= 1.25;
+              const burnDmg = 1.25;
+              z.hp -= burnDmg;
               z.hitFlashTimer = 0.06;
+              onBurnTick?.(z, burnDmg);
               if (z.hp <= 0) {
                 z.hp = 0;
                 z.state = 'dying';
@@ -305,6 +341,20 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 onBurnKill?.(z);
               }
             }
+          }
+        }
+
+        const isBurning = z.burnTimer > 0 && z.state !== 'dying';
+        rig.flameGroup.visible = isBurning;
+        if (isBurning) {
+          for (let f = 0; f < rig.flameTongues.length; f++) {
+            const tongue = rig.flameTongues[f];
+            const phase = burnClock + z.id * 1.9 + f * 2.1;
+            const sy = 0.78 + Math.abs(Math.sin(phase)) * 0.68;
+            const sxz = 0.85 + Math.sin(phase * 1.3) * 0.18;
+            tongue.scale.set(sxz, sy, sxz);
+            tongue.rotation.y = Math.sin(phase * 0.7) * 0.45;
+            tongue.rotation.z = Math.cos(phase * 1.1) * 0.16;
           }
         }
 
@@ -425,7 +475,11 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       SHARED_GEO.eyeStrip.dispose();
       SHARED_GEO.arm.dispose();
       SHARED_GEO.leg.dispose();
+      SHARED_GEO.flameOuter.dispose();
+      SHARED_GEO.flameInner.dispose();
       eyeMat.dispose();
+      flameOuterMat.dispose();
+      flameInnerMat.dispose();
     },
   };
 }

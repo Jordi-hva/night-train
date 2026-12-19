@@ -536,6 +536,34 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     });
   }
 
+  const pickWeighted = (list: WeightedCandidate[]): WeightedCandidate => {
+    let totalWeight = 0;
+    for (let i = 0; i < list.length; i++) {
+      totalWeight += list[i].weight;
+    }
+    let roll = Math.random() * totalWeight;
+    for (let i = 0; i < list.length; i++) {
+      roll -= list[i].weight;
+      if (roll <= 0) return list[i];
+    }
+    return list[list.length - 1];
+  };
+
+  // Guarantee an unowned weapon offer whenever the player still only has 1 gun
+  if (state.guns.length === 1 && offers.length < 4) {
+    const unownedWeapons = candidates.filter(
+      (c) => c.offer.kind === 'weapon' && !ownedWeapons.has(c.offer.weaponId),
+    );
+    if (unownedWeapons.length > 0) {
+      const chosen = pickWeighted(unownedWeapons);
+      offers.push(chosen.offer);
+      const removeIdx = candidates.indexOf(chosen);
+      if (removeIdx >= 0) {
+        candidates.splice(removeIdx, 1);
+      }
+    }
+  }
+
   let magCount = 0;
   while (offers.length < 4 && candidates.length > 0) {
     const eligible = candidates.filter(
@@ -543,21 +571,7 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     );
     if (eligible.length === 0) break;
 
-    let totalWeight = 0;
-    for (let i = 0; i < eligible.length; i++) {
-      totalWeight += eligible[i].weight;
-    }
-
-    let roll = Math.random() * totalWeight;
-    let chosen = eligible[eligible.length - 1];
-    for (let i = 0; i < eligible.length; i++) {
-      roll -= eligible[i].weight;
-      if (roll <= 0) {
-        chosen = eligible[i];
-        break;
-      }
-    }
-
+    const chosen = pickWeighted(eligible);
     offers.push(chosen.offer);
     if (chosen.offer.kind === 'magazine') {
       magCount += 1;
