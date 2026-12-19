@@ -29,7 +29,7 @@ export type BeltMagSlot = 'belt-0' | 'belt-1' | 'belt-2';
 export type HolsterSlot = 'holster-left' | 'holster-right';
 export type HandSide = 'hand-left' | 'hand-right';
 
-export type GunLocation = HandSide | HolsterSlot;
+export type GunLocation = HandSide | HolsterSlot | 'scrap';
 export type MagLocation =
   | HandSide
   | BeltMagSlot
@@ -201,7 +201,7 @@ export function createInitialLoadout(): {
   magazines: MagazineData[];
   nextMagId: number;
 } {
-  const clipSize: MagCapacity = 20;
+  const clipSize: MagCapacity = 10;
   return {
     guns: [
       {
@@ -343,6 +343,10 @@ export function getGunInHand(state: GameState, hand: HandSide): GunData | undefi
 
 export function getGunInHolster(state: GameState, slot: HolsterSlot): GunData | undefined {
   return state.guns.find((g) => g.location === slot);
+}
+
+export function getGunAtLocation(state: GameState, loc: GunLocation): GunData | undefined {
+  return state.guns.find((g) => g.location === loc);
 }
 
 export function getFirstFreeHolster(state: GameState): HolsterSlot | null {

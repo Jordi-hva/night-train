@@ -20,6 +20,7 @@ import {
   GameState,
   ShopOffer,
   ZombieSide,
+  getGunAtLocation,
   getLanternFogScale,
   getMagAtLocation,
   getOfferCost,
@@ -741,7 +742,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
   let lastDashSig = '';
   const drawDashboard = (state: GameState) => {
     const cartRatio = Math.max(0, Math.min(1, state.cartHp / Math.max(1, state.maxCartHp)));
-    const playerRatio = Math.max(0, Math.min(1, state.playerHp / Math.max(1, state.maxPlayerHp)));
     const remainingAlive = state.zombies.filter((z) => z.state !== 'dying').length;
     const leftTotal =
       remainingAlive + Math.max(0, state.waveTotalZombies - state.waveSpawnedZombies);
@@ -752,11 +752,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
     dashCtx.lineWidth = 8;
     dashCtx.strokeRect(4, 4, 504, 272);
 
-    // Header row: WAVE | CASH
+    // Header row: WAVE | STATUS | CASH
     dashCtx.textAlign = 'left';
     dashCtx.fillStyle = '#94a3b8';
-    dashCtx.font = 'bold 20px monospace';
-    dashCtx.fillText(`WAVE ${state.wave}`, 24, 38);
+    dashCtx.font = 'bold 22px monospace';
+    dashCtx.fillText(`WAVE ${state.wave}`, 24, 42);
     dashCtx.fillStyle = state.phase === 'wave' ? '#fbbf24' : '#34d399';
     dashCtx.fillText(
       state.phase === 'wave'
@@ -766,44 +766,29 @@ export function createWorld(scene: THREE.Scene): WorldController {
           : state.phase === 'driving'
             ? 'MOVING'
             : '',
-      142,
-      38,
+      148,
+      42,
     );
     dashCtx.textAlign = 'right';
     dashCtx.fillStyle = '#34d399';
-    dashCtx.font = 'bold 28px monospace';
-    dashCtx.fillText(`$${state.cash}`, 488, 40);
+    dashCtx.font = 'bold 30px monospace';
+    dashCtx.fillText(`$${state.cash}`, 488, 44);
 
-    // CART HP Bar
+    // CART HULL HP Bar (centered cleanly without player HP bar)
     dashCtx.textAlign = 'left';
     dashCtx.fillStyle = '#cbd5e1';
-    dashCtx.font = 'bold 20px sans-serif';
-    dashCtx.fillText('CART HULL', 24, 78);
+    dashCtx.font = 'bold 22px sans-serif';
+    dashCtx.fillText('CART HULL', 24, 102);
     dashCtx.textAlign = 'right';
     dashCtx.fillStyle = '#f8fafc';
-    dashCtx.font = 'bold 20px monospace';
-    dashCtx.fillText(`${Math.ceil(state.cartHp)}/${state.maxCartHp}`, 488, 78);
+    dashCtx.font = 'bold 24px monospace';
+    dashCtx.fillText(`${Math.ceil(state.cartHp)}/${state.maxCartHp}`, 488, 102);
 
     dashCtx.fillStyle = '#1e293b';
-    dashCtx.fillRect(24, 90, 464, 34);
+    dashCtx.fillRect(24, 118, 464, 50);
     dashCtx.fillStyle =
       cartRatio > 0.5 ? '#22c55e' : cartRatio > 0.25 ? '#f59e0b' : '#ef4444';
-    dashCtx.fillRect(26, 92, Math.max(0, 460 * cartRatio), 30);
-
-    // PLAYER HP Bar
-    dashCtx.textAlign = 'left';
-    dashCtx.fillStyle = '#94a3b8';
-    dashCtx.font = 'bold 18px sans-serif';
-    dashCtx.fillText('PLAYER', 24, 156);
-    dashCtx.textAlign = 'right';
-    dashCtx.fillStyle = '#e2e8f0';
-    dashCtx.font = 'bold 18px monospace';
-    dashCtx.fillText(`${Math.ceil(state.playerHp)}/${state.maxPlayerHp}`, 488, 156);
-
-    dashCtx.fillStyle = '#1e293b';
-    dashCtx.fillRect(24, 166, 464, 24);
-    dashCtx.fillStyle = '#38bdf8';
-    dashCtx.fillRect(26, 168, Math.max(0, 460 * playerRatio), 20);
+    dashCtx.fillRect(26, 120, Math.max(0, 460 * cartRatio), 46);
 
     // OVERDRIVE Lamp Bar
     const odReady = state.phase === 'wave' && state.overdriveCooldownWaves === 0;
@@ -814,21 +799,21 @@ export function createWorld(scene: THREE.Scene): WorldController {
       : inShopNow
         ? '#065f46'
         : '#1e293b';
-    dashCtx.fillRect(24, 208, 464, 48);
+    dashCtx.fillRect(24, 200, 464, 54);
     dashCtx.strokeStyle = odReady
       ? '#f97316'
       : inShopNow
         ? '#34d399'
         : '#475569';
     dashCtx.lineWidth = 4;
-    dashCtx.strokeRect(24, 208, 464, 48);
+    dashCtx.strokeRect(24, 200, 464, 54);
     dashCtx.textAlign = 'center';
     dashCtx.fillStyle = odReady
       ? '#ffedd5'
       : inShopNow
         ? '#d1fae5'
         : '#64748b';
-    dashCtx.font = 'bold 21px monospace';
+    dashCtx.font = 'bold 22px monospace';
     dashCtx.fillText(
       odReady
         ? 'LEVER: OVERDRIVE READY'
@@ -838,7 +823,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
             ? 'PULL LEVER: NEXT WAVE'
             : 'ENGINE RUNNING',
       256,
-      239,
+      235,
     );
     dashTex.needsUpdate = true;
   };
@@ -1643,17 +1628,30 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
   const drawCrushSign = (state: GameState) => {
     const scrapMag = getMagAtLocation(state, 'scrap');
+    const scrapGun = getGunAtLocation(state, 'scrap');
+    const isLastGun = Boolean(scrapGun) && state.guns.length <= 1;
+    const hasCrushable = Boolean(scrapMag) || (Boolean(scrapGun) && !isLastGun);
     const crushHovered = hoveredObject === crushHitbox;
-    crushCtx.fillStyle = scrapMag
+    crushCtx.fillStyle = hasCrushable
       ? crushHovered
         ? '#dc2626'
         : '#991b1b'
-      : '#1e293b';
+      : isLastGun
+        ? '#3f2e17'
+        : '#1e293b';
     crushCtx.fillRect(0, 0, crushCanvas.width, crushCanvas.height);
-    crushCtx.strokeStyle = scrapMag ? '#fca5a5' : '#475569';
+    crushCtx.strokeStyle = hasCrushable
+      ? '#fca5a5'
+      : isLastGun
+        ? '#f59e0b'
+        : '#475569';
     crushCtx.lineWidth = 6;
     crushCtx.strokeRect(3, 3, crushCanvas.width - 6, crushCanvas.height - 6);
-    crushCtx.fillStyle = scrapMag ? '#ffffff' : '#94a3b8';
+    crushCtx.fillStyle = hasCrushable
+      ? '#ffffff'
+      : isLastGun
+        ? '#fde68a'
+        : '#94a3b8';
     crushCtx.font = 'bold 28px sans-serif';
     crushCtx.textAlign = 'center';
     if (scrapMag) {
@@ -1662,14 +1660,26 @@ export function createWorld(scene: THREE.Scene): WorldController {
       crushCtx.fillStyle = '#fde047';
       crushCtx.font = 'bold 24px monospace';
       crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
+    } else if (scrapGun) {
+      if (isLastGun) {
+        crushCtx.fillText('KEEP 1 GUN', crushCanvas.width / 2, 42);
+        crushCtx.font = '18px sans-serif';
+        crushCtx.fillText('Cannot scrap last', crushCanvas.width / 2, 74);
+      } else {
+        const refund = WEAPONS[scrapGun.weaponId].scrapRefund;
+        crushCtx.fillText('CRUSH GUN', crushCanvas.width / 2, 42);
+        crushCtx.fillStyle = '#fde047';
+        crushCtx.font = 'bold 24px monospace';
+        crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
+      }
     } else {
       crushCtx.fillText('SCRAP TRAY', crushCanvas.width / 2, 42);
       crushCtx.font = '18px sans-serif';
-      crushCtx.fillText('Drop clip here', crushCanvas.width / 2, 74);
+      crushCtx.fillText('Drop gun or clip', crushCanvas.width / 2, 74);
     }
     crushTex.needsUpdate = true;
     crushCapMat.color.setHex(
-      scrapMag ? (crushHovered ? 0xff4d4d : 0xdc2626) : 0x5c2626,
+      hasCrushable ? (crushHovered ? 0xff4d4d : 0xdc2626) : 0x5c2626,
     );
   };
 
@@ -1715,9 +1725,17 @@ export function createWorld(scene: THREE.Scene): WorldController {
     }
     if (action === 'crushScrap') {
       const scrapMag = getMagAtLocation(state, 'scrap');
-      if (!scrapMag) return 'Drop a clip onto the Scrap Tray first';
-      const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
-      return `Crush ${scrapMag.maxAmmo}-Rd Clip for +$${refund} [Trigger / E / Click]`;
+      const scrapGun = getGunAtLocation(state, 'scrap');
+      if (scrapMag) {
+        const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
+        return `Crush ${scrapMag.maxAmmo}-Rd Clip for +$${refund} [Trigger / E / Click]`;
+      }
+      if (scrapGun) {
+        if (state.guns.length <= 1) return 'Cannot crush your last weapon';
+        const refund = WEAPONS[scrapGun.weaponId].scrapRefund;
+        return `Crush ${WEAPONS[scrapGun.weaponId].name} for +$${refund} [Trigger / E / Click]`;
+      }
+      return 'Drop a gun or clip onto the Scrap Tray first';
     }
     if (action.startsWith('offer:')) {
       const idx = Number(action.slice(6));
@@ -2123,14 +2141,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
       );
 
       const remAlive = state.zombies.filter((z) => z.state !== 'dying').length;
-      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${Math.ceil(state.playerHp)}/${state.maxPlayerHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}`;
+      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}`;
       if (dashSig !== lastDashSig) {
         lastDashSig = dashSig;
         drawDashboard(state);
       }
 
       const scrapMag = getMagAtLocation(state, 'scrap');
-      const scrapSig = `${scrapMag?.id ?? 0}|${hoveredObject === crushHitbox ? 1 : 0}`;
+      const scrapGun = getGunAtLocation(state, 'scrap');
+      const scrapSig = `${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${state.guns.length}|${hoveredObject === crushHitbox ? 1 : 0}`;
       if (scrapSig !== lastScrapSig) {
         lastScrapSig = scrapSig;
         drawCrushSign(state);
@@ -2144,7 +2163,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
           )
           .join(',');
         const errSig = anyErrorFlash ? 'err' : 'ok';
-        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.upgrades.cartHp}|${state.upgrades.playerHp}|${state.upgrades.leftLantern}|${state.upgrades.rightLantern}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
+        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.upgrades.cartHp}|${state.upgrades.playerHp}|${state.upgrades.leftLantern}|${state.upgrades.rightLantern}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
         if (key !== lastShopKey) {
           lastShopKey = key;
           drawShopBoard(state);

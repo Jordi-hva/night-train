@@ -36,6 +36,7 @@ import {
   getFirstFreeHolster,
   getFirstFreeMagSlot,
   getFreeHands,
+  getGunAtLocation,
   getGunInHand,
   getGunInHolster,
   getLoadedMagForGun,
@@ -348,7 +349,7 @@ export function createGameEngine(
       return;
     }
 
-    // Holdable magazine (10/20/30/50/100) — strictly requires the triggering hand to be empty in VR
+    // Holdable magazine (20/30/50/100) — strictly requires the triggering hand to be empty in VR
     let targetLoc: HandSide | BeltMagSlot | 'ammobox';
     if (gameState.inVR) {
       if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
@@ -383,9 +384,44 @@ export function createGameEngine(
   const crushScrap = () => {
     if (gameState.phase !== 'shop') return;
     const scrapMag = getMagAtLocation(gameState, 'scrap');
-    if (!scrapMag) return;
-    const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
-    gameState.magazines = gameState.magazines.filter((m) => m.id !== scrapMag.id);
+    if (scrapMag) {
+      const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
+      gameState.magazines = gameState.magazines.filter((m) => m.id !== scrapMag.id);
+      gameState.cash += refund;
+      audio.playScrapCrush();
+      world.refreshShopBoard(gameState);
+      emitHudNow();
+      return;
+    }
+
+    const scrapGun = getGunAtLocation(gameState, 'scrap');
+    if (!scrapGun) return;
+    if (gameState.guns.length <= 1) {
+      audio.playErrorBuzz();
+      return;
+    }
+
+    let refund = WEAPONS[scrapGun.weaponId].scrapRefund;
+    if (scrapGun.loadedMagId !== null) {
+      const loadedMag = getLoadedMagForGun(gameState, scrapGun);
+      if (loadedMag) {
+        const freeSlot = getFirstFreeMagSlot(gameState);
+        const freeHand = getFreeHands(gameState)[0];
+        if (freeSlot) {
+          loadedMag.location = freeSlot;
+        } else if (freeHand) {
+          loadedMag.location = freeHand;
+        } else {
+          refund += MAG_TIERS[loadedMag.maxAmmo].scrapRefund;
+          gameState.magazines = gameState.magazines.filter((m) => m.id !== loadedMag.id);
+        }
+      }
+    }
+
+    gameState.guns = gameState.guns.filter((g) => g.id !== scrapGun.id);
+    if (gameState.activeGunId === scrapGun.id && gameState.guns.length > 0) {
+      gameState.activeGunId = gameState.guns[0].id;
+    }
     gameState.cash += refund;
     audio.playScrapCrush();
     world.refreshShopBoard(gameState);
@@ -410,6 +446,41 @@ export function createGameEngine(
             (m) => m.id !== leftoverScrap.id,
           );
         }
+      }
+    }
+
+    // Safety net: if a gun was left sitting in the scrap tray when departing, return it to a holster or free hand
+    const leftoverGun = getGunAtLocation(gameState, 'scrap');
+    if (leftoverGun) {
+      const freeHolster = getFirstFreeHolster(gameState);
+      const freeHand = getFreeHands(gameState)[0];
+      if (freeHolster) {
+        leftoverGun.location = freeHolster;
+      } else if (freeHand) {
+        leftoverGun.location = freeHand;
+      } else if (gameState.guns.length > 1) {
+        let refund = WEAPONS[leftoverGun.weaponId].scrapRefund;
+        if (leftoverGun.loadedMagId !== null) {
+          const loadedMag = getLoadedMagForGun(gameState, leftoverGun);
+          if (loadedMag) {
+            const freeSlot = getFirstFreeMagSlot(gameState);
+            if (freeSlot) {
+              loadedMag.location = freeSlot;
+            } else {
+              refund += MAG_TIERS[loadedMag.maxAmmo].scrapRefund;
+              gameState.magazines = gameState.magazines.filter(
+                (m) => m.id !== loadedMag.id,
+              );
+            }
+          }
+        }
+        gameState.cash += refund;
+        gameState.guns = gameState.guns.filter((g) => g.id !== leftoverGun.id);
+        if (gameState.activeGunId === leftoverGun.id && gameState.guns.length > 0) {
+          gameState.activeGunId = gameState.guns[0].id;
+        }
+      } else {
+        leftoverGun.location = 'holster-left';
       }
     }
 
@@ -549,11 +620,10 @@ export function createGameEngine(
       }
     }
 
-    // 3. Hip holsters
+    // 3. Hip holsters (supports one-handed grab, holster, or swap when holding a gun!)
     if (!heldMag) {
       for (const h of weapons.holsterSlots) {
         const occupied = Boolean(getGunInHolster(gameState, h.slot));
-        if (heldGun && occupied) continue;
         if (!heldGun && !occupied) continue;
         h.anchor.getWorldPosition(_slotPos);
         const d = handPos.distanceTo(_slotPos);
@@ -582,15 +652,18 @@ export function createGameEngine(
       }
     }
 
-    // 5. On-Cart Scrap Tray (always accessible right on the cart!)
-    if (!heldGun) {
-      const hasScrapMag = Boolean(getMagAtLocation(gameState, 'scrap'));
-      if (heldMag || hasScrapMag) {
-        world.scrapAnchor.getWorldPosition(_scrapPos);
-        const d = handPos.distanceTo(_scrapPos);
-        if (d <= TRADER_CONFIG.scrapInteractRadius) {
-          consider({ kind: 'scrap', dist: d });
-        }
+    // 5. On-Cart Scrap Tray (accepts both guns and clips!)
+    const scrapMag = getMagAtLocation(gameState, 'scrap');
+    const scrapGun = getGunAtLocation(gameState, 'scrap');
+    const canInteractScrap =
+      (Boolean(heldGun) && !scrapMag) ||
+      (Boolean(heldMag) && !scrapGun) ||
+      (!heldGun && !heldMag && (Boolean(scrapMag) || Boolean(scrapGun)));
+    if (canInteractScrap) {
+      world.scrapAnchor.getWorldPosition(_scrapPos);
+      const d = handPos.distanceTo(_scrapPos);
+      if (d <= TRADER_CONFIG.scrapInteractRadius) {
+        consider({ kind: 'scrap', dist: d });
       }
     }
 
@@ -682,17 +755,21 @@ export function createGameEngine(
     }
 
     if (target.kind === 'holster') {
-      if (heldGun && !getGunInHolster(gameState, target.slot)) {
+      const holsteredGun = getGunInHolster(gameState, target.slot);
+      if (heldGun && holsteredGun) {
+        // One-handed swap: holster the held gun and draw the holstered gun
+        heldGun.location = target.slot;
+        holsteredGun.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (heldGun) {
         heldGun.location = target.slot;
         audio.playHolster();
         dirtyHud = true;
-      } else if (!heldGun) {
-        const holsteredGun = getGunInHolster(gameState, target.slot);
-        if (holsteredGun) {
-          holsteredGun.location = hand;
-          audio.playHolster();
-          dirtyHud = true;
-        }
+      } else if (holsteredGun) {
+        holsteredGun.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
       }
       return;
     }
@@ -718,14 +795,24 @@ export function createGameEngine(
     }
 
     if (target.kind === 'scrap') {
-      const existing = getMagAtLocation(gameState, 'scrap');
-      if (heldMag) {
-        if (existing) existing.location = hand;
+      const existingMag = getMagAtLocation(gameState, 'scrap');
+      const existingGun = getGunAtLocation(gameState, 'scrap');
+      if (heldGun && !existingMag) {
+        if (existingGun) existingGun.location = hand;
+        heldGun.location = 'scrap';
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (heldMag && !existingGun) {
+        if (existingMag) existingMag.location = hand;
         heldMag.location = 'scrap';
         audio.playHolster();
         dirtyHud = true;
-      } else if (existing) {
-        existing.location = hand;
+      } else if (!heldGun && !heldMag && existingGun) {
+        existingGun.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (!heldGun && !heldMag && existingMag) {
+        existingMag.location = hand;
         audio.playHolster();
         dirtyHud = true;
       }
@@ -815,7 +902,8 @@ export function createGameEngine(
       leftTarget?.kind === 'scrap' || rightTarget?.kind === 'scrap';
     world.setScrapHighlight(
       handNearScrap,
-      Boolean(getMagAtLocation(gameState, 'scrap')),
+      Boolean(getMagAtLocation(gameState, 'scrap')) ||
+        Boolean(getGunAtLocation(gameState, 'scrap')),
     );
 
     const magWellTarget =

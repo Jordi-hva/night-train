@@ -35,6 +35,7 @@ export interface WeaponConfig {
   shortLabel: string;
   description: string;
   price: number;
+  scrapRefund: number;
   rarity: Rarity;
   baseDamage: number;
   headshotMultiplier: number;
@@ -66,6 +67,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'PST',
     description: '5 DMG · Semi · Med spread',
     price: 1,
+    scrapRefund: 15,
     rarity: 'common',
     baseDamage: 5,
     headshotMultiplier: 2.0,
@@ -74,7 +76,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.022,
     auto: false,
     range: 64,
-    magSize: 20,
+    magSize: 10,
     reloadTime: 1.0,
   },
   smg: {
@@ -83,6 +85,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'SMG',
     description: '4 DMG · Full Auto · High ROF',
     price: 1,
+    scrapRefund: 30,
     rarity: 'rare',
     baseDamage: 4,
     headshotMultiplier: 2.0,
@@ -91,7 +94,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.048,
     auto: true,
     range: 48,
-    magSize: 20,
+    magSize: 10,
     reloadTime: 1.0,
   },
   carbine: {
@@ -100,6 +103,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'CBR',
     description: '7 DMG · 3-Rd Burst · Tight',
     price: 1,
+    scrapRefund: 35,
     rarity: 'rare',
     baseDamage: 7,
     headshotMultiplier: 2.0,
@@ -110,7 +114,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.015,
     auto: false,
     range: 72,
-    magSize: 20,
+    magSize: 10,
     reloadTime: 1.0,
   },
   rifle: {
@@ -119,6 +123,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'AR',
     description: '8 DMG · Full Auto · Balanced',
     price: 1,
+    scrapRefund: 45,
     rarity: 'veryRare',
     baseDamage: 8,
     headshotMultiplier: 2.0,
@@ -127,7 +132,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.022,
     auto: true,
     range: 68,
-    magSize: 20,
+    magSize: 10,
     reloadTime: 1.0,
   },
   lmg: {
@@ -136,6 +141,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'LMG',
     description: '10 DMG · Full Auto · Heavy',
     price: 1,
+    scrapRefund: 60,
     rarity: 'veryRare',
     baseDamage: 10,
     headshotMultiplier: 2.0,
@@ -144,7 +150,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.041,
     auto: true,
     range: 60,
-    magSize: 20,
+    magSize: 10,
     reloadTime: 1.0,
   },
   sniper: {
@@ -153,6 +159,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'SNP',
     description: '25 DMG · Bolt · Pinpoint',
     price: 1,
+    scrapRefund: 40,
     rarity: 'rare',
     baseDamage: 25,
     headshotMultiplier: 2.0,
@@ -161,7 +168,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0,
     auto: false,
     range: 95,
-    magSize: 20,
+    magSize: 10,
     reloadTime: 1.0,
   },
   shotgun: {
@@ -170,6 +177,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     shortLabel: 'SHG',
     description: '5x5 DMG · Tight Cone · Pump',
     price: 1,
+    scrapRefund: 25,
     rarity: 'common',
     baseDamage: 5,
     headshotMultiplier: 2.0,
@@ -178,7 +186,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     spread: 0.036,
     auto: false,
     range: 38,
-    magSize: 20,
+    magSize: 10,
     reloadTime: 1.0,
   },
 };
@@ -245,7 +253,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   },
 };
 
-export type MagCapacity = 20 | 30 | 50 | 100;
+export type MagCapacity = 10 | 20 | 30 | 50 | 100;
 
 export interface MagTierConfig {
   capacity: MagCapacity;
@@ -257,12 +265,14 @@ export interface MagTierConfig {
 }
 
 export const MAG_TIERS: Record<MagCapacity, MagTierConfig> = {
+  10: { capacity: 10, label: '10-Rd Mag', price: 1, rarity: 'common', spawnWeight: 0, scrapRefund: 5 },
   20: { capacity: 20, label: '20-Rd Mag', price: 1, rarity: 'common', spawnWeight: 20, scrapRefund: 11 },
   30: { capacity: 30, label: '30-Rd Long', price: 1, rarity: 'common', spawnWeight: 8, scrapRefund: 18 },
   50: { capacity: 50, label: '50-Rd Drum', price: 1, rarity: 'veryRare', spawnWeight: 2.5, scrapRefund: 32 },
   100: { capacity: 100, label: '100-Rd Double', price: 1, rarity: 'veryRare', spawnWeight: 1.5, scrapRefund: 64 },
 };
 
+// Trader only sells 20, 30, 50, and 100 round magazines (10-rd is starter-only)
 export const MAG_CAPACITIES: MagCapacity[] = [20, 30, 50, 100];
 
 export type AttachmentId =

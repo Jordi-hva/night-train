@@ -335,10 +335,12 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     topBullet.position.set(0, 0.047, -0.002);
 
     // Base 10-rd visual height reference = 0.072m -> 20-rd = 0.144m (2x), 30-rd = 0.216m (3x)
-    let bodyH = 0.144;
+    let bodyH = 0.072;
     let bodyW = 0.025;
     let bodyD = 0.036;
-    if (capacity === 30) {
+    if (capacity === 20) {
+      bodyH = 0.144;
+    } else if (capacity === 30) {
       bodyH = 0.216;
       bodyW = 0.026;
       bodyD = 0.038;
@@ -357,10 +359,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     group.add(body, topBullet);
 
     let fillTopY = 0.036;
-    let fillFullHeight = Math.max(0.06, bodyH - 0.018);
+    let fillFullHeight = Math.max(0.048, bodyH - 0.018);
     let fillZ = bodyD * 0.5 + 0.002;
 
-    if (capacity === 20 || capacity === 30) {
+    if (capacity === 10 || capacity === 20 || capacity === 30) {
       const base = new THREE.Mesh(
         track(new THREE.BoxGeometry(bodyW + 0.008, 0.014, bodyD + 0.008)),
         magBaseMat,
@@ -893,6 +895,8 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           targetParent = holsterSlots[0].anchor;
         } else if (gun.location === 'holster-right') {
           targetParent = holsterSlots[1].anchor;
+        } else if (gun.location === 'scrap') {
+          targetParent = scrapAnchor;
         }
 
         if (targetParent && rig.root.parent !== targetParent) {
@@ -900,6 +904,9 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           if (gun.location === 'hand-left' || gun.location === 'hand-right') {
             rig.root.position.set(0, -0.015, -0.03);
             rig.root.rotation.set(-0.22, 0, 0);
+          } else if (gun.location === 'scrap') {
+            rig.root.position.set(0, 0.0, 0.02);
+            rig.root.rotation.set(0, 0, Math.PI / 2);
           } else {
             rig.root.position.set(0, 0, 0);
             rig.root.rotation.set(0, 0, 0);
