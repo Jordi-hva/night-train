@@ -289,7 +289,7 @@ export default function App() {
             </div>
             {!hud.inVR ? (
               <div className="px-2.5 py-1.5 rounded-md bg-slate-800/80 text-[11px] font-medium text-slate-300 border border-slate-700 whitespace-nowrap">
-                {hud.ammoType === 'standard' ? 'Infinite (Tab Ammo)' : 'Tab Ammo'}
+                {hud.ammoType === 'standard' ? 'STD (Tab Ammo)' : 'Tab Ammo'}
               </div>
             ) : (
               <button

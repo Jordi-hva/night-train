@@ -85,7 +85,7 @@ export interface WeaponSystem {
   ) => boolean;
   getMuzzleWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
   getBayonetTipWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
-  getFloodlightHandRay: (
+  getSpotlightHandRay: (
     hand: HandSide,
     outOrigin: THREE.Vector3,
     outDir: THREE.Vector3,
@@ -192,20 +192,34 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     const spikeMat = track(new THREE.MeshLambertMaterial({ color: 0xcbd5e1, flatShading: true }));
 
     const makeSet = (): Record<DeployableId, THREE.Group> => {
-      const fl = new THREE.Group();
-      const flBox = new THREE.Mesh(track(new THREE.BoxGeometry(0.18, 0.14, 0.12)), floodMat);
-      const flLens = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.1, 0.02)), floodLensMat);
-      flLens.position.set(0, 0, -0.065);
-      // 90 deg cone (half-angle 45 deg -> radius == length)
-      const coneLen = 4.2;
-      const flCone = new THREE.Mesh(
-        track(new THREE.ConeGeometry(coneLen, coneLen, 12, 1, true)),
+      const spLight = new THREE.Group();
+      const body = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.068, 0.056, 0.22, 10)),
+        floodMat,
+      );
+      body.rotation.x = Math.PI / 2;
+      const bezel = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.078, 0.068, 0.036, 10)),
+        heavyTrimMat,
+      );
+      bezel.rotation.x = Math.PI / 2;
+      bezel.position.set(0, 0, -0.11);
+      const lens = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.062, 0.062, 0.012, 10)),
+        floodLensMat,
+      );
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(0, 0, -0.128);
+      // Narrow tactical beam cone matched to flashlight attachment (~13.5 deg half-angle)
+      const coneLen = 10.0;
+      const cone = new THREE.Mesh(
+        track(new THREE.ConeGeometry(2.35, coneLen, 12, 1, true)),
         floodBeamMat,
       );
-      flCone.rotation.x = Math.PI / 2;
-      flCone.position.set(0, 0, -0.08 - coneLen * 0.5);
-      fl.add(flBox, flLens, flCone);
-      fl.visible = false;
+      cone.rotation.x = Math.PI / 2;
+      cone.position.set(0, 0, -0.13 - coneLen * 0.5);
+      spLight.add(body, bezel, lens, cone);
+      spLight.visible = false;
 
       const la = new THREE.Group();
       const laPlate = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 0.18, 0.035)), lightMat);
@@ -229,7 +243,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       sp.add(spBar);
       sp.visible = false;
 
-      return { floodlight: fl, lightArmor: la, heavyArmor: ha, spikes: sp };
+      return { spotlight: spLight, lightArmor: la, heavyArmor: ha, spikes: sp };
     };
 
     const leftSet = makeSet();
@@ -240,7 +254,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     rightRoot.position.set(0, -0.015, -0.08);
     leftRoot.rotation.copy(_vrRestEuler);
     rightRoot.rotation.copy(_vrRestEuler);
-    for (const k of ['floodlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+    for (const k of ['spotlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
       leftRoot.add(leftSet[k]);
       rightRoot.add(rightSet[k]);
     }
@@ -729,7 +743,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       return true;
     },
 
-    getFloodlightHandRay(
+    getSpotlightHandRay(
       hand: HandSide,
       outOrigin: THREE.Vector3,
       outDir: THREE.Vector3,
@@ -1049,7 +1063,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       for (const h of ['hand-left', 'hand-right'] as const) {
         const heldDep = state.heldDeployables[h];
         const v = heldDeployVisuals[h];
-        for (const k of ['floodlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+        for (const k of ['spotlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
           v.meshes[k].visible = heldDep === k;
         }
       }

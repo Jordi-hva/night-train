@@ -7,7 +7,10 @@ export type WeaponId =
   | 'rifle'
   | 'lmg'
   | 'sniper'
-  | 'shotgun';
+  | 'shotgun'
+  | 'knife'
+  | 'spear'
+  | 'sword';
 
 export type Rarity = 'common' | 'rare' | 'veryRare';
 
@@ -43,11 +46,18 @@ export interface WeaponConfig {
   burstCount?: number;
   burstInterval?: number;
   pellets: number;
+  ammoPerShot?: number;
   spread: number;
   auto: boolean;
   range: number;
   magSize: number;
   reloadTime: number;
+  isMelee?: boolean;
+  meleeDamage?: number;
+  meleeHeadDamage?: number;
+  meleeRangeVR?: number;
+  meleeRangePC?: number;
+  meleeCooldown?: number;
 }
 
 export const WEAPON_ORDER: WeaponId[] = [
@@ -58,6 +68,9 @@ export const WEAPON_ORDER: WeaponId[] = [
   'lmg',
   'sniper',
   'shotgun',
+  'knife',
+  'spear',
+  'sword',
 ];
 
 export const WEAPONS: Record<WeaponId, WeaponConfig> = {
@@ -175,19 +188,92 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     id: 'shotgun',
     name: 'Shotgun',
     shortLabel: 'SHG',
-    description: '5x5 DMG · Tight Cone · Pump',
+    description: '10x5 DMG · 5 ammo · Rapid',
     price: 1,
     scrapRefund: 25,
     rarity: 'common',
     baseDamage: 5,
     headshotMultiplier: 2.0,
-    fireInterval: 0.8,
-    pellets: 5,
-    spread: 0.036,
+    fireInterval: 0.045,
+    pellets: 10,
+    ammoPerShot: 5,
+    spread: 0.056,
     auto: false,
     range: 38,
     magSize: 10,
     reloadTime: 1.0,
+  },
+  knife: {
+    id: 'knife',
+    name: 'Combat Knife',
+    shortLabel: 'KNF',
+    description: '12 DMG · Short · Fast Melee',
+    price: 1,
+    scrapRefund: 15,
+    rarity: 'common',
+    baseDamage: 12,
+    headshotMultiplier: 1.67,
+    fireInterval: 0.3,
+    pellets: 0,
+    spread: 0,
+    auto: false,
+    range: 2,
+    magSize: 0,
+    reloadTime: 0,
+    isMelee: true,
+    meleeDamage: 12,
+    meleeHeadDamage: 20,
+    meleeRangeVR: 0.72,
+    meleeRangePC: 1.9,
+    meleeCooldown: 0.3,
+  },
+  spear: {
+    id: 'spear',
+    name: 'Spear',
+    shortLabel: 'SPR',
+    description: '20 DMG · Long Reach · Melee',
+    price: 1,
+    scrapRefund: 35,
+    rarity: 'rare',
+    baseDamage: 20,
+    headshotMultiplier: 1.6,
+    fireInterval: 0.48,
+    pellets: 0,
+    spread: 0,
+    auto: false,
+    range: 3.5,
+    magSize: 0,
+    reloadTime: 0,
+    isMelee: true,
+    meleeDamage: 20,
+    meleeHeadDamage: 32,
+    meleeRangeVR: 1.85,
+    meleeRangePC: 3.4,
+    meleeCooldown: 0.48,
+  },
+  sword: {
+    id: 'sword',
+    name: 'Broad Sword',
+    shortLabel: 'SWD',
+    description: '34 DMG · Med Reach · High DMG',
+    price: 1,
+    scrapRefund: 40,
+    rarity: 'rare',
+    baseDamage: 34,
+    headshotMultiplier: 1.53,
+    fireInterval: 0.4,
+    pellets: 0,
+    spread: 0,
+    auto: false,
+    range: 2.8,
+    magSize: 0,
+    reloadTime: 0,
+    isMelee: true,
+    meleeDamage: 34,
+    meleeHeadDamage: 52,
+    meleeRangeVR: 1.25,
+    meleeRangePC: 2.6,
+    meleeCooldown: 0.4,
   },
 };
 
@@ -429,11 +515,11 @@ export interface AmmoTypeConfig {
 export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
   standard: {
     id: 'standard',
-    label: 'Standard',
+    label: 'Standard Ammo Box',
     shortLabel: 'STD',
-    description: 'Infinite bench ammo',
-    price: 0,
-    crateRounds: 0,
+    description: '500 rds · Standard rounds',
+    price: 1,
+    crateRounds: 500,
     rarity: 'common',
     bulletColor: 0xfacc15,
     tracerColor: 0xffe999,
@@ -483,7 +569,7 @@ export const SPIKES_MAX_HP = 50;
 export const SPIKES_DAMAGE = 5;
 export const SPIKES_SELF_DAMAGE = 1;
 
-export type DeployableId = 'floodlight' | 'lightArmor' | 'heavyArmor' | 'spikes';
+export type DeployableId = 'spotlight' | 'lightArmor' | 'heavyArmor' | 'spikes';
 
 export interface DeployableConfig {
   id: DeployableId;
@@ -494,17 +580,17 @@ export interface DeployableConfig {
 }
 
 export const DEPLOYABLE_ORDER: DeployableId[] = [
-  'floodlight',
+  'spotlight',
   'lightArmor',
   'heavyArmor',
   'spikes',
 ];
 
 export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
-  floodlight: {
-    id: 'floodlight',
-    label: 'Floodlight',
-    description: '90° beam · Carry or mount',
+  spotlight: {
+    id: 'spotlight',
+    label: 'Spotlight',
+    description: 'Narrow 65m · Auto-tracks',
     price: 1,
     rarity: 'rare',
   },
@@ -644,7 +730,7 @@ export const COLORS = {
   vrLaser: 0x58c4dd,
 } as const;
 
-// Extreme fog: close baseline visibility (~8-10m); unified lantern caps at Lv 2 (~22m); floodlight/flashlight cuts farthest
+// Extreme fog: close baseline visibility (~8-10m); unified lantern caps at Lv 2 (~22m); spotlight/flashlight cuts to 65m
 export const FOG_DENSITY = 0.155;
 
 export const LANTERN_FOG_SCALES = [1.0, 0.72, 0.5] as const;
@@ -672,10 +758,10 @@ export const FOG_UNIFORMS = {
   // x = cosOuter, y = cosInner, z = maxRange, w = boost (0 = inactive)
   uBeamParams: {
     value: [
-      new THREE.Vector4(0.955, 0.98, 28, 0),
-      new THREE.Vector4(0.62, 0.78, 30, 0),
-      new THREE.Vector4(0.62, 0.78, 30, 0),
-      new THREE.Vector4(0.62, 0.78, 30, 0),
+      new THREE.Vector4(0.955, 0.98, 65, 0),
+      new THREE.Vector4(0.955, 0.98, 65, 0),
+      new THREE.Vector4(0.955, 0.98, 65, 0),
+      new THREE.Vector4(0.955, 0.98, 65, 0),
     ],
   },
 };
@@ -728,7 +814,7 @@ export function applyDirectionalFog(mat: THREE.Material): void {
               if (ntDist > 0.1 && ntDist < maxR) {
                 float ntCos = dot(ntToFrag / ntDist, uBeamDirs[i]);
                 float ntCone = smoothstep(uBeamParams[i].x, uBeamParams[i].y, ntCos);
-                float ntRange = 1.0 - smoothstep(maxR * 0.48, maxR, ntDist);
+                float ntRange = 1.0 - smoothstep(maxR * 0.72, maxR, ntDist);
                 ntBeamBoost = max(ntBeamBoost, ntCone * ntRange * bStrength);
               }
             }

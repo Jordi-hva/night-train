@@ -11,10 +11,10 @@ import {
   MAG_TIERS,
   RARITY_COLORS,
   RARITY_LABELS,
-  SpecialAmmoId,
   TRADER_CONFIG,
   UPGRADES,
   WEAPONS,
+  ZOMBIE_TYPES,
   applyDirectionalFog,
 } from './config';
 import {
@@ -762,13 +762,16 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const equipPedHeight = CART_CONFIG.railHeight + 0.16; // slightly taller than railing
   const equipPedGeo = trackDisposable(new THREE.BoxGeometry(0.24, equipPedHeight, 0.24));
   const equipCapGeo = trackDisposable(new THREE.BoxGeometry(0.3, 0.05, 0.3));
-  const floodHousingGeo = trackDisposable(new THREE.BoxGeometry(0.26, 0.2, 0.18));
-  const floodLensGeo = trackDisposable(new THREE.PlaneGeometry(0.22, 0.16));
-  const floodLensMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0xfefce8 }));
-  const floodConeGeo = trackDisposable(
-    new THREE.ConeGeometry(8.2, 8.2, 16, 1, true),
+  const spotDrumGeo = trackDisposable(new THREE.CylinderGeometry(0.11, 0.09, 0.28, 12));
+  const spotBezelGeo = trackDisposable(new THREE.CylinderGeometry(0.13, 0.11, 0.055, 12));
+  const spotLensGeo = trackDisposable(new THREE.CylinderGeometry(0.105, 0.105, 0.014, 12));
+  const spotLensMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0xfefce8 }));
+  // Narrow spotlight cone matched to flashlight attachment (~13.5 deg half-angle)
+  const spotConeLen = 14.0;
+  const spotConeGeo = trackDisposable(
+    new THREE.ConeGeometry(3.35, spotConeLen, 14, 1, true),
   );
-  const floodConeMat = trackDisposable(
+  const spotConeMat = trackDisposable(
     new THREE.MeshBasicMaterial({
       color: 0xfff8dc,
       transparent: true,
@@ -778,21 +781,33 @@ export function createWorld(scene: THREE.Scene): WorldController {
       blending: THREE.AdditiveBlending,
     }),
   );
+  const radarDishMat = makeLambert(0x94a3b8);
+  const radarTipMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
   const pedRingGeo = trackDisposable(new THREE.RingGeometry(0.11, 0.145, 16));
 
   interface PedestalVisual {
+    side: PedestalId;
+    px: number;
+    pz: number;
     anchor: THREE.Object3D;
     ring: THREE.Mesh;
     ringMat: THREE.MeshBasicMaterial;
-    floodGroup: THREE.Group;
-    localDir: THREE.Vector3;
+    turretGroup: THREE.Group;
+    yawPivot: THREE.Group;
+    pitchPivot: THREE.Group;
+    radarPivot: THREE.Group;
+    beamOrigin: THREE.Object3D;
+    baseYaw: number;
+    currentYaw: number;
+    currentPitch: number;
+    scanPhase: number;
   }
 
   const buildPedestal = (
+    side: PedestalId,
     px: number,
     pz: number,
-    yaw: number,
-    localDir: THREE.Vector3,
+    baseYaw: number,
   ): PedestalVisual => {
     const base = new THREE.Group();
     base.position.set(px, deckY, pz);
@@ -824,38 +839,124 @@ export function createWorld(scene: THREE.Scene): WorldController {
     ring.visible = false;
     base.add(ring);
 
-    const floodGroup = new THREE.Group();
-    floodGroup.position.set(0, equipPedHeight + 0.16, 0);
-    floodGroup.rotation.y = yaw;
-    floodGroup.visible = false;
+    const turretGroup = new THREE.Group();
+    turretGroup.position.set(0, equipPedHeight + 0.05, 0);
+    turretGroup.visible = false;
+    base.add(turretGroup);
 
-    const housing = new THREE.Mesh(floodHousingGeo, trimMat);
-    floodGroup.add(housing);
-    const bracket = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.06, 0.12, 0.06)),
-      brassMat,
+    // Base swivel ring
+    const baseRing = new THREE.Mesh(
+      trackDisposable(new THREE.CylinderGeometry(0.11, 0.13, 0.05, 10)),
+      trimMat,
     );
-    bracket.position.y = -0.11;
-    floodGroup.add(bracket);
-    const lens = new THREE.Mesh(floodLensGeo, floodLensMat);
-    lens.position.z = -0.094;
-    lens.rotation.y = Math.PI;
-    floodGroup.add(lens);
+    baseRing.position.y = 0.025;
+    turretGroup.add(baseRing);
 
-    // Wide 90-degree volumetric beam cone pointing along local -Z
-    const cone = new THREE.Mesh(floodConeGeo, floodConeMat);
-    cone.rotation.x = -Math.PI / 2;
-    cone.position.z = -0.1 - 4.1;
-    floodGroup.add(cone);
+    const yawPivot = new THREE.Group();
+    yawPivot.position.y = 0.16;
+    yawPivot.rotation.y = baseYaw;
+    turretGroup.add(yawPivot);
 
-    base.add(floodGroup);
-    return { anchor, ring, ringMat, floodGroup, localDir };
+    // Twin yoke arms holding the spotlight drum
+    const yokeArmGeo = trackDisposable(new THREE.BoxGeometry(0.035, 0.22, 0.06));
+    const yokeBase = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.28, 0.04, 0.08)),
+      railBarMat,
+    );
+    yokeBase.position.y = -0.1;
+    yawPivot.add(yokeBase);
+    for (const sx of [-0.125, 0.125]) {
+      const arm = new THREE.Mesh(yokeArmGeo, railBarMat);
+      arm.position.set(sx, 0.0, 0);
+      yawPivot.add(arm);
+    }
+
+    // Articulated pitch pivot (local forward = -Z)
+    const pitchPivot = new THREE.Group();
+    yawPivot.add(pitchPivot);
+
+    const drum = new THREE.Mesh(spotDrumGeo, trimMat);
+    drum.rotation.x = Math.PI / 2;
+    pitchPivot.add(drum);
+
+    const bezel = new THREE.Mesh(spotBezelGeo, brassMat);
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.z = -0.145;
+    pitchPivot.add(bezel);
+
+    const lens = new THREE.Mesh(spotLensGeo, spotLensMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.z = -0.172;
+    pitchPivot.add(lens);
+
+    const beamOrigin = new THREE.Object3D();
+    beamOrigin.position.set(0, 0, -0.18);
+    pitchPivot.add(beamOrigin);
+
+    const cone = new THREE.Mesh(spotConeGeo, spotConeMat);
+    cone.rotation.x = Math.PI / 2;
+    cone.position.z = -0.18 - spotConeLen * 0.5;
+    pitchPivot.add(cone);
+
+    // Fun spinning radar dish mounted above the turret yoke
+    const radarMast = new THREE.Mesh(
+      trackDisposable(new THREE.CylinderGeometry(0.015, 0.02, 0.12, 6)),
+      railBarMat,
+    );
+    radarMast.position.set(0, 0.17, 0.06);
+    yawPivot.add(radarMast);
+
+    const radarPivot = new THREE.Group();
+    radarPivot.position.set(0, 0.24, 0.06);
+    yawPivot.add(radarPivot);
+
+    const dishBar = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.24, 0.045, 0.025)),
+      radarDishMat,
+    );
+    radarPivot.add(dishBar);
+    const dishWingL = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.05, 0.05, 0.04)),
+      radarDishMat,
+    );
+    dishWingL.position.set(-0.12, 0, -0.02);
+    dishWingL.rotation.y = 0.45;
+    const dishWingR = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.05, 0.05, 0.04)),
+      radarDishMat,
+    );
+    dishWingR.position.set(0.12, 0, -0.02);
+    dishWingR.rotation.y = -0.45;
+    const radarTip = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.025, 0.025, 0.025)),
+      radarTipMat,
+    );
+    radarTip.position.set(0, 0.04, 0);
+    radarPivot.add(dishWingL, dishWingR, radarTip);
+
+    return {
+      side,
+      px,
+      pz,
+      anchor,
+      ring,
+      ringMat,
+      turretGroup,
+      yawPivot,
+      pitchPivot,
+      radarPivot,
+      beamOrigin,
+      baseYaw,
+      currentYaw: baseYaw,
+      currentPitch: -0.1,
+      scanPhase: side === 'left' ? 1.1 : side === 'right' ? 2.4 : 0,
+    };
   };
 
   const pedestalVisuals: Record<PedestalId, PedestalVisual> = {
-    front: buildPedestal(0, -1.96, 0, new THREE.Vector3(0, 0, -1)),
-    left: buildPedestal(-halfW + 0.08, halfL - 0.08, Math.PI / 2, new THREE.Vector3(-1, 0, 0)),
-    right: buildPedestal(halfW - 0.08, halfL - 0.08, -Math.PI / 2, new THREE.Vector3(1, 0, 0)),
+    front: buildPedestal('front', 0, -1.96, 0),
+    left: buildPedestal('left', -halfW + 0.08, halfL - 0.08, Math.PI / 2),
+    right: buildPedestal('right', halfW - 0.08, halfL - 0.08, -Math.PI / 2),
   };
 
   const pedestalAnchors: Record<PedestalId, THREE.Object3D> = {
@@ -1421,12 +1522,13 @@ export function createWorld(scene: THREE.Scene): WorldController {
   benchTop.position.set(0, 0.58, 0);
   ammoBenchGroup.add(benchTop);
 
-  // Empty recessed outlines on the 2 special slots
+  // Empty recessed outlines on the 2 special slots (left & center; STD sits all the way right!)
   const emptySlotMat = trackDisposable(
     new THREE.MeshBasicMaterial({ color: 0x334155, side: THREE.DoubleSide }),
   );
   const emptySlotGeo = trackDisposable(new THREE.RingGeometry(0.08, 0.098, 4));
-  const SPECIAL_SLOT_XS: [number, number] = [-0.31, 0.31];
+  const SPECIAL_SLOT_XS: [number, number] = [-0.31, 0.0];
+  const STD_SLOT_X = 0.31;
   for (const sx of SPECIAL_SLOT_XS) {
     const marker = new THREE.Mesh(emptySlotGeo, emptySlotMat);
     marker.rotation.x = -Math.PI / 2;
@@ -1449,9 +1551,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
     AmmoTypeId,
     THREE.Group
   >;
-  const specialCrateBars: Partial<
+  const ammoCrateBars: Partial<
     Record<
-      SpecialAmmoId,
+      AmmoTypeId,
       {
         canvas: HTMLCanvasElement;
         ctx: CanvasRenderingContext2D;
@@ -1467,7 +1569,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   for (const type of ['standard', 'incendiary', 'ap', 'shock'] as const) {
     const cfg = AMMO_TYPES[type];
     const g = new THREE.Group();
-    g.position.set(type === 'standard' ? 0 : SPECIAL_SLOT_XS[0], 0, 0);
+    g.position.set(type === 'standard' ? STD_SLOT_X : SPECIAL_SLOT_XS[0], 0, 0);
     g.visible = type === 'standard';
     ammoBenchGroup.add(g);
     ammoCrateGroups[type] = g;
@@ -1517,41 +1619,36 @@ export function createWorld(scene: THREE.Scene): WorldController {
     sign.rotation.y = Math.PI;
     g.add(sign);
 
-    if (type === 'standard') {
-      cCtx.fillStyle = '#1e293b';
-      cCtx.fillRect(0, 0, 192, 80);
-      cCtx.fillStyle = '#d4a348';
-      cCtx.font = 'bold 28px monospace';
-      cCtx.textAlign = 'center';
-      cCtx.fillText('STD ∞', 96, 50);
-      cTex.needsUpdate = true;
-    } else {
-      specialCrateBars[type] = {
-        canvas: cCanvas,
-        ctx: cCtx,
-        tex: cTex,
-        lidMat: crateMat,
-      };
-    }
+    ammoCrateBars[type] = {
+      canvas: cCanvas,
+      ctx: cCtx,
+      tex: cTex,
+      lidMat: crateMat,
+    };
   }
 
   const ammoRefillAnchor = ammoAnchors.standard;
   let lastSpecialAmmoSig = '';
-  const drawSpecialAmmoSigns = (state: GameState) => {
-    for (const type of ['incendiary', 'ap', 'shock'] as const) {
-      const slotIdx = state.specialAmmoSlots.indexOf(type);
+  const drawAmmoCrateSigns = (state: GameState) => {
+    for (const type of ['standard', 'incendiary', 'ap', 'shock'] as const) {
       const grp = ammoCrateGroups[type];
-      if (slotIdx === -1) {
-        grp.visible = false;
-        continue;
+      if (type === 'standard') {
+        grp.visible = true;
+        grp.position.x = STD_SLOT_X;
+      } else {
+        const slotIdx = state.specialAmmoSlots.indexOf(type);
+        if (slotIdx === -1) {
+          grp.visible = false;
+          continue;
+        }
+        grp.visible = true;
+        grp.position.x = SPECIAL_SLOT_XS[slotIdx];
       }
-      grp.visible = true;
-      grp.position.x = SPECIAL_SLOT_XS[slotIdx];
 
-      const ref = specialCrateBars[type];
+      const ref = ammoCrateBars[type];
       if (!ref) continue;
       const cfg = AMMO_TYPES[type];
-      const count = state.specialAmmo[type];
+      const count = type === 'standard' ? state.standardAmmo : state.specialAmmo[type];
       const hex = `#${cfg.bulletColor.toString(16).padStart(6, '0')}`;
       ref.ctx.fillStyle = count > 0 ? '#0f172a' : '#111827';
       ref.ctx.fillRect(0, 0, 192, 80);
@@ -2018,12 +2115,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
       subtitle =
         ownedCount > 0
           ? `${cfg.description} · Owned x${ownedCount}`
-          : `${cfg.description} · No clip`;
+          : cfg.isMelee
+            ? cfg.description
+            : `${cfg.description} · No clip`;
       badge = cfg.shortLabel;
       needsFreeHand = !freeHandAvailable;
     } else if (offer.kind === 'ammoCrate') {
       const cfg = AMMO_TYPES[offer.ammoType];
       const slotFull =
+        offer.ammoType !== 'standard' &&
         !state.specialAmmoSlots.includes(offer.ammoType) &&
         state.specialAmmoSlots.every(Boolean);
       title = cfg.label.toUpperCase();
@@ -2035,8 +2135,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
       title = cfg.label.toUpperCase();
       subtitle = cfg.description;
       badge =
-        offer.deployableId === 'floodlight'
-          ? 'LGT'
+        offer.deployableId === 'spotlight'
+          ? 'SPT'
           : offer.deployableId === 'lightArmor'
             ? 'ARM'
             : offer.deployableId === 'heavyArmor'
@@ -2309,17 +2409,20 @@ export function createWorld(scene: THREE.Scene): WorldController {
       if (offer.kind === 'weapon') {
         const cfg = WEAPONS[offer.weaponId];
         return state.cash >= cost
-          ? `Buy ${cfg.name} (No Clip) · $${cost}`
+          ? cfg.isMelee
+            ? `Buy ${cfg.name} · $${cost}`
+            : `Buy ${cfg.name} (No Clip) · $${cost}`
           : `${cfg.name} · Need $${cost}`;
       }
       if (offer.kind === 'ammoCrate') {
         const cfg = AMMO_TYPES[offer.ammoType];
         const slotFull =
+          offer.ammoType !== 'standard' &&
           !state.specialAmmoSlots.includes(offer.ammoType) &&
           state.specialAmmoSlots.every(Boolean);
         if (slotFull) return 'Rear ammo shelf is full (2/2 special slots)';
         return state.cash >= cost
-          ? `Buy ${cfg.label} (+200 rds) · $${cost}`
+          ? `Buy ${cfg.label} (+${cfg.crateRounds} rds) · $${cost}`
           : `${cfg.label} · Need $${cost}`;
       }
       if (offer.kind === 'deployable') {
@@ -2422,9 +2525,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
       outDir: THREE.Vector3,
     ) {
       const pv = pedestalVisuals[id];
-      pv.anchor.getWorldPosition(outOrigin);
-      cartGroup.getWorldQuaternion(_beamWorldQuat);
-      outDir.copy(pv.localDir).applyQuaternion(_beamWorldQuat).normalize();
+      pv.pitchPivot.updateWorldMatrix(true, false);
+      pv.beamOrigin.getWorldPosition(outOrigin);
+      pv.pitchPivot.getWorldQuaternion(_beamWorldQuat);
+      outDir.set(0, 0, -1).applyQuaternion(_beamWorldQuat).normalize();
     },
     showGameOverPanel(state: GameState, camera: THREE.Camera) {
       lastGameOverState = state;
@@ -2560,9 +2664,63 @@ export function createWorld(scene: THREE.Scene): WorldController {
         }
       }
 
-      // Sync placed Floodlights on the 3 equipment pedestals
+      // Sync placed Spotlights on the 3 equipment pedestals + radar spin + 35m side tracking
+      const wrapAngleDiff = (target: number, current: number) => {
+        let d = target - current;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        return d;
+      };
       for (const pid of ['front', 'left', 'right'] as const) {
-        pedestalVisuals[pid].floodGroup.visible = state.pedestals[pid].hasFloodlight;
+        const pv = pedestalVisuals[pid];
+        const active = state.pedestals[pid].hasSpotlight;
+        pv.turretGroup.visible = active;
+        if (!active) continue;
+
+        pv.radarPivot.rotation.y += dt * 3.4;
+
+        let closestZ: (typeof state.zombies)[number] | null = null;
+        let closestDist = 35.0;
+        const turretY = deckY + equipPedHeight + 0.21;
+        for (let i = 0; i < state.zombies.length; i++) {
+          const z = state.zombies[i];
+          if (z.state === 'dying' || z.side !== pid) continue;
+          const d = Math.hypot(z.x - pv.px, z.z - pv.pz);
+          if (d < closestDist) {
+            closestDist = d;
+            closestZ = z;
+          }
+        }
+
+        let targetYaw = pv.baseYaw;
+        let targetPitch = -0.1;
+        if (closestZ) {
+          const dx = closestZ.x - pv.px;
+          const dz = closestZ.z - pv.pz;
+          const zScale = ZOMBIE_TYPES[closestZ.type].scale;
+          const dy = 1.2 * zScale - turretY;
+          targetYaw = Math.atan2(-dx, -dz);
+          targetPitch = THREE.MathUtils.clamp(
+            Math.atan2(dy, Math.max(0.1, Math.hypot(dx, dz))),
+            -0.55,
+            0.42,
+          );
+        } else {
+          pv.scanPhase += dt * 0.85;
+          targetYaw = pv.baseYaw + Math.sin(pv.scanPhase) * 0.96;
+          targetPitch = -0.1;
+        }
+
+        const yawStep = Math.min(1, dt * (closestZ ? 6.5 : 3.2));
+        pv.currentYaw += wrapAngleDiff(targetYaw, pv.currentYaw) * yawStep;
+        pv.currentPitch = THREE.MathUtils.damp(
+          pv.currentPitch,
+          targetPitch,
+          closestZ ? 6.5 : 3.2,
+          dt,
+        );
+        pv.yawPivot.rotation.y = pv.currentYaw;
+        pv.pitchPivot.rotation.x = pv.currentPitch;
       }
 
       // Sync installed Armor Plating & Rail Spikes on left / right / front
@@ -2575,11 +2733,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
         dv.spikes.visible = spk.maxHp > 0 && spk.hp > 0;
       }
 
-      // Update special ammo crate shelf positions & counters when changed
-      const specialSig = `${state.specialAmmoSlots[0] ?? ''}|${state.specialAmmoSlots[1] ?? ''}|${state.specialAmmo.incendiary}|${state.specialAmmo.ap}|${state.specialAmmo.shock}`;
+      // Update ammo crate shelf positions & counters when changed
+      const specialSig = `${state.standardAmmo}|${state.specialAmmoSlots[0] ?? ''}|${state.specialAmmoSlots[1] ?? ''}|${state.specialAmmo.incendiary}|${state.specialAmmo.ap}|${state.specialAmmo.shock}`;
       if (specialSig !== lastSpecialAmmoSig) {
         lastSpecialAmmoSig = specialSig;
-        drawSpecialAmmoSigns(state);
+        drawAmmoCrateSigns(state);
       }
 
       // Trader Truck arrival / idle / opening / parked-departure state machine
@@ -2738,7 +2896,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
           )
           .join(',');
         const errSig = anyErrorFlash ? 'err' : 'ok';
-        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.specialAmmoSlots.join(',')}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
+        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.standardAmmo}|${state.specialAmmoSlots.join(',')}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
         if (key !== lastShopKey) {
           lastShopKey = key;
           drawShopBoard(state);

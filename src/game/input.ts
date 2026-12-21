@@ -132,8 +132,9 @@ export function createInputManager(
     } else if (!e.repeat && e.code === 'KeyO' && !state.inVR) {
       actions.triggerOverdrive();
     } else if (!e.repeat && e.code.startsWith('Digit') && !state.inVR) {
-      const idx = Number(e.code.slice(5)) - 1;
-      if (idx >= 0 && idx <= 6) {
+      const num = Number(e.code.slice(5));
+      const idx = num === 0 ? 9 : num - 1;
+      if (idx >= 0 && idx <= 9) {
         actions.selectWeaponByIndex(idx);
       }
     } else if (

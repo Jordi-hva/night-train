@@ -184,9 +184,9 @@ function buildFlashlightModule(
   lens.position.z = -0.05;
   g.add(lens);
   // Fake additive light cone tightly matched to fog shader (~13.5 deg half-angle)
-  const coneLen = 11.0;
+  const coneLen = 14.0;
   const cone = new THREE.Mesh(
-    track(new THREE.ConeGeometry(2.65, coneLen, 12, 1, true)),
+    track(new THREE.ConeGeometry(3.35, coneLen, 12, 1, true)),
     mats.flashCone,
   );
   cone.rotation.x = Math.PI / 2;
@@ -330,6 +330,190 @@ export function buildWeaponRig(
   let hideOnSightGroup: THREE.Group | null = null;
   let laserModule: THREE.Group;
   let magRingRotX = Math.PI / 2;
+
+  if (weaponId === 'knife' || weaponId === 'spear' || weaponId === 'sword') {
+    const emptyGroup = () => {
+      const g = new THREE.Group();
+      g.visible = false;
+      return g;
+    };
+    const meleeTip = new THREE.Object3D();
+
+    if (weaponId === 'knife') {
+      // Tactical Combat Knife: wrapped grip, flared guard, chunky clip-point blade
+      addBox(root, 0.024, 0.032, 0.115, mats.olive, 0, -0.008, 0.035, track, 0.08);
+      addBox(root, 0.026, 0.012, 0.018, mats.darkFrame, 0, -0.012, 0.098, track); // pommel
+      addBox(root, 0.028, 0.078, 0.012, mats.darkFrame, 0, 0.0, -0.026, track); // crossguard
+
+      const bladeShape = new THREE.Shape();
+      bladeShape.moveTo(0, 0.02);
+      bladeShape.lineTo(0.24, 0.02);
+      bladeShape.lineTo(0.35, -0.004);
+      bladeShape.lineTo(0.26, -0.026);
+      bladeShape.lineTo(0, -0.026);
+      bladeShape.closePath();
+      const bladeGeo = track(
+        new THREE.ExtrudeGeometry(bladeShape, {
+          depth: 0.007,
+          bevelEnabled: true,
+          bevelThickness: 0.0025,
+          bevelSize: 0.002,
+          bevelSegments: 1,
+        }),
+      );
+      bladeGeo.translate(0, 0, -0.0035);
+      bladeGeo.rotateY(Math.PI / 2);
+      const bladeMesh = new THREE.Mesh(bladeGeo, mats.bladeSteel);
+      bladeMesh.position.set(0, 0.002, -0.032);
+      root.add(bladeMesh);
+      addBox(root, 0.013, 0.008, 0.18, mats.gunmetal, 0, 0.008, -0.14, track);
+      meleeTip.position.set(0, -0.002, -0.39);
+    } else if (weaponId === 'spear') {
+      // Long Tactical Rail Spear: sturdy wooden shaft, steel socket collar, diamond spearhead
+      const shaft = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.016, 0.019, 1.48, 7)),
+        mats.wood,
+      );
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.set(0, -0.01, -0.38);
+      root.add(shaft);
+      // Grip wrap bands
+      addBox(root, 0.04, 0.04, 0.18, mats.darkFrame, 0, -0.01, 0.02, track);
+      addBox(root, 0.038, 0.038, 0.04, mats.olive, 0, -0.01, -0.45, track);
+      // Butt spike
+      const butt = new THREE.Mesh(
+        track(new THREE.ConeGeometry(0.019, 0.11, 5)),
+        mats.steel,
+      );
+      butt.rotation.x = Math.PI / 2;
+      butt.position.set(0, -0.01, 0.4);
+      root.add(butt);
+      // Steel ferrule collar + cross lug
+      const collar = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.024, 0.019, 0.11, 6)),
+        mats.gunmetal,
+      );
+      collar.rotation.x = Math.PI / 2;
+      collar.position.set(0, -0.01, -1.14);
+      root.add(collar);
+      addBox(root, 0.09, 0.018, 0.024, mats.darkFrame, 0, -0.01, -1.19, track);
+      // Wide leaf-shaped low-poly spearhead
+      const spearHead = new THREE.Mesh(
+        track(new THREE.ConeGeometry(0.056, 0.42, 4)),
+        mats.bladeSteel,
+      );
+      spearHead.rotation.x = -Math.PI / 2;
+      spearHead.scale.set(0.32, 1.0, 1.0);
+      spearHead.position.set(0, -0.01, -1.39);
+      root.add(spearHead);
+      meleeTip.position.set(0, -0.01, -1.61);
+    } else {
+      // Broad Sword: leather grip, heavy amber pommel, steel crossguard, wide beveled double-edge blade
+      const grip = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.018, 0.021, 0.18, 6)),
+        mats.wood,
+      );
+      grip.rotation.x = Math.PI / 2;
+      grip.position.set(0, -0.008, 0.06);
+      root.add(grip);
+      const pommel = new THREE.Mesh(
+        track(new THREE.OctahedronGeometry(0.032, 0)),
+        mats.quickMagTrim,
+      );
+      pommel.position.set(0, -0.008, 0.165);
+      root.add(pommel);
+      addBox(root, 0.21, 0.024, 0.028, mats.darkFrame, 0, -0.008, -0.038, track);
+      addBox(root, 0.032, 0.038, 0.034, mats.quickMagTrim, -0.105, -0.008, -0.038, track);
+      addBox(root, 0.032, 0.038, 0.034, mats.quickMagTrim, 0.105, -0.008, -0.038, track);
+
+      const swordShape = new THREE.Shape();
+      swordShape.moveTo(0, 0.038);
+      swordShape.lineTo(0.76, 0.03);
+      swordShape.lineTo(0.95, 0);
+      swordShape.lineTo(0.76, -0.03);
+      swordShape.lineTo(0, -0.038);
+      swordShape.closePath();
+      const swordGeo = track(
+        new THREE.ExtrudeGeometry(swordShape, {
+          depth: 0.011,
+          bevelEnabled: true,
+          bevelThickness: 0.004,
+          bevelSize: 0.003,
+          bevelSegments: 1,
+        }),
+      );
+      swordGeo.translate(0, 0, -0.0055);
+      swordGeo.rotateY(Math.PI / 2);
+      const swordMesh = new THREE.Mesh(swordGeo, mats.bladeSteel);
+      swordMesh.position.set(0, -0.008, -0.05);
+      root.add(swordMesh);
+      // Central fuller ridge
+      addBox(root, 0.021, 0.014, 0.62, mats.gunmetal, 0, -0.008, -0.39, track);
+      meleeTip.position.set(0, -0.008, -1.01);
+    }
+
+    root.add(meleeTip);
+    const dummyMuzzle = new THREE.Object3D();
+    dummyMuzzle.position.copy(meleeTip.position);
+    root.add(dummyMuzzle);
+    const dummyMagRing = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.001, 0.001, 0.001)),
+      track(new THREE.MeshBasicMaterial({ visible: false })),
+    );
+    const dummyLaserMat = track(
+      new THREE.MeshBasicMaterial({ color: 0xef4444, visible: false }),
+    );
+    const dummyLaserDotMat = track(
+      new THREE.MeshBasicMaterial({ color: 0xff5555, visible: false }),
+    );
+    const dummyLaser = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.001, 0.001, 0.001)),
+      dummyLaserMat,
+    );
+    dummyLaser.visible = false;
+    const dummyDot = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.001, 0.001, 0.001)),
+      dummyLaserDotMat,
+    );
+    dummyDot.visible = false;
+    const dummyMagWellMat = track(
+      new THREE.MeshBasicMaterial({ color: 0x34d399, visible: false }),
+    );
+
+    return {
+      weaponId,
+      root,
+      slideGroup,
+      slideBaseZ: 0,
+      muzzlePoint: dummyMuzzle,
+      baseMuzzleZ: meleeTip.position.z,
+      extBarrelMuzzleZ: meleeTip.position.z,
+      extBarrelGroup,
+      magAnchor,
+      magWellPoint,
+      magWellRing: dummyMagRing,
+      magWellMat: dummyMagWellMat,
+      reflexGroup: emptyGroup(),
+      hideOnSightGroup: null,
+      laserModule: emptyGroup(),
+      flashlightGroup: emptyGroup(),
+      bayonetGroup: emptyGroup(),
+      bayonetBaseZ: 0,
+      bayonetTip: meleeTip,
+      quickMagGroup: emptyGroup(),
+      flashGroup: emptyGroup(),
+      laserBeam: dummyLaser,
+      laserMat: dummyLaserMat,
+      laserDot: dummyDot,
+      laserDotMat: dummyLaserDotMat,
+      laserOriginY: 0,
+      laserOriginZ: 0,
+      recoilKick: 0,
+      slideKick: 0,
+      jabKick: 0,
+      flashTimer: 0,
+    };
+  }
 
   if (weaponId === 'pistol') {
     addBox(root, 0.032, 0.1, 0.044, mats.wood, 0, -0.045, 0.035, track, 0.22);

@@ -89,7 +89,7 @@ export type ShopOffer =
   | { kind: 'attachment'; attachmentId: AttachmentId }
   | { kind: 'weapon'; weaponId: WeaponId }
   | { kind: 'magazine'; capacity: MagCapacity }
-  | { kind: 'ammoCrate'; ammoType: SpecialAmmoId }
+  | { kind: 'ammoCrate'; ammoType: AmmoTypeId }
   | { kind: 'deployable'; deployableId: DeployableId };
 
 export interface ZombieData {
@@ -149,11 +149,12 @@ export interface GameState {
   playerYaw: number;
   playerPitch: number;
   upgrades: UpgradeLevels;
+  standardAmmo: number;
   specialAmmo: Record<SpecialAmmoId, number>;
   specialAmmoSlots: [SpecialAmmoId | null, SpecialAmmoId | null];
   desktopAmmoType: AmmoTypeId;
   heldDeployables: Record<HandSide, DeployableId | null>;
-  pedestals: Record<PedestalId, { hasFloodlight: boolean }>;
+  pedestals: Record<PedestalId, { hasSpotlight: boolean }>;
   cartArmor: Record<CartDefenseSide, ArmorPlateState>;
   cartSpikes: Record<CartDefenseSide, SpikesState>;
   guns: GunData[];
@@ -304,6 +305,7 @@ export function createInitialState(): GameState {
       playerHp: 0,
       lantern: 0,
     },
+    standardAmmo: 500,
     specialAmmo: {
       incendiary: 0,
       ap: 0,
@@ -316,9 +318,9 @@ export function createInitialState(): GameState {
       'hand-right': null,
     },
     pedestals: {
-      front: { hasFloodlight: false },
-      left: { hasFloodlight: false },
-      right: { hasFloodlight: false },
+      front: { hasSpotlight: false },
+      left: { hasSpotlight: false },
+      right: { hasSpotlight: false },
     },
     cartArmor: {
       left: { tier: 'none', hp: 0, maxHp: 0 },
@@ -526,6 +528,7 @@ export function getOfferRarity(offer: ShopOffer): Rarity {
 }
 
 export function gunNeedsAttachment(gun: GunData, id: AttachmentId): boolean {
+  if (WEAPONS[gun.weaponId].isMelee) return false;
   if (id === 'laser') return !gun.hasLaser;
   if (id === 'reflex') return !gun.hasReflex;
   if (id === 'barrel') return !gun.hasExtendedBarrel;
@@ -584,6 +587,12 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
       });
     }
   }
+
+  // Standard 500-round ammo box is always eligible to appear in the trader
+  candidates.push({
+    offer: { kind: 'ammoCrate', ammoType: 'standard' },
+    weight: RARITY_WEIGHTS[AMMO_TYPES.standard.rarity],
+  });
 
   const activeSpecialSlots = state.specialAmmoSlots.filter(Boolean).length;
   for (const ammoType of SPECIAL_AMMO_ORDER) {
@@ -673,7 +682,9 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
   const currentAmmo = state.inVR ? (loadedMag?.ammo ?? 0) : state.magSize;
   const currentMax = state.inVR ? (loadedMag?.maxAmmo ?? state.magSize) : state.magSize;
   const specialReserve =
-    activeAmmoType === 'standard' ? 0 : state.specialAmmo[activeAmmoType];
+    activeAmmoType === 'standard'
+      ? state.standardAmmo
+      : state.specialAmmo[activeAmmoType];
 
   return {
     phase: state.phase,
@@ -690,7 +701,7 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     magSize: currentMax,
     ammoType: activeAmmoType,
     specialAmmoReserve: specialReserve,
-    infiniteAmmo: !state.inVR && activeAmmoType === 'standard',
+    infiniteAmmo: false,
     isReloading: state.isReloading,
     reloadProgress: 0,
     upgrades: { ...state.upgrades },
