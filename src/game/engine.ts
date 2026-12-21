@@ -3,14 +3,19 @@ import { audio } from './audio';
 import {
   AMMO_BOX_CONFIG,
   AMMO_TYPES,
-  BARBED_RAIL_DAMAGE,
   BELT_CONFIG,
   CART_CONFIG,
   COLORS,
   FOG_DENSITY,
   FOG_UNIFORMS,
+  HEAVY_ARMOR_HP,
+  LIGHT_ARMOR_HP,
   MAG_TIERS,
+  MAX_FOG_BEAMS,
   SPECIAL_AMMO_ORDER,
+  SPIKES_DAMAGE,
+  SPIKES_MAX_HP,
+  SPIKES_SELF_DAMAGE,
   TRADER_CONFIG,
   UPGRADES,
   WEAPONS,
@@ -24,11 +29,14 @@ import { createInputManager, parseInteractAction } from './input';
 import {
   AmmoTypeId,
   BeltMagSlot,
+  CartDefenseSide,
   GunData,
   HandSide,
   HolsterSlot,
   HudSnapshot,
   MagLocation,
+  PedestalId,
+  RackSlot,
   buildHudSnapshot,
   gameState,
   getEffectiveDamageForGun,
@@ -36,6 +44,7 @@ import {
   getEffectiveSpreadForGun,
   getFirstFreeHolster,
   getFirstFreeMagSlot,
+  getFirstFreeRackSlot,
   getFreeHands,
   getGunAtLocation,
   getGunInHand,
@@ -45,7 +54,7 @@ import {
   getMagInHand,
   getOfferCost,
   getPrimaryGun,
-  getSpeedLoaderRate,
+  getRepairCost,
   gunNeedsAttachment,
   isHandEmpty,
   resetGameState,
@@ -199,8 +208,10 @@ export function createGameEngine(
     world.hideGameOverPanel();
     world.resetTruck();
     resetGameState(gameState);
-    FOG_UNIFORMS.uLeftFogScale.value = 1.0;
-    FOG_UNIFORMS.uRightFogScale.value = 1.0;
+    FOG_UNIFORMS.uFogScale.value = 1.0;
+    for (let i = 0; i < MAX_FOG_BEAMS; i++) {
+      FOG_UNIFORMS.uBeamParams.value[i].w = 0;
+    }
     beginWave(1);
     emitHudNow();
   };
@@ -229,13 +240,20 @@ export function createGameEngine(
     }
 
     if (offer.kind === 'repair') {
-      if (gameState.cartHp >= gameState.maxCartHp) {
+      const missing = getRepairCost(gameState);
+      if (missing <= 0) {
         rejectBuy();
         return;
       }
       gameState.cash -= cost;
       gameState.upgrades.repair += 1;
       gameState.cartHp = gameState.maxCartHp;
+      for (const side of ['left', 'right', 'front'] as const) {
+        const arm = gameState.cartArmor[side];
+        if (arm.tier !== 'none' && arm.hp > 0) arm.hp = arm.maxHp;
+        const spk = gameState.cartSpikes[side];
+        if (spk.maxHp > 0 && spk.hp > 0) spk.hp = spk.maxHp;
+      }
       gameState.soldOffers[offerIndex] = true;
       audio.playCashDing();
       world.refreshShopBoard(gameState);
@@ -252,10 +270,7 @@ export function createGameEngine(
       }
       gameState.cash -= cost;
       gameState.upgrades[id] += 1;
-      if (id === 'cartHp') {
-        gameState.maxCartHp += 50;
-        gameState.cartHp += 50;
-      } else if (id === 'playerHp') {
+      if (id === 'playerHp') {
         gameState.maxPlayerHp += 25;
         gameState.playerHp += 25;
       }
@@ -299,7 +314,89 @@ export function createGameEngine(
     }
 
     if (offer.kind === 'ammoCrate') {
+      const existingSlot = gameState.specialAmmoSlots.indexOf(offer.ammoType);
+      if (existingSlot === -1) {
+        const freeIdx = gameState.specialAmmoSlots.indexOf(null);
+        if (freeIdx === -1) {
+          rejectBuy();
+          return;
+        }
+        gameState.specialAmmoSlots[freeIdx] = offer.ammoType;
+      }
       gameState.specialAmmo[offer.ammoType] += AMMO_TYPES[offer.ammoType].crateRounds;
+      gameState.cash -= cost;
+      gameState.soldOffers[offerIndex] = true;
+      audio.playCashDing();
+      world.refreshShopBoard(gameState);
+      emitHudNow();
+      return;
+    }
+
+    if (offer.kind === 'deployable') {
+      const depId = offer.deployableId;
+      if (gameState.inVR) {
+        if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
+          rejectBuy();
+          return;
+        }
+        gameState.heldDeployables[preferredHand] = depId;
+      } else {
+        // Desktop convenience: auto-install on first valid pedestal or side
+        if (depId === 'floodlight') {
+          const freePed = (['front', 'left', 'right'] as const).find(
+            (p) => !gameState.pedestals[p].hasFloodlight,
+          );
+          if (!freePed) {
+            rejectBuy();
+            return;
+          }
+          gameState.pedestals[freePed].hasFloodlight = true;
+        } else if (depId === 'lightArmor') {
+          const side = (['front', 'left', 'right'] as const).find(
+            (s) =>
+              gameState.cartArmor[s].tier === 'none' ||
+              gameState.cartArmor[s].hp <= 0,
+          );
+          if (!side) {
+            rejectBuy();
+            return;
+          }
+          gameState.cartArmor[side] = {
+            tier: 'light',
+            hp: LIGHT_ARMOR_HP,
+            maxHp: LIGHT_ARMOR_HP,
+          };
+        } else if (depId === 'heavyArmor') {
+          const side = (['front', 'left', 'right'] as const).find(
+            (s) =>
+              !(
+                gameState.cartArmor[s].tier === 'heavy' &&
+                gameState.cartArmor[s].hp > 0
+              ),
+          );
+          if (!side) {
+            rejectBuy();
+            return;
+          }
+          gameState.cartArmor[side] = {
+            tier: 'heavy',
+            hp: HEAVY_ARMOR_HP,
+            maxHp: HEAVY_ARMOR_HP,
+          };
+        } else {
+          const side = (['front', 'left', 'right'] as const).find(
+            (s) => gameState.cartSpikes[s].hp <= 0,
+          );
+          if (!side) {
+            rejectBuy();
+            return;
+          }
+          gameState.cartSpikes[side] = {
+            hp: SPIKES_MAX_HP,
+            maxHp: SPIKES_MAX_HP,
+          };
+        }
+      }
       gameState.cash -= cost;
       gameState.soldOffers[offerIndex] = true;
       audio.playCashDing();
@@ -450,13 +547,16 @@ export function createGameEngine(
       }
     }
 
-    // Safety net: if a gun was left sitting in the scrap tray when departing, return it to a holster or free hand
+    // Safety net: if a gun was left sitting in the scrap tray when departing, return it to a holster, rack, or free hand
     const leftoverGun = getGunAtLocation(gameState, 'scrap');
     if (leftoverGun) {
       const freeHolster = getFirstFreeHolster(gameState);
+      const freeRack = getFirstFreeRackSlot(gameState);
       const freeHand = getFreeHands(gameState)[0];
       if (freeHolster) {
         leftoverGun.location = freeHolster;
+      } else if (freeRack) {
+        leftoverGun.location = freeRack;
       } else if (freeHand) {
         leftoverGun.location = freeHand;
       } else if (gameState.guns.length > 1) {
@@ -522,6 +622,9 @@ export function createGameEngine(
     emitHudNow();
   };
 
+  const isAmmoDefAvailable = (type: AmmoTypeId): boolean =>
+    type === 'standard' || gameState.specialAmmoSlots.includes(type);
+
   type HandInteractTarget =
     | { kind: 'magWell'; gunId: number; canInsert: boolean; dist: number }
     | { kind: 'quickMagSwap'; gunId: number; slot: BeltMagSlot; dist: number }
@@ -534,6 +637,9 @@ export function createGameEngine(
       }
     | { kind: 'belt'; slot: BeltMagSlot; dist: number }
     | { kind: 'holster'; slot: HolsterSlot; dist: number }
+    | { kind: 'rack'; slot: RackSlot; dist: number }
+    | { kind: 'pedestal'; id: PedestalId; dist: number }
+    | { kind: 'defenseSide'; side: CartDefenseSide; dist: number }
     | { kind: 'ammobox'; ammoType: AmmoTypeId; loc: MagLocation; dist: number }
     | { kind: 'scrap'; dist: number }
     | { kind: 'overdriveLever'; dist: number };
@@ -544,6 +650,7 @@ export function createGameEngine(
   ): HandInteractTarget | null => {
     const heldGun = getGunInHand(gameState, hand);
     const heldMag = getMagInHand(gameState, hand);
+    const heldDep = gameState.heldDeployables[hand];
 
     let best: HandInteractTarget | null = null;
     const consider = (candidate: HandInteractTarget) => {
@@ -551,6 +658,55 @@ export function createGameEngine(
         best = candidate;
       }
     };
+
+    // 0. If holding a deployable, prioritize placing it on valid pedestals or cart sides
+    if (heldDep === 'floodlight') {
+      for (const pid of ['front', 'left', 'right'] as const) {
+        if (gameState.pedestals[pid].hasFloodlight) continue;
+        world.pedestalAnchors[pid].getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= BELT_CONFIG.pedestalGrabRadius) {
+          consider({ kind: 'pedestal', id: pid, dist: d });
+        }
+      }
+      return best;
+    }
+
+    if (
+      heldDep === 'lightArmor' ||
+      heldDep === 'heavyArmor' ||
+      heldDep === 'spikes'
+    ) {
+      for (const side of ['left', 'right', 'front'] as const) {
+        const arm = gameState.cartArmor[side];
+        const spk = gameState.cartSpikes[side];
+        const valid =
+          heldDep === 'lightArmor'
+            ? arm.tier === 'none' || arm.hp <= 0
+            : heldDep === 'heavyArmor'
+              ? !(arm.tier === 'heavy' && arm.hp > 0)
+              : spk.hp <= 0;
+        if (!valid) continue;
+        world.defenseAnchors[side].getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= BELT_CONFIG.armorPlaceRadius) {
+          consider({ kind: 'defenseSide', side, dist: d });
+        }
+      }
+      return best;
+    }
+
+    // 0b. Empty hand can pick up a placed Floodlight from any pedestal
+    if (!heldGun && !heldMag && !heldDep) {
+      for (const pid of ['front', 'left', 'right'] as const) {
+        if (!gameState.pedestals[pid].hasFloodlight) continue;
+        world.pedestalAnchors[pid].getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= BELT_CONFIG.pedestalGrabRadius) {
+          consider({ kind: 'pedestal', id: pid, dist: d });
+        }
+      }
+    }
 
     // 1. Any held gun's mag well (only guns currently held in the other hand, never holstered)
     if (!heldGun) {
@@ -570,7 +726,7 @@ export function createGameEngine(
       }
     }
 
-    // 1b. Quick-Eject Mag Well: 1-handed swap directly by holding gun near a belt slot OR ammo refill crate!
+    // 1b. Quick-Eject Mag Well: 1-handed swap directly by holding gun near a belt slot OR active ammo crate
     if (heldGun && heldGun.hasQuickMag) {
       const hasGunWell = weapons.getMagWellWorldPosition(heldGun.id, _magWellPos);
       for (const b of weapons.beltSlots) {
@@ -590,6 +746,7 @@ export function createGameEngine(
         }
       }
       for (const def of AMMO_CRATE_DEFS) {
+        if (!isAmmoDefAvailable(def.type)) continue;
         const hasBoxMag = Boolean(getMagAtLocation(gameState, def.loc));
         if (heldGun.loadedMagId === null && !hasBoxMag) continue;
         world.ammoAnchors[def.type].getWorldPosition(_ammoBoxPos);
@@ -621,7 +778,7 @@ export function createGameEngine(
       }
     }
 
-    // 3. Hip holsters (supports one-handed grab, holster, or swap when holding a gun!)
+    // 3. Hip holsters (supports one-handed grab, holster, or swap when holding a gun)
     if (!heldMag) {
       for (const h of weapons.holsterSlots) {
         const occupied = Boolean(getGunInHolster(gameState, h.slot));
@@ -634,9 +791,23 @@ export function createGameEngine(
       }
     }
 
-    // 4. Rear ammo bench crates (standard + 3 special crates)
+    // 3b. Rear weapon rack (3 slots: one-handed grab, place, or swap guns)
+    if (!heldMag) {
+      for (const slot of ['rack-0', 'rack-1', 'rack-2'] as const) {
+        const occupied = Boolean(getGunAtLocation(gameState, slot));
+        if (!heldGun && !occupied) continue;
+        world.rackAnchors[slot].getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= BELT_CONFIG.rackGrabRadius) {
+          consider({ kind: 'rack', slot, dist: d });
+        }
+      }
+    }
+
+    // 4. Rear ammo shelf crates (STD infinite + up to 2 active special crates)
     if (!heldGun) {
       for (const def of AMMO_CRATE_DEFS) {
+        if (!isAmmoDefAvailable(def.type)) continue;
         const hasBoxMag = Boolean(getMagAtLocation(gameState, def.loc));
         if (heldMag || hasBoxMag) {
           world.ammoAnchors[def.type].getWorldPosition(_ammoBoxPos);
@@ -653,7 +824,7 @@ export function createGameEngine(
       }
     }
 
-    // 5. On-Cart Scrap Tray (accepts both guns and clips!)
+    // 5. Rear Scrap / Unload Tray (accepts both guns and clips!)
     const scrapMag = getMagAtLocation(gameState, 'scrap');
     const scrapGun = getGunAtLocation(gameState, 'scrap');
     const canInteractScrap =
@@ -690,6 +861,78 @@ export function createGameEngine(
 
     const heldGun = getGunInHand(gameState, hand);
     const heldMag = getMagInHand(gameState, hand);
+    const heldDep = gameState.heldDeployables[hand];
+
+    if (target.kind === 'pedestal') {
+      if (heldDep === 'floodlight' && !gameState.pedestals[target.id].hasFloodlight) {
+        gameState.pedestals[target.id].hasFloodlight = true;
+        gameState.heldDeployables[hand] = null;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (
+        !heldGun &&
+        !heldMag &&
+        !heldDep &&
+        gameState.pedestals[target.id].hasFloodlight
+      ) {
+        gameState.pedestals[target.id].hasFloodlight = false;
+        gameState.heldDeployables[hand] = 'floodlight';
+        audio.playHolster();
+        dirtyHud = true;
+      }
+      return;
+    }
+
+    if (target.kind === 'defenseSide') {
+      const side = target.side;
+      if (heldDep === 'lightArmor') {
+        gameState.cartArmor[side] = {
+          tier: 'light',
+          hp: LIGHT_ARMOR_HP,
+          maxHp: LIGHT_ARMOR_HP,
+        };
+        gameState.heldDeployables[hand] = null;
+        audio.playMagIn();
+        dirtyHud = true;
+      } else if (heldDep === 'heavyArmor') {
+        gameState.cartArmor[side] = {
+          tier: 'heavy',
+          hp: HEAVY_ARMOR_HP,
+          maxHp: HEAVY_ARMOR_HP,
+        };
+        gameState.heldDeployables[hand] = null;
+        audio.playMagIn();
+        dirtyHud = true;
+      } else if (heldDep === 'spikes') {
+        gameState.cartSpikes[side] = {
+          hp: SPIKES_MAX_HP,
+          maxHp: SPIKES_MAX_HP,
+        };
+        gameState.heldDeployables[hand] = null;
+        audio.playMagIn();
+        dirtyHud = true;
+      }
+      return;
+    }
+
+    if (target.kind === 'rack') {
+      const rackGun = getGunAtLocation(gameState, target.slot);
+      if (heldGun && rackGun) {
+        heldGun.location = target.slot;
+        rackGun.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (heldGun) {
+        heldGun.location = target.slot;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (rackGun) {
+        rackGun.location = hand;
+        audio.playHolster();
+        dirtyHud = true;
+      }
+      return;
+    }
 
     if (target.kind === 'quickMagSwap' || target.kind === 'quickAmmoSwap') {
       const gun = gameState.guns.find((g) => g.id === target.gunId);
@@ -758,7 +1001,6 @@ export function createGameEngine(
     if (target.kind === 'holster') {
       const holsteredGun = getGunInHolster(gameState, target.slot);
       if (heldGun && holsteredGun) {
-        // One-handed swap: holster the held gun and draw the holstered gun
         heldGun.location = target.slot;
         holsteredGun.location = hand;
         audio.playHolster();
@@ -821,10 +1063,54 @@ export function createGameEngine(
   };
 
   const updateVRInteractions = (dt: number) => {
+    // Auto-clear depleted special ammo shelf slots once no mag sits on them (runs even on PC)
+    for (let i = 0; i < 2; i++) {
+      const type = gameState.specialAmmoSlots[i];
+      if (!type) continue;
+      if (gameState.specialAmmo[type] > 0) continue;
+      const loc = (`ammobox-${type}`) as MagLocation;
+      if (!getMagAtLocation(gameState, loc)) {
+        gameState.specialAmmoSlots[i] = null;
+        dirtyHud = true;
+      }
+    }
+
+    // Auto-unload any clip sitting in the rear scrap/unload tray at fixed fast rate
+    const scrapUnloadMag = getMagAtLocation(gameState, 'scrap');
+    if (scrapUnloadMag && scrapUnloadMag.ammo > 0) {
+      scrapUnloadMag.refillAccum += AMMO_BOX_CONFIG.refillRate * dt;
+      const wantRemove = Math.floor(scrapUnloadMag.refillAccum);
+      if (wantRemove > 0) {
+        scrapUnloadMag.refillAccum -= wantRemove;
+        const removed = Math.min(scrapUnloadMag.ammo, wantRemove);
+        scrapUnloadMag.ammo -= removed;
+        if (
+          scrapUnloadMag.ammoType !== 'standard' &&
+          gameState.specialAmmoSlots.includes(scrapUnloadMag.ammoType)
+        ) {
+          gameState.specialAmmo[scrapUnloadMag.ammoType] += removed;
+        }
+        if (scrapUnloadMag.ammo <= 0) {
+          scrapUnloadMag.ammo = 0;
+          scrapUnloadMag.ammoType = 'standard';
+          scrapUnloadMag.refillAccum = 0;
+        }
+        audio.playAmmoTick();
+        dirtyHud = true;
+      }
+    }
+
     if (!gameState.inVR || gameState.phase === 'title' || gameState.phase === 'gameover') {
       weapons.setMagWellHighlight(null, false);
       for (const b of weapons.beltSlots) weapons.setBeltSlotHighlight(b.slot, false);
       for (const h of weapons.holsterSlots) weapons.setHolsterHighlight(h.slot, false);
+      for (const slot of ['rack-0', 'rack-1', 'rack-2'] as const) {
+        world.setRackHighlight(slot, false);
+      }
+      for (const pid of ['front', 'left', 'right'] as const) {
+        world.setPedestalHighlight(pid, false);
+      }
+      world.setDefenseGhosts('none', gameState, null);
       for (const def of AMMO_CRATE_DEFS) world.setAmmoBoxHighlight(false, false, def.type);
       world.setScrapHighlight(false, false);
       return;
@@ -832,13 +1118,17 @@ export function createGameEngine(
 
     const hasLeft = weapons.getHandWorldPosition('hand-left', _leftHandPos);
     const hasRight = weapons.getHandWorldPosition('hand-right', _rightHandPos);
-    const refillRate = getSpeedLoaderRate(gameState.upgrades.speedLoader);
+    const refillRate = AMMO_BOX_CONFIG.refillRate;
 
     const leftTarget = hasLeft ? resolveHandTarget('hand-left', _leftHandPos) : null;
     const rightTarget = hasRight ? resolveHandTarget('hand-right', _rightHandPos) : null;
 
-    // Refill across all 4 rear ammo crates (Standard infinite + 3 finite special crates)
+    // Refill across active rear ammo crates (Standard infinite + up to 2 finite special crates)
     for (const def of AMMO_CRATE_DEFS) {
+      if (!isAmmoDefAvailable(def.type)) {
+        world.setAmmoBoxHighlight(false, false, def.type);
+        continue;
+      }
       world.ammoAnchors[def.type].getWorldPosition(_ammoBoxPos);
       let anyRefilling = false;
       for (const mag of gameState.magazines) {
@@ -855,9 +1145,7 @@ export function createGameEngine(
           if (inBox || heldNearBox) mag.refillAccum = 0;
           continue;
         }
-        // Only refill if mag is empty (adopts crate type) OR already matches crate ammo type
         if (mag.ammo > 0 && mag.ammoType !== def.type) continue;
-        // Special crates draw down finite reserve rounds
         if (def.type !== 'standard' && gameState.specialAmmo[def.type] <= 0) {
           mag.refillAccum = 0;
           continue;
@@ -893,6 +1181,45 @@ export function createGameEngine(
         (rightTarget?.kind === 'quickAmmoSwap' && rightTarget.ammoType === def.type);
       world.setAmmoBoxHighlight(handNearBox, anyRefilling, def.type, quickNearBox);
     }
+
+    // Highlight pedestals when carrying a floodlight OR aiming empty hand at a mounted floodlight
+    for (const pid of ['front', 'left', 'right'] as const) {
+      const hovered =
+        (leftTarget?.kind === 'pedestal' && leftTarget.id === pid) ||
+        (rightTarget?.kind === 'pedestal' && rightTarget.id === pid);
+      const holdingFlood =
+        gameState.heldDeployables['hand-left'] === 'floodlight' ||
+        gameState.heldDeployables['hand-right'] === 'floodlight';
+      const showEmptyHint = holdingFlood && !gameState.pedestals[pid].hasFloodlight;
+      world.setPedestalHighlight(pid, hovered || showEmptyHint);
+    }
+
+    // Highlight rear weapon rack slots
+    for (const slot of ['rack-0', 'rack-1', 'rack-2'] as const) {
+      const active =
+        (leftTarget?.kind === 'rack' && leftTarget.slot === slot) ||
+        (rightTarget?.kind === 'rack' && rightTarget.slot === slot);
+      world.setRackHighlight(slot, active);
+    }
+
+    // Show translucent placement ghosts when holding Armor or Rail Spikes
+    const activeArmorOrSpikes =
+      gameState.heldDeployables['hand-right'] === 'lightArmor' ||
+      gameState.heldDeployables['hand-right'] === 'heavyArmor' ||
+      gameState.heldDeployables['hand-right'] === 'spikes'
+        ? gameState.heldDeployables['hand-right']
+        : gameState.heldDeployables['hand-left'] === 'lightArmor' ||
+            gameState.heldDeployables['hand-left'] === 'heavyArmor' ||
+            gameState.heldDeployables['hand-left'] === 'spikes'
+          ? gameState.heldDeployables['hand-left']
+          : 'none';
+    const hoveredSide: CartDefenseSide | null =
+      rightTarget?.kind === 'defenseSide'
+        ? rightTarget.side
+        : leftTarget?.kind === 'defenseSide'
+          ? leftTarget.side
+          : null;
+    world.setDefenseGhosts(activeArmorOrSpikes, gameState, hoveredSide);
 
     const handNearLever =
       leftTarget?.kind === 'overdriveLever' ||
@@ -1192,8 +1519,12 @@ export function createGameEngine(
       const meleeDmg = isHead ? 20 : 14;
       const res = zombies.damageZombie(gameState, hitZombie.id, meleeDmg, isHead);
       // Slight melee knockback away from cart
-      const pushDir = hitZombie.side === 'left' ? -1 : 1;
-      hitZombie.x += pushDir * 0.22;
+      if (hitZombie.side === 'front') {
+        hitZombie.z -= 0.22;
+      } else {
+        const pushDir = hitZombie.side === 'left' ? -1 : 1;
+        hitZombie.x += pushDir * 0.22;
+      }
 
       const fxPos = desktopForward
         ? _zombiePos.set(
@@ -1489,16 +1820,19 @@ export function createGameEngine(
         if (!gameState.truckDispatched && gameState.zombies.length > 0) {
           let leftAlive = 0;
           let rightAlive = 0;
+          let frontAlive = 0;
           for (let i = 0; i < gameState.zombies.length; i++) {
             const z = gameState.zombies[i];
             if (z.state === 'dying') continue;
             if (z.side === 'left') leftAlive += 1;
-            else rightAlive += 1;
+            else if (z.side === 'right') rightAlive += 1;
+            else frontAlive += 1;
           }
-          const totalAlive = leftAlive + rightAlive;
+          const totalAlive = leftAlive + rightAlive + frontAlive;
           if (totalAlive > 0 && totalAlive <= TRADER_CONFIG.earlySpawnRemaining) {
             if (leftAlive === 0 || rightAlive === 0) {
-              const clearSide = leftAlive === 0 ? 'left' : 'right';
+              const clearSide: 'left' | 'right' =
+                rightAlive === 0 ? 'right' : 'left';
               gameState.truckSide = clearSide;
               gameState.truckDispatched = true;
               world.triggerTruckArrival(clearSide, false);
@@ -1559,42 +1893,73 @@ export function createGameEngine(
       gameState.driveSpeed = 0;
     }
 
+    const applyCartDefenseDamage = (side: CartDefenseSide, incomingDmg: number) => {
+      let remaining = incomingDmg;
+      const arm = gameState.cartArmor[side];
+      if (arm.tier !== 'none' && arm.hp > 0) {
+        const absorbed = Math.min(arm.hp, remaining);
+        arm.hp -= absorbed;
+        remaining -= absorbed;
+        if (arm.hp <= 0) {
+          arm.tier = 'none';
+          arm.hp = 0;
+          arm.maxHp = 0;
+        }
+      }
+      if (remaining > 0) {
+        gameState.cartHp = Math.max(0, gameState.cartHp - remaining);
+      }
+      gameState.cartHitFlashTimer = 0.22;
+      audio.playCartDamage();
+      dirtyHud = true;
+
+      if (gameState.cartHp <= 0) {
+        gameState.phase = 'gameover';
+        input.exitPointerLock();
+        if (gameState.inVR) {
+          world.showGameOverPanel(gameState, camera);
+        }
+        emitHudNow();
+      }
+    };
+
     zombies.update(
       dt,
       gameState,
       (dmg, zombie) => {
         if (gameState.phase !== 'wave') return;
-        gameState.cartHp = Math.max(0, gameState.cartHp - dmg);
-        gameState.cartHitFlashTimer = 0.22;
-        audio.playCartDamage();
-        dirtyHud = true;
+        applyCartDefenseDamage(zombie.side, dmg);
 
-        // Barbed Rail thorns counter-damage on the side struck!
-        const railLvl =
-          zombie.side === 'left'
-            ? gameState.upgrades.leftBarbed
-            : gameState.upgrades.rightBarbed;
-        if (railLvl > 0) {
-          const thornDmg = BARBED_RAIL_DAMAGE[Math.min(2, railLvl)];
-          const res = zombies.damageZombie(gameState, zombie.id, thornDmg, false);
-          _zombiePos.set(
-            zombie.side === 'left' ? -1.24 : 1.24,
-            1.4,
-            zombie.z,
+        // Rail Spikes counter-damage on the side struck (5 DMG to zombie, 1 HP self-damage)
+        const spk = gameState.cartSpikes[zombie.side];
+        if (spk.hp > 0) {
+          spk.hp = Math.max(0, spk.hp - SPIKES_SELF_DAMAGE);
+          if (spk.hp <= 0) {
+            spk.maxHp = 0;
+          }
+          const res = zombies.damageZombie(
+            gameState,
+            zombie.id,
+            SPIKES_DAMAGE,
+            false,
           );
+          if (zombie.side === 'front') {
+            _zombiePos.set(
+              zombie.x * 0.5,
+              1.4,
+              -CART_CONFIG.length * 0.5 - CART_CONFIG.noseLength * 0.5,
+            );
+          } else {
+            _zombiePos.set(
+              zombie.side === 'left' ? -1.24 : 1.24,
+              1.4,
+              zombie.z,
+            );
+          }
           damageNumbers.spawn(_zombiePos, res.appliedDamage, 'melee');
-          weapons.spawnSparks(_zombiePos, res.armored ? 0xcbd5e1 : 0xcbd5e1, 5);
+          weapons.spawnSparks(_zombiePos, 0xcbd5e1, 5);
           audio.playBarbedHit();
           if (res.killed) audio.playZombiePop();
-        }
-
-        if (gameState.cartHp <= 0) {
-          gameState.phase = 'gameover';
-          input.exitPointerLock();
-          if (gameState.inVR) {
-            world.showGameOverPanel(gameState, camera);
-          }
-          emitHudNow();
         }
       },
       (burnedZombie) => {
@@ -1629,33 +1994,37 @@ export function createGameEngine(
         }
 
         if (cartHit) {
-          _zombiePos.set(
-            shooter.side === 'left' ? -1.2 : 1.2,
-            1.35 + (Math.random() - 0.5) * 0.4,
-            shooter.z,
-          );
+          if (shooter.side === 'front') {
+            _zombiePos.set(
+              shooter.x * 0.4,
+              1.35 + (Math.random() - 0.5) * 0.35,
+              -CART_CONFIG.length * 0.5 - 0.35,
+            );
+          } else {
+            _zombiePos.set(
+              shooter.side === 'left' ? -1.2 : 1.2,
+              1.35 + (Math.random() - 0.5) * 0.4,
+              shooter.z,
+            );
+          }
           weapons.spawnTracer(muzzleWorldPos, _zombiePos, false, 0xffae42);
           weapons.spawnSparks(_zombiePos, 0xf59e0b, 4);
-          gameState.cartHp = Math.max(0, gameState.cartHp - bulletDmg);
-          gameState.cartHitFlashTimer = 0.2;
-          audio.playCartDamage();
-          dirtyHud = true;
-
-          if (gameState.cartHp <= 0) {
-            gameState.phase = 'gameover';
-            input.exitPointerLock();
-            if (gameState.inVR) {
-              world.showGameOverPanel(gameState, camera);
-            }
-            emitHudNow();
-          }
+          applyCartDefenseDamage(shooter.side, bulletDmg);
         } else if (!playerHit) {
           // Whizzing miss tracer across the cart deck
-          _zombiePos.set(
-            shooter.side === 'left' ? 2.4 : -2.4,
-            1.4 + Math.random() * 1.1,
-            shooter.z + (Math.random() - 0.5) * 2.2,
-          );
+          if (shooter.side === 'front') {
+            _zombiePos.set(
+              (Math.random() - 0.5) * 2.2,
+              1.4 + Math.random() * 1.1,
+              2.6,
+            );
+          } else {
+            _zombiePos.set(
+              shooter.side === 'left' ? 2.4 : -2.4,
+              1.4 + Math.random() * 1.1,
+              shooter.z + (Math.random() - 0.5) * 2.2,
+            );
+          }
           weapons.spawnTracer(muzzleWorldPos, _zombiePos, false, 0xffcc66);
         }
       },
@@ -1673,34 +2042,66 @@ export function createGameEngine(
       }
     }
 
-    // Update lightweight flashlight fog-cutting uniform cone
-    let flashGun: GunData | undefined;
-    if (gameState.inVR) {
-      const rGun = getGunInHand(gameState, 'hand-right');
-      const lGun = getGunInHand(gameState, 'hand-left');
-      flashGun =
-        rGun && rGun.hasFlashlight
-          ? rGun
-          : lGun && lGun.hasFlashlight
-            ? lGun
-            : undefined;
-    } else {
-      const pGun = getPrimaryGun(gameState);
-      if (pGun?.hasFlashlight) flashGun = pGun;
+    // Pack up to 4 active fog-cutting beams: placed floodlights -> held floodlights -> gun flashlights
+    let beamIdx = 0;
+    const pushFogBeam = (
+      origin: THREE.Vector3,
+      dir: THREE.Vector3,
+      cosOuter: number,
+      cosInner: number,
+      maxRange: number,
+      boost: number,
+    ) => {
+      if (beamIdx >= MAX_FOG_BEAMS) return;
+      FOG_UNIFORMS.uBeamOrigins.value[beamIdx].copy(origin);
+      FOG_UNIFORMS.uBeamDirs.value[beamIdx].copy(dir).normalize();
+      FOG_UNIFORMS.uBeamParams.value[beamIdx].set(
+        cosOuter,
+        cosInner,
+        maxRange,
+        boost,
+      );
+      beamIdx += 1;
+    };
+
+    if (gameState.phase !== 'title') {
+      // 1. Placed floodlights on the 3 equipment pedestals (wide 90° beam)
+      for (const pid of ['front', 'left', 'right'] as const) {
+        if (!gameState.pedestals[pid].hasFloodlight) continue;
+        world.getPedestalBeamWorld(pid, _flashOrigin, _flashDir);
+        pushFogBeam(_flashOrigin, _flashDir, 0.62, 0.78, 30, 0.68);
+      }
+
+      // 2. Carried floodlights in VR hands
+      if (gameState.inVR) {
+        for (const hand of ['hand-right', 'hand-left'] as const) {
+          if (gameState.heldDeployables[hand] !== 'floodlight') continue;
+          if (weapons.getFloodlightHandRay(hand, _flashOrigin, _flashDir)) {
+            pushFogBeam(_flashOrigin, _flashDir, 0.62, 0.78, 30, 0.68);
+          }
+        }
+      }
+
+      // 3. Weapon-mounted flashlights (tight beam)
+      if (gameState.inVR) {
+        for (const hand of ['hand-right', 'hand-left'] as const) {
+          const g = getGunInHand(gameState, hand);
+          if (g?.hasFlashlight && weapons.getMuzzleRay(g.id, _flashOrigin, _flashDir)) {
+            pushFogBeam(_flashOrigin, _flashDir, 0.955, 0.98, 28, 0.68);
+          }
+        }
+      } else {
+        const pGun = getPrimaryGun(gameState);
+        if (pGun?.hasFlashlight) {
+          camera.getWorldPosition(_flashOrigin);
+          camera.getWorldDirection(_flashDir);
+          pushFogBeam(_flashOrigin, _flashDir, 0.955, 0.98, 28, 0.68);
+        }
+      }
     }
 
-    if (flashGun && gameState.phase !== 'title') {
-      if (gameState.inVR) {
-        weapons.getMuzzleRay(flashGun.id, _flashOrigin, _flashDir);
-      } else {
-        camera.getWorldPosition(_flashOrigin);
-        camera.getWorldDirection(_flashDir);
-      }
-      FOG_UNIFORMS.uFlashOrigin.value.copy(_flashOrigin);
-      FOG_UNIFORMS.uFlashDir.value.copy(_flashDir);
-      FOG_UNIFORMS.uFlashActive.value = 1.0;
-    } else {
-      FOG_UNIFORMS.uFlashActive.value = 0.0;
+    for (let i = beamIdx; i < MAX_FOG_BEAMS; i++) {
+      FOG_UNIFORMS.uBeamParams.value[i].w = 0;
     }
 
     weapons.syncEquipmentAndBelt(
@@ -1709,6 +2110,7 @@ export function createGameEngine(
       camera,
       world.ammoAnchors,
       world.scrapAnchor,
+      world.rackAnchors,
     );
     updateVRInteractions(dt);
     weapons.update(dt, gameState.isReloading, 0);

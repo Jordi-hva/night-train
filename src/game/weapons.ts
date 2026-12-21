@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { AMMO_TYPES, BELT_CONFIG, COLORS, MagCapacity, WeaponId } from './config';
+import { AMMO_TYPES, BELT_CONFIG, COLORS, DeployableId, MagCapacity, WeaponId } from './config';
 import {
   BeltMagSlot,
   GameState,
   GunData,
   HandSide,
   HolsterSlot,
+  RackSlot,
   getPrimaryGun,
 } from './state';
 import {
@@ -84,6 +85,11 @@ export interface WeaponSystem {
   ) => boolean;
   getMuzzleWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
   getBayonetTipWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
+  getFloodlightHandRay: (
+    hand: HandSide,
+    outOrigin: THREE.Vector3,
+    outDir: THREE.Vector3,
+  ) => boolean;
   setLaserDistance: (
     gunId: number | null,
     dist: number | null,
@@ -107,6 +113,7 @@ export interface WeaponSystem {
     camera: THREE.Camera,
     ammoAnchors: Record<'standard' | 'incendiary' | 'ap' | 'shock', THREE.Object3D>,
     scrapAnchor: THREE.Object3D,
+    rackAnchors: Record<RackSlot, THREE.Object3D>,
   ) => void;
   update: (dt: number, isReloading: boolean, reloadProgress: number) => void;
   dispose: () => void;
@@ -165,6 +172,84 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
   const rightHandMagAnchor = new THREE.Object3D();
   rightHandMagAnchor.position.set(0, -0.008, -0.032);
   rightHandMagAnchor.rotation.set(-0.35, 0, 0);
+
+  // Held deployable visuals per VR hand (Floodlight, Light/Heavy Armor, Spikes)
+  const buildHeldDeployableVisuals = () => {
+    const floodMat = track(new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true }));
+    const floodLensMat = track(new THREE.MeshBasicMaterial({ color: 0xfff8dc }));
+    const floodBeamMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0xfff5d6,
+        transparent: true,
+        opacity: 0.06,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    const lightMat = track(new THREE.MeshLambertMaterial({ color: 0x64748b, flatShading: true }));
+    const heavyMat = track(new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true }));
+    const heavyTrimMat = track(new THREE.MeshLambertMaterial({ color: 0xf59e0b, flatShading: true }));
+    const spikeMat = track(new THREE.MeshLambertMaterial({ color: 0xcbd5e1, flatShading: true }));
+
+    const makeSet = (): Record<DeployableId, THREE.Group> => {
+      const fl = new THREE.Group();
+      const flBox = new THREE.Mesh(track(new THREE.BoxGeometry(0.18, 0.14, 0.12)), floodMat);
+      const flLens = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.1, 0.02)), floodLensMat);
+      flLens.position.set(0, 0, -0.065);
+      // 90 deg cone (half-angle 45 deg -> radius == length)
+      const coneLen = 4.2;
+      const flCone = new THREE.Mesh(
+        track(new THREE.ConeGeometry(coneLen, coneLen, 12, 1, true)),
+        floodBeamMat,
+      );
+      flCone.rotation.x = Math.PI / 2;
+      flCone.position.set(0, 0, -0.08 - coneLen * 0.5);
+      fl.add(flBox, flLens, flCone);
+      fl.visible = false;
+
+      const la = new THREE.Group();
+      const laPlate = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 0.18, 0.035)), lightMat);
+      la.add(laPlate);
+      la.visible = false;
+
+      const ha = new THREE.Group();
+      const haPlate = new THREE.Mesh(track(new THREE.BoxGeometry(0.32, 0.21, 0.055)), heavyMat);
+      const haBand = new THREE.Mesh(track(new THREE.BoxGeometry(0.33, 0.04, 0.06)), heavyTrimMat);
+      ha.add(haPlate, haBand);
+      ha.visible = false;
+
+      const sp = new THREE.Group();
+      const spBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.3, 0.045, 0.045)), heavyMat);
+      const coneGeo = track(new THREE.ConeGeometry(0.022, 0.14, 4));
+      for (const sx of [-0.1, 0, 0.1]) {
+        const c = new THREE.Mesh(coneGeo, spikeMat);
+        c.position.set(sx, 0.08, 0);
+        sp.add(c);
+      }
+      sp.add(spBar);
+      sp.visible = false;
+
+      return { floodlight: fl, lightArmor: la, heavyArmor: ha, spikes: sp };
+    };
+
+    const leftSet = makeSet();
+    const rightSet = makeSet();
+    const leftRoot = new THREE.Group();
+    const rightRoot = new THREE.Group();
+    leftRoot.position.set(0, -0.015, -0.08);
+    rightRoot.position.set(0, -0.015, -0.08);
+    leftRoot.rotation.copy(_vrRestEuler);
+    rightRoot.rotation.copy(_vrRestEuler);
+    for (const k of ['floodlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+      leftRoot.add(leftSet[k]);
+      rightRoot.add(rightSet[k]);
+    }
+    return {
+      'hand-left': { root: leftRoot, meshes: leftSet },
+      'hand-right': { root: rightRoot, meshes: rightSet },
+    };
+  };
+  const heldDeployVisuals = buildHeldDeployableVisuals();
 
   // Per-hand yellow shop pointer rays (stay active even when weapons are holstered!)
   const handPointerGeo = track(new THREE.BoxGeometry(0.0036, 0.0036, 1));
@@ -543,11 +628,13 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       if (leftCtrl) {
         leftCtrl.add(leftHandGlove);
         leftCtrl.add(leftHandMagAnchor);
+        leftCtrl.add(heldDeployVisuals['hand-left'].root);
         leftCtrl.add(handPointers['hand-left'].pivot);
       }
       if (rightCtrl) {
         rightCtrl.add(rightHandGlove);
         rightCtrl.add(rightHandMagAnchor);
+        rightCtrl.add(heldDeployVisuals['hand-right'].root);
         rightCtrl.add(handPointers['hand-right'].pivot);
       }
     },
@@ -639,6 +726,20 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       if (!rig) return false;
       rig.root.updateWorldMatrix(true, true);
       rig.bayonetTip.getWorldPosition(out);
+      return true;
+    },
+
+    getFloodlightHandRay(
+      hand: HandSide,
+      outOrigin: THREE.Vector3,
+      outDir: THREE.Vector3,
+    ): boolean {
+      const node = heldDeployVisuals[hand].root;
+      if (!node.parent) return false;
+      node.updateWorldMatrix(true, false);
+      outOrigin.setFromMatrixPosition(node.matrixWorld);
+      _rotMat.extractRotation(node.matrixWorld);
+      outDir.set(0, 0, -1).applyMatrix4(_rotMat).normalize();
       return true;
     },
 
@@ -784,6 +885,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       camera: THREE.Camera,
       ammoAnchors: Record<'standard' | 'incendiary' | 'ap' | 'shock', THREE.Object3D>,
       scrapAnchor: THREE.Object3D,
+      rackAnchors: Record<RackSlot, THREE.Object3D>,
     ) {
       desktopCameraRef = camera;
 
@@ -912,6 +1014,12 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           targetParent = holsterSlots[1].anchor;
         } else if (gun.location === 'scrap') {
           targetParent = scrapAnchor;
+        } else if (
+          gun.location === 'rack-0' ||
+          gun.location === 'rack-1' ||
+          gun.location === 'rack-2'
+        ) {
+          targetParent = rackAnchors[gun.location];
         }
 
         if (targetParent && rig.root.parent !== targetParent) {
@@ -922,6 +1030,14 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           } else if (gun.location === 'scrap') {
             rig.root.position.set(0, 0.0, 0.02);
             rig.root.rotation.set(0, 0, Math.PI / 2);
+          } else if (
+            gun.location === 'rack-0' ||
+            gun.location === 'rack-1' ||
+            gun.location === 'rack-2'
+          ) {
+            // Upright angled display on the rear weapon rack
+            rig.root.position.set(0, 0.08, 0);
+            rig.root.rotation.set(Math.PI / 2 - 0.16, Math.PI, 0);
           } else {
             rig.root.position.set(0, 0, 0);
             rig.root.rotation.set(0, 0, 0);
@@ -929,8 +1045,23 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         }
       }
 
-      leftHandGlove.visible = Boolean(leftControllerRef) && !leftHasGun;
-      rightHandGlove.visible = Boolean(rightControllerRef) && !rightHasGun;
+      // Sync held deployable meshes per hand
+      for (const h of ['hand-left', 'hand-right'] as const) {
+        const heldDep = state.heldDeployables[h];
+        const v = heldDeployVisuals[h];
+        for (const k of ['floodlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+          v.meshes[k].visible = heldDep === k;
+        }
+      }
+
+      leftHandGlove.visible =
+        Boolean(leftControllerRef) &&
+        !leftHasGun &&
+        !state.heldDeployables['hand-left'];
+      rightHandGlove.visible =
+        Boolean(rightControllerRef) &&
+        !rightHasGun &&
+        !state.heldDeployables['hand-right'];
 
       // Sync each magazine's parent & ammo bar
       for (const mag of state.magazines) {

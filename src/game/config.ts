@@ -199,14 +199,17 @@ export type ZombieTypeId =
   | 'police'
   | 'soldier';
 
+export function getBaselineZombieHp(playerCount: 1 | 2 | 3 | 4 = 1): number {
+  return 10 + (playerCount - 1) * 5;
+}
+
 export interface ZombieTypeConfig {
   id: ZombieTypeId;
   label: string;
-  hp: number;
+  hpMultiplier: number; // Scaled by baseline zombie HP (10/15/20/25 for 1–4 players)
   speed: number;
   damage: number;
   attackCooldown: number;
-  cashReward: number;
   headshotBonus: number;
   scale: number;
   skinColor: number;
@@ -227,12 +230,11 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   shambler: {
     id: 'shambler',
     label: 'Shambler',
-    hp: 10,
+    hpMultiplier: 1.0,
     speed: 1.85,
     damage: 8,
     attackCooldown: 1.35,
-    cashReward: 15,
-    headshotBonus: 10,
+    headshotBonus: 5,
     scale: 1.0,
     skinColor: 0x739c67,
     shirtColor: 0x3b4d63,
@@ -241,12 +243,11 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   runner: {
     id: 'runner',
     label: 'Runner',
-    hp: 10,
+    hpMultiplier: 1.0,
     speed: 2.75,
     damage: 6,
     attackCooldown: 0.95,
-    cashReward: 20,
-    headshotBonus: 12,
+    headshotBonus: 6,
     scale: 0.92,
     skinColor: 0x8ca860,
     shirtColor: 0x7c3434,
@@ -255,12 +256,11 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   brute: {
     id: 'brute',
     label: 'Brute',
-    hp: 20,
+    hpMultiplier: 2.0,
     speed: 1.3,
     damage: 14,
     attackCooldown: 1.7,
-    cashReward: 35,
-    headshotBonus: 20,
+    headshotBonus: 10,
     scale: 1.24,
     skinColor: 0x567350,
     shirtColor: 0x453b52,
@@ -269,12 +269,11 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   giant: {
     id: 'giant',
     label: 'Giant',
-    hp: 100,
+    hpMultiplier: 10.0,
     speed: 0.9,
     damage: 24,
     attackCooldown: 2.1,
-    cashReward: 85,
-    headshotBonus: 40,
+    headshotBonus: 25,
     scale: 2.0,
     skinColor: 0x496144,
     shirtColor: 0x2b2d38,
@@ -283,12 +282,11 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   police: {
     id: 'police',
     label: 'Officer',
-    hp: 20,
+    hpMultiplier: 2.0,
     speed: 1.75,
     damage: 7,
     attackCooldown: 1.85,
-    cashReward: 45,
-    headshotBonus: 25,
+    headshotBonus: 10,
     scale: 1.02,
     skinColor: 0x76936a,
     shirtColor: 0x1e3a5f,
@@ -305,12 +303,11 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   soldier: {
     id: 'soldier',
     label: 'Soldier',
-    hp: 25,
+    hpMultiplier: 2.5,
     speed: 1.55,
     damage: 9,
     attackCooldown: 2.4,
-    cashReward: 65,
-    headshotBonus: 35,
+    headshotBonus: 12,
     scale: 1.06,
     skinColor: 0x6b8558,
     shirtColor: 0x3f4f36,
@@ -480,18 +477,61 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
   },
 };
 
-export const SPEED_LOADER_RATES = [3.0, 5.0, 7.5, 10.0] as const;
-export const BARBED_RAIL_DAMAGE = [0, 4, 9] as const;
+export const LIGHT_ARMOR_HP = 100;
+export const HEAVY_ARMOR_HP = 300;
+export const SPIKES_MAX_HP = 50;
+export const SPIKES_DAMAGE = 5;
+export const SPIKES_SELF_DAMAGE = 1;
 
-export type UpgradeId =
-  | 'repair'
-  | 'cartHp'
-  | 'playerHp'
-  | 'leftLantern'
-  | 'rightLantern'
-  | 'speedLoader'
-  | 'leftBarbed'
-  | 'rightBarbed';
+export type DeployableId = 'floodlight' | 'lightArmor' | 'heavyArmor' | 'spikes';
+
+export interface DeployableConfig {
+  id: DeployableId;
+  label: string;
+  description: string;
+  price: number;
+  rarity: Rarity;
+}
+
+export const DEPLOYABLE_ORDER: DeployableId[] = [
+  'floodlight',
+  'lightArmor',
+  'heavyArmor',
+  'spikes',
+];
+
+export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
+  floodlight: {
+    id: 'floodlight',
+    label: 'Floodlight',
+    description: '90° beam · Carry or mount',
+    price: 1,
+    rarity: 'rare',
+  },
+  lightArmor: {
+    id: 'lightArmor',
+    label: 'Light Armor',
+    description: '100 HP · Left/Right/Front',
+    price: 1,
+    rarity: 'common',
+  },
+  heavyArmor: {
+    id: 'heavyArmor',
+    label: 'Heavy Armor',
+    description: '300 HP · Replaces Light',
+    price: 1,
+    rarity: 'rare',
+  },
+  spikes: {
+    id: 'spikes',
+    label: 'Rail Spikes',
+    description: '50 HP · 5 DMG per attack',
+    price: 1,
+    rarity: 'common',
+  },
+};
+
+export type UpgradeId = 'repair' | 'playerHp' | 'lantern';
 
 export interface UpgradeConfig {
   id: UpgradeId;
@@ -507,19 +547,10 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
   repair: {
     id: 'repair',
     label: 'Repair Cart',
-    description: 'Full Heal ($1/HP)',
+    description: 'Hull + Armor + Spikes ($1/HP)',
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 999,
-    rarity: 'common',
-  },
-  cartHp: {
-    id: 'cartHp',
-    label: '+Cart Armor',
-    description: '+50 Max Cart HP',
-    baseCost: 1,
-    costMultiplier: 1.0,
-    maxLevel: 6,
     rarity: 'common',
   },
   playerHp: {
@@ -531,50 +562,14 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     maxLevel: 6,
     rarity: 'common',
   },
-  leftLantern: {
-    id: 'leftLantern',
-    label: 'Left Lanterns',
-    description: '+Sight Left (-X)',
-    baseCost: 1,
-    costMultiplier: 1.0,
-    maxLevel: 3,
-    rarity: 'common',
-  },
-  rightLantern: {
-    id: 'rightLantern',
-    label: 'Right Lanterns',
-    description: '+Sight Right (+X)',
-    baseCost: 1,
-    costMultiplier: 1.0,
-    maxLevel: 3,
-    rarity: 'common',
-  },
-  speedLoader: {
-    id: 'speedLoader',
-    label: 'Speed Loader',
-    description: 'Faster ammo box refill',
-    baseCost: 1,
-    costMultiplier: 1.0,
-    maxLevel: 3,
-    rarity: 'rare',
-  },
-  leftBarbed: {
-    id: 'leftBarbed',
-    label: 'Left Barbed Rail',
-    description: 'Thorns DMG Left (-X)',
+  lantern: {
+    id: 'lantern',
+    label: 'Cart Lanterns',
+    description: '+Sight all sides',
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 2,
-    rarity: 'rare',
-  },
-  rightBarbed: {
-    id: 'rightBarbed',
-    label: 'Right Barbed Rail',
-    description: 'Thorns DMG Right (+X)',
-    baseCost: 1,
-    costMultiplier: 1.0,
-    maxLevel: 2,
-    rarity: 'rare',
+    rarity: 'common',
   },
 };
 
@@ -583,6 +578,7 @@ export const CART_CONFIG = {
   deckThickness: 0.14,
   width: 2.4,
   length: 3.6,
+  noseLength: 0.65,
   walkHalfX: 0.96,
   walkHalfZ: 1.48,
   railHeight: 0.82,
@@ -590,6 +586,7 @@ export const CART_CONFIG = {
   maxCartHp: 200,
   maxPlayerHp: 100,
   zombieStopX: 1.34,
+  zombieStopFrontZ: -2.52,
   spawnDistMin: 44,
   spawnDistMax: 51,
   driveDuration: 3.5,
@@ -597,10 +594,10 @@ export const CART_CONFIG = {
 } as const;
 
 export const AMMO_BOX_CONFIG = {
-  localX: 0,
+  localX: -0.14,
   localY: CART_CONFIG.deckY,
-  localZ: 1.38,
-  refillRate: 3.0, // bullets per second
+  localZ: 1.4,
+  refillRate: 6.0, // fixed quick rounds per second
   interactRadius: 0.28,
 } as const;
 
@@ -623,6 +620,9 @@ export const BELT_CONFIG = {
   magGrabRadius: 0.19,
   holsterGrabRadius: 0.25,
   gunMagWellRadius: 0.2,
+  pedestalGrabRadius: 0.34,
+  rackGrabRadius: 0.28,
+  armorPlaceRadius: 0.52,
 } as const;
 
 export const COLORS = {
@@ -644,27 +644,49 @@ export const COLORS = {
   vrLaser: 0x58c4dd,
 } as const;
 
-// Extreme fog: very close starting visibility (~8-10m), expanding up to ~36m at Lv 3
+// Extreme fog: close baseline visibility (~8-10m); unified lantern caps at Lv 2 (~22m); floodlight/flashlight cuts farthest
 export const FOG_DENSITY = 0.155;
 
-export const LANTERN_FOG_SCALES = [1.0, 0.68, 0.44, 0.27] as const;
+export const LANTERN_FOG_SCALES = [1.0, 0.72, 0.5] as const;
+
+export const MAX_FOG_BEAMS = 4;
 
 export const FOG_UNIFORMS = {
-  uLeftFogScale: { value: 1.0 },
-  uRightFogScale: { value: 1.0 },
-  uFlashOrigin: { value: new THREE.Vector3(0, 1.5, 0) },
-  uFlashDir: { value: new THREE.Vector3(0, 0, -1) },
-  uFlashActive: { value: 0.0 },
+  uFogScale: { value: 1.0 },
+  uBeamOrigins: {
+    value: [
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ],
+  },
+  uBeamDirs: {
+    value: [
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, 0, -1),
+    ],
+  },
+  // x = cosOuter, y = cosInner, z = maxRange, w = boost (0 = inactive)
+  uBeamParams: {
+    value: [
+      new THREE.Vector4(0.955, 0.98, 28, 0),
+      new THREE.Vector4(0.62, 0.78, 30, 0),
+      new THREE.Vector4(0.62, 0.78, 30, 0),
+      new THREE.Vector4(0.62, 0.78, 30, 0),
+    ],
+  },
 };
 
 export function applyDirectionalFog(mat: THREE.Material): void {
-  mat.customProgramCacheKey = () => 'nt-dir-fog-v2';
+  mat.customProgramCacheKey = () => 'nt-dir-fog-v3';
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uLeftFogScale = FOG_UNIFORMS.uLeftFogScale;
-    shader.uniforms.uRightFogScale = FOG_UNIFORMS.uRightFogScale;
-    shader.uniforms.uFlashOrigin = FOG_UNIFORMS.uFlashOrigin;
-    shader.uniforms.uFlashDir = FOG_UNIFORMS.uFlashDir;
-    shader.uniforms.uFlashActive = FOG_UNIFORMS.uFlashActive;
+    shader.uniforms.uFogScale = FOG_UNIFORMS.uFogScale;
+    shader.uniforms.uBeamOrigins = FOG_UNIFORMS.uBeamOrigins;
+    shader.uniforms.uBeamDirs = FOG_UNIFORMS.uBeamDirs;
+    shader.uniforms.uBeamParams = FOG_UNIFORMS.uBeamParams;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -687,29 +709,31 @@ export function applyDirectionalFog(mat: THREE.Material): void {
       .replace(
         '#include <fog_pars_fragment>',
         `#include <fog_pars_fragment>
-        uniform float uLeftFogScale;
-        uniform float uRightFogScale;
-        uniform vec3 uFlashOrigin;
-        uniform vec3 uFlashDir;
-        uniform float uFlashActive;
+        uniform float uFogScale;
+        uniform vec3 uBeamOrigins[4];
+        uniform vec3 uBeamDirs[4];
+        uniform vec4 uBeamParams[4];
         varying vec3 vNtWorldPos;`,
       )
       .replace(
         '#include <fog_fragment>',
         `#ifdef USE_FOG
-          float ntSideScale = mix(uLeftFogScale, uRightFogScale, smoothstep(-1.6, 1.6, vNtWorldPos.x));
-          float ntFlashBoost = 0.0;
-          if (uFlashActive > 0.5) {
-            vec3 ntToFrag = vNtWorldPos - uFlashOrigin;
-            float ntDist = length(ntToFrag);
-            if (ntDist > 0.1 && ntDist < 28.0) {
-              float ntCos = dot(ntToFrag / ntDist, uFlashDir);
-              float ntCone = smoothstep(0.955, 0.980, ntCos);
-              float ntRange = 1.0 - smoothstep(13.0, 28.0, ntDist);
-              ntFlashBoost = ntCone * ntRange * 0.68;
+          float ntBeamBoost = 0.0;
+          for (int i = 0; i < 4; i++) {
+            float bStrength = uBeamParams[i].w;
+            if (bStrength > 0.001) {
+              vec3 ntToFrag = vNtWorldPos - uBeamOrigins[i];
+              float ntDist = length(ntToFrag);
+              float maxR = uBeamParams[i].z;
+              if (ntDist > 0.1 && ntDist < maxR) {
+                float ntCos = dot(ntToFrag / ntDist, uBeamDirs[i]);
+                float ntCone = smoothstep(uBeamParams[i].x, uBeamParams[i].y, ntCos);
+                float ntRange = 1.0 - smoothstep(maxR * 0.48, maxR, ntDist);
+                ntBeamBoost = max(ntBeamBoost, ntCone * ntRange * bStrength);
+              }
             }
           }
-          float ntDensity = fogDensity * ntSideScale * (1.0 - ntFlashBoost);
+          float ntDensity = fogDensity * uFogScale * (1.0 - ntBeamBoost);
           float fogFactor = 1.0 - exp( - ntDensity * ntDensity * vFogDepth * vFogDepth );
           gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
         #endif`,

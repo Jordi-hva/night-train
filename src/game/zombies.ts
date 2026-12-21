@@ -4,7 +4,7 @@ import {
   ZOMBIE_TYPES,
   ZombieTypeId,
   applyDirectionalFog,
-  getWaveHpScale,
+  getBaselineZombieHp,
   getWaveSpeedScale,
 } from './config';
 import { GameState, ZombieData, ZombieSide } from './state';
@@ -295,23 +295,37 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
     hitTargets,
     spawnZombie(state: GameState, typeId: ZombieTypeId) {
       const cfg = ZOMBIE_TYPES[typeId];
-      const side: ZombieSide = Math.random() < 0.5 ? 'left' : 'right';
+      // Spawn from left (~36%), right (~36%), or front (~28%)
+      const sideRoll = Math.random();
+      const side: ZombieSide =
+        sideRoll < 0.28 ? 'front' : sideRoll < 0.64 ? 'left' : 'right';
 
-      // Spawn deep behind the fog across varied approach angles (±42 deg off side axis)
-      const angle = (Math.random() - 0.5) * 1.46;
+      let x = 0;
+      let z = 0;
+      let targetX = 0;
+      let targetZ = 0;
       const dist =
         CART_CONFIG.spawnDistMin +
         Math.random() * (CART_CONFIG.spawnDistMax - CART_CONFIG.spawnDistMin);
 
-      const x = (side === 'left' ? -1 : 1) * Math.cos(angle) * dist;
-      const z = Math.sin(angle) * dist;
+      if (side === 'front') {
+        const angle = (Math.random() - 0.5) * 0.85;
+        x = Math.sin(angle) * dist;
+        z = -Math.cos(angle) * dist;
+        targetX = (Math.random() - 0.5) * 0.72;
+        targetZ = CART_CONFIG.zombieStopFrontZ;
+      } else {
+        // Spawn deep behind the fog across varied approach angles (±42 deg off side axis)
+        const angle = (Math.random() - 0.5) * 1.46;
+        x = (side === 'left' ? -1 : 1) * Math.cos(angle) * dist;
+        z = Math.sin(angle) * dist;
+        targetX =
+          side === 'left' ? -CART_CONFIG.zombieStopX : CART_CONFIG.zombieStopX;
+        targetZ = (Math.random() - 0.5) * (CART_CONFIG.length - 0.75);
+      }
 
-      // Always converge onto a point along the left or right cart side walls
-      const targetX =
-        side === 'left' ? -CART_CONFIG.zombieStopX : CART_CONFIG.zombieStopX;
-      const targetZ = (Math.random() - 0.5) * (CART_CONFIG.length - 0.75);
-
-      const hp = Math.round(cfg.hp * getWaveHpScale(state.wave));
+      const baselineHp = getBaselineZombieHp(state.playerCount);
+      const hp = Math.round(baselineHp * cfg.hpMultiplier);
       const speed =
         cfg.speed * getWaveSpeedScale(state.wave) * (0.92 + Math.random() * 0.16);
 
@@ -385,7 +399,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         z.hp = 0;
         z.state = 'dying';
         z.deathTimer = 0.22;
-        const cashEarned = cfg.cashReward + (isHeadshot ? cfg.headshotBonus : 0);
+        const cashEarned = z.maxHp;
         state.cash += cashEarned;
         state.kills += 1;
         if (isHeadshot) state.headshots += 1;
@@ -448,8 +462,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 z.hp = 0;
                 z.state = 'dying';
                 z.deathTimer = 0.22;
-                const cfg = ZOMBIE_TYPES[z.type];
-                state.cash += cfg.cashReward;
+                state.cash += z.maxHp;
                 state.kills += 1;
                 rig.headMesh.traverse((obj) => {
                   obj.userData.zombieId = -1;
@@ -545,7 +558,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             z.z = z.targetZ;
             z.state = 'attacking';
             z.attackTimer = 0.25;
-            rig.root.rotation.y = z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
+            rig.root.rotation.y =
+              z.side === 'front' ? 0 : z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
           } else {
             z.x += (dx / dist) * step;
             z.z += (dz / dist) * step;
@@ -610,7 +624,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             rig.leftArm.rotation.x = -Math.PI * 0.44;
             rig.rightArm.rotation.x = -Math.PI * 0.48;
           } else {
-            rig.root.rotation.y = z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
+            rig.root.rotation.y =
+              z.side === 'front' ? 0 : z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
             z.attackTimer -= dt;
             if (z.attackTimer <= 0) {
               z.attackTimer = z.attackCooldown;
@@ -627,8 +642,13 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
               armSwing = p * 0.55;
             }
 
-            const dirX = z.side === 'left' ? 1 : -1;
-            rig.root.position.set(z.x + dirX * lungeOffset, 0, z.z);
+            const dirX = z.side === 'front' ? 0 : z.side === 'left' ? 1 : -1;
+            const dirZ = z.side === 'front' ? 1 : 0;
+            rig.root.position.set(
+              z.x + dirX * lungeOffset,
+              0,
+              z.z + dirZ * lungeOffset,
+            );
             rig.root.rotation.z = 0;
             rig.leftLeg.rotation.x = 0;
             rig.rightLeg.rotation.x = 0;

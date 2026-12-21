@@ -6,6 +6,7 @@ import {
   AmmoTypeId,
   CART_CONFIG,
   COLORS,
+  DEPLOYABLES,
   FOG_UNIFORMS,
   MAG_TIERS,
   RARITY_COLORS,
@@ -17,7 +18,11 @@ import {
   applyDirectionalFog,
 } from './config';
 import {
+  CartDefenseSide,
+  DeployableId,
   GameState,
+  PedestalId,
+  RackSlot,
   ShopOffer,
   ZombieSide,
   getGunAtLocation,
@@ -25,6 +30,7 @@ import {
   getMagAtLocation,
   getOfferCost,
   getOfferRarity,
+  getRepairCost,
   gunNeedsAttachment,
   hasAnyFreeHand,
 } from './state';
@@ -68,19 +74,34 @@ export interface WorldController {
   ammoAnchors: Record<AmmoTypeId, THREE.Object3D>;
   scrapAnchor: THREE.Object3D;
   leverAnchor: THREE.Object3D;
+  rackAnchors: Record<RackSlot, THREE.Object3D>;
+  pedestalAnchors: Record<PedestalId, THREE.Object3D>;
+  defenseAnchors: Record<CartDefenseSide, THREE.Object3D>;
   setAmmoBoxHighlight: (
     highlighted: boolean,
     refilling: boolean,
     type?: AmmoTypeId,
     quickHighlight?: boolean,
   ) => void;
-  setScrapHighlight: (highlighted: boolean, hasMagInTray: boolean) => void;
+  setScrapHighlight: (highlighted: boolean, hasItemInTray: boolean) => void;
   setLeverOverdriveHighlight: (active: boolean) => void;
+  setPedestalHighlight: (id: PedestalId, active: boolean) => void;
+  setRackHighlight: (slot: RackSlot, active: boolean) => void;
+  setDefenseGhosts: (
+    kind: 'none' | 'lightArmor' | 'heavyArmor' | 'spikes',
+    state: GameState,
+    hoveredSide: CartDefenseSide | null,
+  ) => void;
+  getPedestalBeamWorld: (
+    id: PedestalId,
+    outOrigin: THREE.Vector3,
+    outDir: THREE.Vector3,
+  ) => void;
   showGameOverPanel: (state: GameState, camera: THREE.Camera) => void;
   hideGameOverPanel: () => void;
   getGameOverInteractables: () => THREE.Object3D[];
-  triggerTruckArrival: (side: ZombieSide, autoOpen: boolean) => void;
-  openTruckShop: (fallbackSide: ZombieSide) => void;
+  triggerTruckArrival: (side: Exclude<ZombieSide, 'front'>, autoOpen: boolean) => void;
+  openTruckShop: (fallbackSide: Exclude<ZombieSide, 'front'>) => void;
   triggerTruckDeparture: () => void;
   triggerOfferError: (offerIndex: number) => void;
   resetTruck: () => void;
@@ -327,152 +348,318 @@ export function createWorld(scene: THREE.Scene): WorldController {
     }
   }
 
-  // Barbed Rail Spike Tiers (left -X and right +X, 2 solidly anchored levels)
-  const spikeSteelMat = makeLambert(0x94a3b8);
-  const spikeDarkMat = makeLambert(0x475569);
-  const railSpikeLen = 0.22;
-  const floorSpikeLen = 0.36;
-  const railSpikeGeo = trackDisposable(new THREE.ConeGeometry(0.032, railSpikeLen, 4));
-  const floorSpikeGeo = trackDisposable(new THREE.ConeGeometry(0.044, floorSpikeLen, 4));
-  const railStripGeo = trackDisposable(
-    new THREE.BoxGeometry(0.038, 0.068, CART_CONFIG.length - 0.14),
+  // --- Pointy Front Prow (extends forward along -Z so front vs back is unmistakable) ---
+  const noseLen = CART_CONFIG.noseLength;
+  const prowShape = new THREE.Shape();
+  prowShape.moveTo(-halfW, 0);
+  prowShape.lineTo(halfW, 0);
+  prowShape.lineTo(0, noseLen);
+  prowShape.closePath();
+
+  const prowDeckGeo = trackDisposable(
+    new THREE.ExtrudeGeometry(prowShape, {
+      depth: CART_CONFIG.deckThickness,
+      bevelEnabled: false,
+    }),
   );
-  const floorBracketGeo = trackDisposable(
-    new THREE.BoxGeometry(0.072, 0.12, CART_CONFIG.length - 0.14),
+  const prowDeck = new THREE.Mesh(prowDeckGeo, deckMat);
+  prowDeck.rotation.x = -Math.PI / 2;
+  prowDeck.position.set(0, deckY - CART_CONFIG.deckThickness, -halfL);
+  cartGroup.add(prowDeck);
+
+  const prowChassisShape = new THREE.Shape();
+  prowChassisShape.moveTo(-halfW - 0.04, 0);
+  prowChassisShape.lineTo(halfW + 0.04, 0);
+  prowChassisShape.lineTo(0, noseLen + 0.08);
+  prowChassisShape.closePath();
+  const prowChassisGeo = trackDisposable(
+    new THREE.ExtrudeGeometry(prowChassisShape, {
+      depth: 0.16,
+      bevelEnabled: false,
+    }),
   );
+  const prowChassis = new THREE.Mesh(prowChassisGeo, trimMat);
+  prowChassis.rotation.x = -Math.PI / 2;
+  prowChassis.position.set(0, deckY - CART_CONFIG.deckThickness - 0.16, -halfL);
+  cartGroup.add(prowChassis);
 
-  // Helper: pivot sits directly on the bar face so spike base embeds slightly inside (zero floating!)
-  const addAnchoredSpike = (
-    parent: THREE.Object3D,
-    geo: THREE.ConeGeometry,
-    len: number,
-    px: number,
-    py: number,
-    pz: number,
-    rotZ: number,
-  ) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(px, py, pz);
-    pivot.rotation.z = rotZ;
-    const cone = new THREE.Mesh(geo, spikeSteelMat);
-    cone.position.y = len * 0.42; // base sits inside mounting bar
-    pivot.add(cone);
-    parent.add(pivot);
-  };
+  // V-shaped angled prow guardrails & kickplates
+  const prowEdgeLen = Math.hypot(halfW, noseLen);
+  const prowYaw = Math.atan2(noseLen, halfW);
+  const prowKickGeo = trackDisposable(new THREE.BoxGeometry(prowEdgeLen, 0.2, 0.08));
+  const prowTopGeo = trackDisposable(new THREE.BoxGeometry(prowEdgeLen, 0.07, 0.07));
+  for (const s of [-1, 1] as const) {
+    const midX = s * halfW * 0.5;
+    const midZ = -halfL - noseLen * 0.5;
+    const pk = new THREE.Mesh(prowKickGeo, trimMat);
+    pk.position.set(midX, deckY + 0.1, midZ);
+    pk.rotation.y = -s * prowYaw;
+    cartGroup.add(pk);
 
-  const buildBarbedRailSide = (sideSign: -1 | 1): THREE.Group[] => {
-    // Side top rail outer face is at sideSign * (halfW - 0.005), y = deckY + railHeight - 0.035
-    const railFaceX = sideSign * (halfW - 0.005);
-    const railY = deckY + CART_CONFIG.railHeight - 0.035;
-    // Side kickboard outer face is at sideSign * halfW, resting on deckY
-    const floorFaceX = sideSign * halfW;
-    const floorY = deckY + 0.075;
+    const pt = new THREE.Mesh(prowTopGeo, railBarMat);
+    pt.position.set(midX, deckY + CART_CONFIG.railHeight - 0.035, midZ);
+    pt.rotation.y = -s * prowYaw;
+    cartGroup.add(pt);
+  }
 
-    const lv1 = new THREE.Group();
-    lv1.visible = false;
-    const railStrip = new THREE.Mesh(railStripGeo, spikeDarkMat);
-    railStrip.position.set(railFaceX + sideSign * 0.012, railY, 0);
-    lv1.add(railStrip);
-    const railCount = 9;
-    for (let i = 0; i < railCount; i++) {
-      const z = -1.48 + (i / (railCount - 1)) * 2.96;
-      addAnchoredSpike(
-        lv1,
-        railSpikeGeo,
-        railSpikeLen,
-        railFaceX + sideSign * 0.018,
-        railY,
-        z,
-        sideSign * -Math.PI * 0.42,
-      );
-    }
-
-    const lv2 = new THREE.Group();
-    lv2.visible = false;
-    // Reuse identical top-rail strip + spikes on Level 2
-    const railStrip2 = new THREE.Mesh(railStripGeo, spikeDarkMat);
-    railStrip2.position.set(railFaceX + sideSign * 0.012, railY, 0);
-    lv2.add(railStrip2);
-    for (let i = 0; i < railCount; i++) {
-      const z = -1.48 + (i / (railCount - 1)) * 2.96;
-      addAnchoredSpike(
-        lv2,
-        railSpikeGeo,
-        railSpikeLen,
-        railFaceX + sideSign * 0.018,
-        railY,
-        z,
-        sideSign * -Math.PI * 0.42,
-      );
-    }
-    // Level 2 floor bracket bolted flush to cart deck edge + longer outward/upward spikes
-    const floorBracket = new THREE.Mesh(floorBracketGeo, spikeDarkMat);
-    floorBracket.position.set(floorFaceX + sideSign * 0.02, deckY + 0.06, 0);
-    lv2.add(floorBracket);
-    const floorCount = 8;
-    for (let i = 0; i < floorCount; i++) {
-      const z = -1.36 + (i / (floorCount - 1)) * 2.72;
-      addAnchoredSpike(
-        lv2,
-        floorSpikeGeo,
-        floorSpikeLen,
-        floorFaceX + sideSign * 0.032,
-        floorY,
-        z,
-        sideSign * -Math.PI * 0.36,
-      );
-    }
-
-    cartGroup.add(lv1, lv2);
-    return [lv1, lv2];
-  };
-  const leftBarbedTiers = buildBarbedRailSide(-1);
-  const rightBarbedTiers = buildBarbedRailSide(1);
-
-  // Front & back low rails
+  // Rear low end rail (front nose replaces old flat front rail)
   const endRailGeo = trackDisposable(
     new THREE.BoxGeometry(CART_CONFIG.width, 0.08, 0.08),
   );
   const endKickGeo = trackDisposable(
     new THREE.BoxGeometry(CART_CONFIG.width, 0.22, 0.08),
   );
-  for (const ez of [-halfL + 0.04, halfL - 0.04]) {
-    const endKick = new THREE.Mesh(endKickGeo, trimMat);
-    endKick.position.set(0, deckY + 0.11, ez);
-    cartGroup.add(endKick);
+  const rearKick = new THREE.Mesh(endKickGeo, trimMat);
+  rearKick.position.set(0, deckY + 0.11, halfL - 0.04);
+  cartGroup.add(rearKick);
+  const rearTop = new THREE.Mesh(endRailGeo, railBarMat);
+  rearTop.position.set(0, deckY + CART_CONFIG.railHeight - 0.04, halfL - 0.04);
+  cartGroup.add(rearTop);
 
-    const endTop = new THREE.Mesh(endRailGeo, railBarMat);
-    endTop.position.set(0, deckY + CART_CONFIG.railHeight - 0.04, ez);
-    cartGroup.add(endTop);
+  // Subtle steel cowcatcher wedge beneath the nose
+  const cowcatcher = new THREE.Mesh(
+    trackDisposable(new THREE.ConeGeometry(0.62, 0.42, 4)),
+    trimMat,
+  );
+  cowcatcher.rotation.y = Math.PI / 4;
+  cowcatcher.rotation.x = -Math.PI / 2;
+  cowcatcher.scale.set(1.5, 0.72, 1.0);
+  cowcatcher.position.set(0, deckY - 0.34, -halfL - noseLen * 0.56);
+  cartGroup.add(cowcatcher);
+
+  // --- Deployable Armor Plating & Rail Spikes (Left / Right / Front) + Placement Ghosts ---
+  const lightArmorMat = makeLambert(0x64748b);
+  const heavyArmorMat = makeLambert(0x334155);
+  const armorTrimMat = makeLambert(0x1e293b);
+  const spikeSteelMat = makeLambert(0x94a3b8);
+  const spikeDarkMat = makeLambert(0x475569);
+
+  const makeGhostMat = (color: number) =>
+    trackDisposable(
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      }),
+    );
+
+  const sideLightArmorGeo = trackDisposable(
+    new THREE.BoxGeometry(0.06, 0.66, CART_CONFIG.length - 0.18),
+  );
+  const sideHeavyArmorGeo = trackDisposable(
+    new THREE.BoxGeometry(0.11, 0.92, CART_CONFIG.length - 0.12),
+  );
+  const sideRibGeo = trackDisposable(new THREE.BoxGeometry(0.14, 0.96, 0.12));
+  const prowLightArmorGeo = trackDisposable(
+    new THREE.BoxGeometry(prowEdgeLen - 0.06, 0.64, 0.06),
+  );
+  const prowHeavyArmorGeo = trackDisposable(
+    new THREE.BoxGeometry(prowEdgeLen, 0.88, 0.11),
+  );
+  const railSpikeLen = 0.24;
+  const railSpikeGeo = trackDisposable(new THREE.ConeGeometry(0.032, railSpikeLen, 4));
+  const railStripGeo = trackDisposable(
+    new THREE.BoxGeometry(0.04, 0.068, CART_CONFIG.length - 0.14),
+  );
+  const prowStripGeo = trackDisposable(
+    new THREE.BoxGeometry(prowEdgeLen - 0.04, 0.068, 0.04),
+  );
+
+  const addAnchoredSpike = (
+    parent: THREE.Object3D,
+    px: number,
+    py: number,
+    pz: number,
+    rotX: number,
+    rotZ: number,
+    mat: THREE.Material,
+  ) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(px, py, pz);
+    pivot.rotation.set(rotX, 0, rotZ);
+    const cone = new THREE.Mesh(railSpikeGeo, mat);
+    cone.position.y = railSpikeLen * 0.42;
+    pivot.add(cone);
+    parent.add(pivot);
+  };
+
+  interface DefenseVisuals {
+    light: THREE.Group;
+    heavy: THREE.Group;
+    spikes: THREE.Group;
+    armorGhost: THREE.Group;
+    armorGhostMat: THREE.MeshBasicMaterial;
+    spikesGhost: THREE.Group;
+    spikesGhostMat: THREE.MeshBasicMaterial;
+    anchor: THREE.Object3D;
   }
 
-  // Corner Lantern Posts with 4 progressive upgrade tiers (no downward light rays)
+  const buildSideDefense = (sideSign: -1 | 1): DefenseVisuals => {
+    const railFaceX = sideSign * (halfW - 0.005);
+    const railY = deckY + CART_CONFIG.railHeight - 0.035;
+
+    const light = new THREE.Group();
+    light.visible = false;
+    const lp = new THREE.Mesh(sideLightArmorGeo, lightArmorMat);
+    lp.position.set(sideSign * (halfW + 0.025), deckY + 0.42, 0);
+    light.add(lp);
+
+    const heavy = new THREE.Group();
+    heavy.visible = false;
+    const hp = new THREE.Mesh(sideHeavyArmorGeo, heavyArmorMat);
+    hp.position.set(sideSign * (halfW + 0.045), deckY + 0.52, 0);
+    heavy.add(hp);
+    for (const rz of [-1.2, 0, 1.2]) {
+      const rib = new THREE.Mesh(sideRibGeo, armorTrimMat);
+      rib.position.set(sideSign * (halfW + 0.055), deckY + 0.52, rz);
+      heavy.add(rib);
+    }
+
+    const spikes = new THREE.Group();
+    spikes.visible = false;
+    const strip = new THREE.Mesh(railStripGeo, spikeDarkMat);
+    strip.position.set(railFaceX + sideSign * 0.014, railY, 0);
+    spikes.add(strip);
+    for (let i = 0; i < 10; i++) {
+      const z = -1.52 + (i / 9) * 3.04;
+      addAnchoredSpike(
+        spikes,
+        railFaceX + sideSign * 0.02,
+        railY,
+        z,
+        0,
+        sideSign * -Math.PI * 0.42,
+        spikeSteelMat,
+      );
+    }
+
+    const armorGhostMat = makeGhostMat(0x38bdf8);
+    const armorGhost = new THREE.Group();
+    armorGhost.visible = false;
+    const agMesh = new THREE.Mesh(sideHeavyArmorGeo, armorGhostMat);
+    agMesh.position.set(sideSign * (halfW + 0.04), deckY + 0.5, 0);
+    armorGhost.add(agMesh);
+
+    const spikesGhostMat = makeGhostMat(0x38bdf8);
+    const spikesGhost = new THREE.Group();
+    spikesGhost.visible = false;
+    const sgStrip = new THREE.Mesh(railStripGeo, spikesGhostMat);
+    sgStrip.position.set(railFaceX + sideSign * 0.014, railY, 0);
+    spikesGhost.add(sgStrip);
+    for (let i = 0; i < 10; i++) {
+      const z = -1.52 + (i / 9) * 3.04;
+      addAnchoredSpike(
+        spikesGhost,
+        railFaceX + sideSign * 0.02,
+        railY,
+        z,
+        0,
+        sideSign * -Math.PI * 0.42,
+        spikesGhostMat,
+      );
+    }
+
+    const anchor = new THREE.Object3D();
+    anchor.position.set(sideSign * (halfW - 0.1), deckY + 0.85, 0);
+    cartGroup.add(light, heavy, spikes, armorGhost, spikesGhost, anchor);
+    return { light, heavy, spikes, armorGhost, armorGhostMat, spikesGhost, spikesGhostMat, anchor };
+  };
+
+  const buildFrontDefense = (): DefenseVisuals => {
+    const railY = deckY + CART_CONFIG.railHeight - 0.035;
+    const light = new THREE.Group();
+    light.visible = false;
+    const heavy = new THREE.Group();
+    heavy.visible = false;
+    const spikes = new THREE.Group();
+    spikes.visible = false;
+    const armorGhostMat = makeGhostMat(0x38bdf8);
+    const armorGhost = new THREE.Group();
+    armorGhost.visible = false;
+    const spikesGhostMat = makeGhostMat(0x38bdf8);
+    const spikesGhost = new THREE.Group();
+    spikesGhost.visible = false;
+
+    for (const s of [-1, 1] as const) {
+      const midX = s * halfW * 0.5;
+      const midZ = -halfL - noseLen * 0.5;
+      const nx = (s * noseLen) / prowEdgeLen;
+      const nz = -halfW / prowEdgeLen;
+
+      const lp = new THREE.Mesh(prowLightArmorGeo, lightArmorMat);
+      lp.position.set(midX + nx * 0.05, deckY + 0.41, midZ + nz * 0.05);
+      lp.rotation.y = -s * prowYaw;
+      light.add(lp);
+
+      const hp = new THREE.Mesh(prowHeavyArmorGeo, heavyArmorMat);
+      hp.position.set(midX + nx * 0.075, deckY + 0.5, midZ + nz * 0.075);
+      hp.rotation.y = -s * prowYaw;
+      heavy.add(hp);
+
+      const ag = new THREE.Mesh(prowHeavyArmorGeo, armorGhostMat);
+      ag.position.set(midX + nx * 0.07, deckY + 0.49, midZ + nz * 0.07);
+      ag.rotation.y = -s * prowYaw;
+      armorGhost.add(ag);
+
+      const spGroup = new THREE.Group();
+      spGroup.position.set(midX + nx * 0.03, railY, midZ + nz * 0.03);
+      spGroup.rotation.y = -s * prowYaw;
+      const strip = new THREE.Mesh(prowStripGeo, spikeDarkMat);
+      spGroup.add(strip);
+      for (let i = 0; i < 5; i++) {
+        const lx = -0.5 + (i / 4) * 1.0;
+        addAnchoredSpike(spGroup, lx, 0, -0.02, -Math.PI * 0.42, 0, spikeSteelMat);
+      }
+      spikes.add(spGroup);
+
+      const sgGroup = new THREE.Group();
+      sgGroup.position.set(midX + nx * 0.03, railY, midZ + nz * 0.03);
+      sgGroup.rotation.y = -s * prowYaw;
+      sgGroup.add(new THREE.Mesh(prowStripGeo, spikesGhostMat));
+      for (let i = 0; i < 5; i++) {
+        const lx = -0.5 + (i / 4) * 1.0;
+        addAnchoredSpike(sgGroup, lx, 0, -0.02, -Math.PI * 0.42, 0, spikesGhostMat);
+      }
+      spikesGhost.add(sgGroup);
+    }
+
+    const anchor = new THREE.Object3D();
+    anchor.position.set(0, deckY + 0.85, -halfL - noseLen * 0.55);
+    cartGroup.add(light, heavy, spikes, armorGhost, spikesGhost, anchor);
+    return { light, heavy, spikes, armorGhost, armorGhostMat, spikesGhost, spikesGhostMat, anchor };
+  };
+
+  const defenseVisuals: Record<CartDefenseSide, DefenseVisuals> = {
+    left: buildSideDefense(-1),
+    right: buildSideDefense(1),
+    front: buildFrontDefense(),
+  };
+
+  const defenseAnchors: Record<CartDefenseSide, THREE.Object3D> = {
+    left: defenseVisuals.left.anchor,
+    right: defenseVisuals.right.anchor,
+    front: defenseVisuals.front.anchor,
+  };
+
+  // --- Front Corner Lantern Posts ONLY (2 lanterns, unified upgrades Lv 0..2) ---
   const lanternPostGeo = trackDisposable(new THREE.BoxGeometry(0.09, 1.38, 0.09));
   const brassMat = makeLambert(0xb48436);
-
-  const leftLanternBulbMat = trackDisposable(
+  const unifiedLanternBulbMat = trackDisposable(
     new THREE.MeshBasicMaterial({ color: 0xe89b2d }),
   );
-  const rightLanternBulbMat = trackDisposable(
-    new THREE.MeshBasicMaterial({ color: 0xe89b2d }),
-  );
-  const lensGlowMat = trackDisposable(
-    new THREE.MeshBasicMaterial({ color: 0xffffff }),
-  );
 
-  // Tier 0 geometries (basic small box + cap)
+  // Tier 0 geometries
   const t0BulbGeo = trackDisposable(new THREE.BoxGeometry(0.11, 0.15, 0.11));
   const t0CapGeo = trackDisposable(new THREE.ConeGeometry(0.13, 0.11, 4));
-
-  // Tier 1 geometries (larger 2x3 paned lantern)
+  // Tier 1 geometries
   const t1BaseGeo = trackDisposable(new THREE.BoxGeometry(0.21, 0.03, 0.21));
   const t1CoreGeo = trackDisposable(new THREE.BoxGeometry(0.17, 0.24, 0.17));
   const t1CapGeo = trackDisposable(new THREE.ConeGeometry(0.18, 0.12, 4));
   const t1CornerPostGeo = trackDisposable(new THREE.BoxGeometry(0.022, 0.25, 0.022));
   const t1VBarGeo = trackDisposable(new THREE.BoxGeometry(0.014, 0.24, 0.014));
   const t1HRingGeo = trackDisposable(new THREE.BoxGeometry(0.19, 0.014, 0.19));
-
-  // Tier 2 & 3 geometries (larger 3x4 paned lantern + round lenses on Tier 3)
+  // Tier 2 geometries
   const t2BaseGeo = trackDisposable(new THREE.BoxGeometry(0.27, 0.035, 0.27));
   const t2CoreGeo = trackDisposable(new THREE.BoxGeometry(0.22, 0.32, 0.22));
   const t2CollarGeo = trackDisposable(new THREE.BoxGeometry(0.25, 0.03, 0.25));
@@ -480,11 +667,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const t2CornerPostGeo = trackDisposable(new THREE.BoxGeometry(0.024, 0.33, 0.024));
   const t2VBarGeo = trackDisposable(new THREE.BoxGeometry(0.014, 0.32, 0.014));
   const t2HRingGeo = trackDisposable(new THREE.BoxGeometry(0.245, 0.014, 0.245));
-  const t3BezelGeo = trackDisposable(new THREE.CylinderGeometry(0.082, 0.082, 0.018, 12));
-  const t3LensGeo = trackDisposable(new THREE.CylinderGeometry(0.064, 0.072, 0.026, 12));
 
   const buildLanternTiers = (bulbMat: THREE.MeshBasicMaterial): THREE.Group[] => {
-    // Tier 0: small, simple yellow lantern
     const t0 = new THREE.Group();
     const t0Bulb = new THREE.Mesh(t0BulbGeo, bulbMat);
     t0Bulb.position.y = 0.075;
@@ -493,7 +677,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
     t0Cap.position.y = 0.185;
     t0.add(t0Bulb, t0Cap);
 
-    // Tier 1: slightly larger, 2x3 panes per side
     const t1 = new THREE.Group();
     const t1Base = new THREE.Mesh(t1BaseGeo, trimMat);
     const t1Core = new THREE.Mesh(t1CoreGeo, bulbMat);
@@ -502,7 +685,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
     t1Cap.rotation.y = Math.PI / 4;
     t1Cap.position.y = 0.305;
     t1.add(t1Base, t1Core, t1Cap);
-
     for (const cx of [-0.088, 0.088]) {
       for (const cz of [-0.088, 0.088]) {
         const cp = new THREE.Mesh(t1CornerPostGeo, trimMat);
@@ -523,105 +705,172 @@ export function createWorld(scene: THREE.Scene): WorldController {
       t1.add(ring);
     }
 
-    // Helper for Tier 2 & 3 3x4 paned lantern body
-    const make3x4Body = (includeLenses: boolean) => {
-      const g = new THREE.Group();
-      const base = new THREE.Mesh(t2BaseGeo, trimMat);
-      const core = new THREE.Mesh(t2CoreGeo, bulbMat);
-      core.position.y = 0.17;
-      const collar = new THREE.Mesh(t2CollarGeo, brassMat);
-      collar.position.y = 0.34;
-      const cap = new THREE.Mesh(t2CapGeo, trimMat);
-      cap.rotation.y = Math.PI / 4;
-      cap.position.y = 0.415;
-      g.add(base, core, collar, cap);
-
-      for (const cx of [-0.114, 0.114]) {
-        for (const cz of [-0.114, 0.114]) {
-          const cp = new THREE.Mesh(t2CornerPostGeo, trimMat);
-          cp.position.set(cx, 0.17, cz);
-          g.add(cp);
-        }
-      }
-      // 2 inner vertical mullions per side -> 3 columns
-      for (const s of [-0.114, 0.114]) {
-        for (const offset of [-0.038, 0.038]) {
-          const vz = new THREE.Mesh(t2VBarGeo, trimMat);
-          vz.position.set(offset, 0.17, s);
-          const vx = new THREE.Mesh(t2VBarGeo, trimMat);
-          vx.position.set(s, 0.17, offset);
-          g.add(vz, vx);
-        }
-      }
-      // 3 horizontal bars -> 4 rows
-      for (const ry of [0.09, 0.17, 0.25]) {
-        const ring = new THREE.Mesh(t2HRingGeo, trimMat);
-        ring.position.y = ry;
-        g.add(ring);
-      }
-
-      if (includeLenses) {
-        const faces: Array<{ pos: [number, number, number]; rot: [number, number, number] }> = [
-          { pos: [0, 0.17, 0.116], rot: [Math.PI / 2, 0, 0] },
-          { pos: [0, 0.17, -0.116], rot: [Math.PI / 2, 0, 0] },
-          { pos: [0.116, 0.17, 0], rot: [0, 0, Math.PI / 2] },
-          { pos: [-0.116, 0.17, 0], rot: [0, 0, Math.PI / 2] },
-        ];
-        for (const f of faces) {
-          const bezel = new THREE.Mesh(t3BezelGeo, brassMat);
-          bezel.position.set(f.pos[0], f.pos[1], f.pos[2]);
-          bezel.rotation.set(f.rot[0], f.rot[1], f.rot[2]);
-          const lens = new THREE.Mesh(t3LensGeo, lensGlowMat);
-          lens.position.set(f.pos[0], f.pos[1], f.pos[2]);
-          lens.rotation.set(f.rot[0], f.rot[1], f.rot[2]);
-          g.add(bezel, lens);
-        }
-      }
-      return g;
-    };
-
-    const t2 = make3x4Body(false);
-    const t3 = make3x4Body(true);
-    return [t0, t1, t2, t3];
-  };
-
-  const leftLanternTiers: THREE.Group[][] = [];
-  const rightLanternTiers: THREE.Group[][] = [];
-
-  for (const lx of [-halfW + 0.06, halfW - 0.06]) {
-    const isLeft = lx < 0;
-    for (const lz of [-halfL + 0.08, halfL - 0.08]) {
-      const post = new THREE.Mesh(lanternPostGeo, trimMat);
-      post.position.set(lx, deckY + 0.69, lz);
-      cartGroup.add(post);
-
-      const anchor = new THREE.Group();
-      anchor.position.set(lx, deckY + 1.38, lz);
-      cartGroup.add(anchor);
-
-      const tiers = buildLanternTiers(
-        isLeft ? leftLanternBulbMat : rightLanternBulbMat,
-      );
-      for (let t = 0; t < tiers.length; t++) {
-        tiers[t].visible = t === 0;
-        anchor.add(tiers[t]);
-      }
-
-      if (isLeft) {
-        leftLanternTiers.push(tiers);
-      } else {
-        rightLanternTiers.push(tiers);
+    const t2 = new THREE.Group();
+    const base = new THREE.Mesh(t2BaseGeo, trimMat);
+    const core = new THREE.Mesh(t2CoreGeo, bulbMat);
+    core.position.y = 0.17;
+    const collar = new THREE.Mesh(t2CollarGeo, brassMat);
+    collar.position.y = 0.34;
+    const cap = new THREE.Mesh(t2CapGeo, trimMat);
+    cap.rotation.y = Math.PI / 4;
+    cap.position.y = 0.415;
+    t2.add(base, core, collar, cap);
+    for (const cx of [-0.114, 0.114]) {
+      for (const cz of [-0.114, 0.114]) {
+        const cp = new THREE.Mesh(t2CornerPostGeo, trimMat);
+        cp.position.set(cx, 0.17, cz);
+        t2.add(cp);
       }
     }
+    for (const s of [-0.114, 0.114]) {
+      for (const offset of [-0.038, 0.038]) {
+        const vz = new THREE.Mesh(t2VBarGeo, trimMat);
+        vz.position.set(offset, 0.17, s);
+        const vx = new THREE.Mesh(t2VBarGeo, trimMat);
+        vx.position.set(s, 0.17, offset);
+        t2.add(vz, vx);
+      }
+    }
+    for (const ry of [0.09, 0.17, 0.25]) {
+      const ring = new THREE.Mesh(t2HRingGeo, trimMat);
+      ring.position.y = ry;
+      t2.add(ring);
+    }
+
+    return [t0, t1, t2];
+  };
+
+  const frontLanternTiers: THREE.Group[][] = [];
+  for (const lx of [-halfW + 0.06, halfW - 0.06]) {
+    const post = new THREE.Mesh(lanternPostGeo, trimMat);
+    post.position.set(lx, deckY + 0.69, -halfL + 0.08);
+    cartGroup.add(post);
+
+    const anchor = new THREE.Group();
+    anchor.position.set(lx, deckY + 1.38, -halfL + 0.08);
+    cartGroup.add(anchor);
+
+    const tiers = buildLanternTiers(unifiedLanternBulbMat);
+    for (let t = 0; t < tiers.length; t++) {
+      tiers[t].visible = t === 0;
+      anchor.add(tiers[t]);
+    }
+    frontLanternTiers.push(tiers);
   }
 
-  // Front headlamp housing & warm lens (no downward/forward cone rays)
+  // --- 3 Equipment Pedestals (Front-center nose + 2 Rear corners replacing rear lanterns) ---
+  const equipPedHeight = CART_CONFIG.railHeight + 0.16; // slightly taller than railing
+  const equipPedGeo = trackDisposable(new THREE.BoxGeometry(0.24, equipPedHeight, 0.24));
+  const equipCapGeo = trackDisposable(new THREE.BoxGeometry(0.3, 0.05, 0.3));
+  const floodHousingGeo = trackDisposable(new THREE.BoxGeometry(0.26, 0.2, 0.18));
+  const floodLensGeo = trackDisposable(new THREE.PlaneGeometry(0.22, 0.16));
+  const floodLensMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0xfefce8 }));
+  const floodConeGeo = trackDisposable(
+    new THREE.ConeGeometry(8.2, 8.2, 16, 1, true),
+  );
+  const floodConeMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xfff8dc,
+      transparent: true,
+      opacity: 0.075,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  const pedRingGeo = trackDisposable(new THREE.RingGeometry(0.11, 0.145, 16));
+
+  interface PedestalVisual {
+    anchor: THREE.Object3D;
+    ring: THREE.Mesh;
+    ringMat: THREE.MeshBasicMaterial;
+    floodGroup: THREE.Group;
+    localDir: THREE.Vector3;
+  }
+
+  const buildPedestal = (
+    px: number,
+    pz: number,
+    yaw: number,
+    localDir: THREE.Vector3,
+  ): PedestalVisual => {
+    const base = new THREE.Group();
+    base.position.set(px, deckY, pz);
+    cartGroup.add(base);
+
+    const post = new THREE.Mesh(equipPedGeo, trimMat);
+    post.position.y = equipPedHeight * 0.5;
+    base.add(post);
+
+    const cap = new THREE.Mesh(equipCapGeo, railBarMat);
+    cap.position.y = equipPedHeight + 0.025;
+    base.add(cap);
+
+    const anchor = new THREE.Object3D();
+    anchor.position.set(0, equipPedHeight + 0.14, 0);
+    base.add(anchor);
+
+    const ringMat = trackDisposable(
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const ring = new THREE.Mesh(pedRingGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = equipPedHeight + 0.056;
+    ring.visible = false;
+    base.add(ring);
+
+    const floodGroup = new THREE.Group();
+    floodGroup.position.set(0, equipPedHeight + 0.16, 0);
+    floodGroup.rotation.y = yaw;
+    floodGroup.visible = false;
+
+    const housing = new THREE.Mesh(floodHousingGeo, trimMat);
+    floodGroup.add(housing);
+    const bracket = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.06, 0.12, 0.06)),
+      brassMat,
+    );
+    bracket.position.y = -0.11;
+    floodGroup.add(bracket);
+    const lens = new THREE.Mesh(floodLensGeo, floodLensMat);
+    lens.position.z = -0.094;
+    lens.rotation.y = Math.PI;
+    floodGroup.add(lens);
+
+    // Wide 90-degree volumetric beam cone pointing along local -Z
+    const cone = new THREE.Mesh(floodConeGeo, floodConeMat);
+    cone.rotation.x = -Math.PI / 2;
+    cone.position.z = -0.1 - 4.1;
+    floodGroup.add(cone);
+
+    base.add(floodGroup);
+    return { anchor, ring, ringMat, floodGroup, localDir };
+  };
+
+  const pedestalVisuals: Record<PedestalId, PedestalVisual> = {
+    front: buildPedestal(0, -1.96, 0, new THREE.Vector3(0, 0, -1)),
+    left: buildPedestal(-halfW + 0.08, halfL - 0.08, Math.PI / 2, new THREE.Vector3(-1, 0, 0)),
+    right: buildPedestal(halfW - 0.08, halfL - 0.08, -Math.PI / 2, new THREE.Vector3(1, 0, 0)),
+  };
+
+  const pedestalAnchors: Record<PedestalId, THREE.Object3D> = {
+    front: pedestalVisuals.front.anchor,
+    left: pedestalVisuals.left.anchor,
+    right: pedestalVisuals.right.anchor,
+  };
+
+  // Front headlamp mounted at the tip of the pointy nose
   const headlampHousing = new THREE.Mesh(
     trackDisposable(new THREE.CylinderGeometry(0.14, 0.16, 0.18, 8)),
     trimMat,
   );
   headlampHousing.rotation.x = Math.PI / 2;
-  headlampHousing.position.set(0, deckY + 0.25, -halfL - 0.05);
+  headlampHousing.position.set(0, deckY + 0.28, -halfL - noseLen - 0.03);
   cartGroup.add(headlampHousing);
 
   const headlampLens = new THREE.Mesh(
@@ -629,36 +878,48 @@ export function createWorld(scene: THREE.Scene): WorldController {
     trackDisposable(new THREE.MeshBasicMaterial({ color: COLORS.lanternGlow })),
   );
   headlampLens.rotation.x = Math.PI / 2;
-  headlampLens.position.set(0, deckY + 0.25, -halfL - 0.14);
+  headlampLens.position.set(0, deckY + 0.28, -halfL - noseLen - 0.12);
   cartGroup.add(headlampLens);
 
-  // --- Front Throttle Lever Pedestal ---
+  // --- Wide Front Command Dashboard (Throttle Lever + Hull/Armor/Spikes Screen + future control bay) ---
   const interactables: THREE.Object3D[] = [];
 
-  const pedestalGroup = new THREE.Group();
-  pedestalGroup.position.set(0, deckY, -1.42);
-  cartGroup.add(pedestalGroup);
+  const dashConsole = new THREE.Group();
+  dashConsole.position.set(0, deckY, -1.42);
+  cartGroup.add(dashConsole);
 
-  const pedBody = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.32, 0.68, 0.24)),
+  const consoleBody = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.66, 0.68, 0.26)),
     trimMat,
   );
-  pedBody.position.set(0, 0.34, 0);
-  pedestalGroup.add(pedBody);
+  consoleBody.position.set(0, 0.34, 0);
+  dashConsole.add(consoleBody);
+
+  const consoleLip = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(1.72, 0.05, 0.34)),
+    railBarMat,
+  );
+  consoleLip.position.set(0, 0.69, 0.02);
+  dashConsole.add(consoleLip);
+
+  // Left Wing: Throttle / Overdrive Lever
+  const leverBay = new THREE.Group();
+  leverBay.position.set(-0.56, 0, 0);
+  dashConsole.add(leverBay);
 
   const readyStripMat = trackDisposable(
     new THREE.MeshBasicMaterial({ color: 0x374151 }),
   );
   const readyStrip = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.24, 0.05, 0.03)),
+    trackDisposable(new THREE.BoxGeometry(0.28, 0.055, 0.03)),
     readyStripMat,
   );
-  readyStrip.position.set(0, 0.59, 0.125);
-  pedestalGroup.add(readyStrip);
+  readyStrip.position.set(0, 0.59, 0.135);
+  leverBay.add(readyStrip);
 
   const leverPivot = new THREE.Group();
-  leverPivot.position.set(0, 0.66, 0);
-  pedestalGroup.add(leverPivot);
+  leverPivot.position.set(0, 0.69, 0);
+  leverBay.add(leverPivot);
 
   const leverShaft = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(0.045, 0.32, 0.045)),
@@ -669,7 +930,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
   const leverHandleMat = makeLambert(COLORS.throttleRed);
   const leverHandle = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.2, 0.075, 0.085)),
+    trackDisposable(new THREE.BoxGeometry(0.22, 0.075, 0.085)),
     leverHandleMat,
   );
   leverHandle.position.set(0, 0.32, 0);
@@ -704,91 +965,260 @@ export function createWorld(scene: THREE.Scene): WorldController {
   leverPivot.add(leverHitbox);
   interactables.push(leverHitbox);
 
-  // --- Front-Right Diegetic Cart Dashboard (Cart HP, Player HP, Wave, Cash, Overdrive) ---
-  const dashPedestal = new THREE.Group();
-  dashPedestal.position.set(0.58, deckY, -1.42);
-  cartGroup.add(dashPedestal);
-
-  const dashPedBody = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.62, 0.68, 0.24)),
-    trimMat,
-  );
-  dashPedBody.position.set(0, 0.34, 0);
-  dashPedestal.add(dashPedBody);
-
+  // Center/Right: Wide Diegetic Display (Wave, Cash, Hull HP, L/F/R Armor & Spikes, Overdrive)
   const dashFrame = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.7, 0.4, 0.05)),
+    trackDisposable(new THREE.BoxGeometry(1.06, 0.54, 0.05)),
     trimMat,
   );
-  dashFrame.position.set(0, 0.82, 0.02);
-  dashFrame.rotation.x = -0.34;
-  dashPedestal.add(dashFrame);
+  dashFrame.position.set(0.18, 0.88, 0.02);
+  dashFrame.rotation.x = -0.32;
+  dashConsole.add(dashFrame);
 
   const dashCanvas = document.createElement('canvas');
-  dashCanvas.width = 512;
-  dashCanvas.height = 280;
+  dashCanvas.width = 640;
+  dashCanvas.height = 320;
   const dashCtx = dashCanvas.getContext('2d')!;
   const dashTex = trackDisposable(new THREE.CanvasTexture(dashCanvas));
   dashTex.colorSpace = THREE.SRGBColorSpace;
 
   const dashScreen = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(0.64, 0.34)),
+    trackDisposable(new THREE.PlaneGeometry(0.98, 0.48)),
     trackDisposable(new THREE.MeshBasicMaterial({ map: dashTex })),
   );
-  dashScreen.position.set(0, 0.82, 0.048);
-  dashScreen.rotation.x = -0.34;
-  dashPedestal.add(dashScreen);
+  dashScreen.position.set(0.18, 0.88, 0.048);
+  dashScreen.rotation.x = -0.32;
+  dashConsole.add(dashScreen);
 
   let lastDashSig = '';
   const drawDashboard = (state: GameState) => {
     const cartRatio = Math.max(0, Math.min(1, state.cartHp / Math.max(1, state.maxCartHp)));
-    const remainingAlive = state.zombies.filter((z) => z.state !== 'dying').length;
-    const leftTotal =
-      remainingAlive + Math.max(0, state.waveTotalZombies - state.waveSpawnedZombies);
 
-    dashCtx.fillStyle = '#0a0f1a';
-    dashCtx.fillRect(0, 0, 512, 280);
+    dashCtx.fillStyle = '#080d18';
+    dashCtx.fillRect(0, 0, 640, 320);
     dashCtx.strokeStyle = state.cartHitFlashTimer > 0 ? '#ef4444' : '#334155';
     dashCtx.lineWidth = 8;
-    dashCtx.strokeRect(4, 4, 504, 272);
+    dashCtx.strokeRect(4, 4, 632, 312);
 
-    // Header row: WAVE | STATUS | CASH
-    dashCtx.textAlign = 'left';
-    dashCtx.fillStyle = '#94a3b8';
-    dashCtx.font = 'bold 22px monospace';
-    dashCtx.fillText(`WAVE ${state.wave}`, 24, 42);
-    dashCtx.fillStyle = state.phase === 'wave' ? '#fbbf24' : '#34d399';
-    dashCtx.fillText(
-      state.phase === 'wave'
-        ? `${leftTotal} LEFT`
-        : state.phase === 'shop'
-          ? 'TRADER'
-          : state.phase === 'driving'
-            ? 'MOVING'
-            : '',
-      148,
-      42,
-    );
-    dashCtx.textAlign = 'right';
-    dashCtx.fillStyle = '#34d399';
-    dashCtx.font = 'bold 30px monospace';
-    dashCtx.fillText(`$${state.cash}`, 488, 44);
+    // Subtle railway track lines running beneath the cart schematic (front = UP)
+    dashCtx.strokeStyle = '#1e293b';
+    dashCtx.lineWidth = 4;
+    dashCtx.beginPath();
+    dashCtx.moveTo(276, 16);
+    dashCtx.lineTo(276, 246);
+    dashCtx.moveTo(364, 16);
+    dashCtx.lineTo(364, 246);
+    dashCtx.stroke();
 
-    // CART HULL HP Bar (centered cleanly without player HP bar)
-    dashCtx.textAlign = 'left';
-    dashCtx.fillStyle = '#cbd5e1';
-    dashCtx.font = 'bold 22px sans-serif';
-    dashCtx.fillText('CART HULL', 24, 102);
-    dashCtx.textAlign = 'right';
+    // --- Center Cart Hull Block (top-down silhouette with pointed front prow pointing UP) ---
+    const bx = 216;
+    const by = 112;
+    const bw = 208;
+    const bh = 116;
+    const tipY = 74;
+
+    const hullColor =
+      cartRatio > 0.5 ? '#22c55e' : cartRatio > 0.25 ? '#f59e0b' : '#ef4444';
+
+    // Clip fill inside the pointed cart shape from bottom to top
+    const traceCartShape = () => {
+      dashCtx.beginPath();
+      dashCtx.moveTo(320, tipY);
+      dashCtx.lineTo(bx + bw, by);
+      dashCtx.lineTo(bx + bw, by + bh);
+      dashCtx.lineTo(bx, by + bh);
+      dashCtx.lineTo(bx, by);
+      dashCtx.closePath();
+    };
+
+    traceCartShape();
+    dashCtx.fillStyle = '#131d2e';
+    dashCtx.fill();
+
+    dashCtx.save();
+    traceCartShape();
+    dashCtx.clip();
+    const totalH = by + bh - tipY;
+    const fillH = totalH * cartRatio;
+    dashCtx.fillStyle = hullColor;
+    dashCtx.fillRect(bx, by + bh - fillH, bw, fillH);
+    dashCtx.restore();
+
+    traceCartShape();
+    dashCtx.strokeStyle = '#94a3b8';
+    dashCtx.lineWidth = 4;
+    dashCtx.stroke();
+
+    // Crisp dark pill behind centered hull HP readout for high readability
+    dashCtx.fillStyle = 'rgba(8, 13, 24, 0.72)';
+    dashCtx.fillRect(256, 146, 128, 38);
+    dashCtx.textAlign = 'center';
     dashCtx.fillStyle = '#f8fafc';
     dashCtx.font = 'bold 24px monospace';
-    dashCtx.fillText(`${Math.ceil(state.cartHp)}/${state.maxCartHp}`, 488, 102);
+    dashCtx.fillText(`${Math.ceil(state.cartHp)}/${state.maxCartHp}`, 320, 173);
 
-    dashCtx.fillStyle = '#1e293b';
-    dashCtx.fillRect(24, 118, 464, 50);
-    dashCtx.fillStyle =
-      cartRatio > 0.5 ? '#22c55e' : cartRatio > 0.25 ? '#f59e0b' : '#ef4444';
-    dashCtx.fillRect(26, 120, Math.max(0, 460 * cartRatio), 46);
+    // --- Helper: Draw side / front blue Armor bar (symmetrical center-outward fill) ---
+    const drawArmorBar = (side: CartDefenseSide) => {
+      const arm = state.cartArmor[side];
+      if (arm.tier === 'none' || arm.hp <= 0) return;
+      const ratio = Math.max(0, Math.min(1, arm.hp / Math.max(1, arm.maxHp)));
+      const thick = arm.tier === 'heavy' ? 20 : 12;
+      const fillColor = arm.tier === 'heavy' ? '#38bdf8' : '#60a5fa';
+      const trackColor = '#0f253d';
+      const borderColor = arm.tier === 'heavy' ? '#bae6fd' : '#93c5fd';
+
+      if (side === 'left') {
+        const x = bx - 10 - thick;
+        dashCtx.fillStyle = trackColor;
+        dashCtx.fillRect(x, by, thick, bh);
+        const h = bh * ratio;
+        dashCtx.fillStyle = fillColor;
+        dashCtx.fillRect(x, by + (bh - h) * 0.5, thick, h);
+        dashCtx.strokeStyle = borderColor;
+        dashCtx.lineWidth = 2;
+        dashCtx.strokeRect(x, by, thick, bh);
+      } else if (side === 'right') {
+        const x = bx + bw + 10;
+        dashCtx.fillStyle = trackColor;
+        dashCtx.fillRect(x, by, thick, bh);
+        const h = bh * ratio;
+        dashCtx.fillStyle = fillColor;
+        dashCtx.fillRect(x, by + (bh - h) * 0.5, thick, h);
+        dashCtx.strokeStyle = borderColor;
+        dashCtx.lineWidth = 2;
+        dashCtx.strokeRect(x, by, thick, bh);
+      } else {
+        // Front armor chevron hugging the pointed V-nose!
+        const offset = 14 + thick * 0.5;
+        const leftX = bx - 6;
+        const rightX = bx + bw + 6;
+        const topY = tipY - offset;
+        const wingY = by - offset;
+
+        // Dim background V-bar
+        dashCtx.strokeStyle = trackColor;
+        dashCtx.lineWidth = thick;
+        dashCtx.lineCap = 'butt';
+        dashCtx.lineJoin = 'miter';
+        dashCtx.beginPath();
+        dashCtx.moveTo(leftX, wingY);
+        dashCtx.lineTo(320, topY);
+        dashCtx.lineTo(rightX, wingY);
+        dashCtx.stroke();
+
+        // Symmetrical center-outward active armor fill along both wings
+        const lx = 320 + (leftX - 320) * ratio;
+        const rx = 320 + (rightX - 320) * ratio;
+        const wy = topY + (wingY - topY) * ratio;
+        dashCtx.strokeStyle = fillColor;
+        dashCtx.lineWidth = Math.max(4, thick - 4);
+        dashCtx.beginPath();
+        dashCtx.moveTo(lx, wy);
+        dashCtx.lineTo(320, topY);
+        dashCtx.lineTo(rx, wy);
+        dashCtx.stroke();
+
+        dashCtx.strokeStyle = borderColor;
+        dashCtx.lineWidth = 2;
+        dashCtx.beginPath();
+        dashCtx.moveTo(leftX, wingY);
+        dashCtx.lineTo(320, topY);
+        dashCtx.lineTo(rightX, wingY);
+        dashCtx.stroke();
+      }
+    };
+
+    // --- Helper: Draw outward amber Spike teeth per side (only when bought & hp > 0) ---
+    const drawSpikes = (side: CartDefenseSide) => {
+      const spk = state.cartSpikes[side];
+      if (spk.maxHp <= 0 || spk.hp <= 0) return;
+      const ratio = Math.max(0, Math.min(1, spk.hp / Math.max(1, spk.maxHp)));
+      const toothCount = 5;
+
+      const drawTooth = (
+        baseX1: number,
+        baseY1: number,
+        baseX2: number,
+        baseY2: number,
+        tipX: number,
+        tipY2: number,
+        litFraction: number,
+      ) => {
+        dashCtx.beginPath();
+        dashCtx.moveTo(baseX1, baseY1);
+        dashCtx.lineTo(tipX, tipY2);
+        dashCtx.lineTo(baseX2, baseY2);
+        dashCtx.closePath();
+        dashCtx.fillStyle =
+          litFraction >= 0.99
+            ? '#f59e0b'
+            : litFraction > 0.05
+              ? `rgba(251, 191, 36, ${0.3 + litFraction * 0.7})`
+              : '#1e293b';
+        dashCtx.fill();
+        dashCtx.strokeStyle = litFraction > 0.05 ? '#fde68a' : '#475569';
+        dashCtx.lineWidth = 2;
+        dashCtx.stroke();
+      };
+
+      const litCount = ratio * toothCount;
+      if (side === 'left') {
+        const baseX = bx - 40;
+        const tipX = baseX - 22;
+        const step = bh / toothCount;
+        for (let i = 0; i < toothCount; i++) {
+          const y1 = by + i * step + 3;
+          const y2 = by + (i + 1) * step - 3;
+          const frac = Math.max(0, Math.min(1, litCount - i));
+          drawTooth(baseX, y1, baseX, y2, tipX, (y1 + y2) * 0.5, frac);
+        }
+      } else if (side === 'right') {
+        const baseX = bx + bw + 40;
+        const tipX = baseX + 22;
+        const step = bh / toothCount;
+        for (let i = 0; i < toothCount; i++) {
+          const y1 = by + i * step + 3;
+          const y2 = by + (i + 1) * step - 3;
+          const frac = Math.max(0, Math.min(1, litCount - i));
+          drawTooth(baseX, y1, baseX, y2, tipX, (y1 + y2) * 0.5, frac);
+        }
+      } else {
+        // Clean 4 symmetrical V-wing teeth + 1 center nose spike
+        const vx = (sx: number, t: number) => 320 + sx * (bw * 0.5 + 8) * t;
+        const vy = (t: number) => tipY - 34 + (by - tipY) * t;
+        const makeFrontTooth = (
+          x1: number,
+          y1: number,
+          x2: number,
+          y2: number,
+          nx: number,
+          ny: number,
+          frac: number,
+        ) => {
+          const mx = (x1 + x2) * 0.5;
+          const my = (y1 + y2) * 0.5;
+          drawTooth(x1, y1, x2, y2, mx + nx * 18, my + ny * 18, frac);
+        };
+        const teeth = [
+          { x1: vx(-1, 0.92), y1: vy(0.92), x2: vx(-1, 0.54), y2: vy(0.54), nx: -0.34, ny: -0.94 },
+          { x1: vx(-1, 0.48), y1: vy(0.48), x2: vx(-1, 0.12), y2: vy(0.12), nx: -0.34, ny: -0.94 },
+          { x1: vx(-1, 0.08), y1: vy(0.08), x2: vx(1, 0.08), y2: vy(0.08), nx: 0, ny: -1 },
+          { x1: vx(1, 0.12), y1: vy(0.12), x2: vx(1, 0.48), y2: vy(0.48), nx: 0.34, ny: -0.94 },
+          { x1: vx(1, 0.54), y1: vy(0.54), x2: vx(1, 0.92), y2: vy(0.92), nx: 0.34, ny: -0.94 },
+        ];
+        for (let i = 0; i < teeth.length; i++) {
+          const th = teeth[i];
+          const frac = Math.max(0, Math.min(1, litCount - i));
+          makeFrontTooth(th.x1, th.y1, th.x2, th.y2, th.nx, th.ny, frac);
+        }
+      }
+    };
+
+    drawArmorBar('left');
+    drawArmorBar('right');
+    drawArmorBar('front');
+    drawSpikes('left');
+    drawSpikes('right');
+    drawSpikes('front');
 
     // OVERDRIVE Lamp Bar
     const odReady = state.phase === 'wave' && state.overdriveCooldownWaves === 0;
@@ -799,21 +1229,21 @@ export function createWorld(scene: THREE.Scene): WorldController {
       : inShopNow
         ? '#065f46'
         : '#1e293b';
-    dashCtx.fillRect(24, 200, 464, 54);
+    dashCtx.fillRect(24, 256, 592, 44);
     dashCtx.strokeStyle = odReady
       ? '#f97316'
       : inShopNow
         ? '#34d399'
         : '#475569';
     dashCtx.lineWidth = 4;
-    dashCtx.strokeRect(24, 200, 464, 54);
+    dashCtx.strokeRect(24, 256, 592, 44);
     dashCtx.textAlign = 'center';
     dashCtx.fillStyle = odReady
       ? '#ffedd5'
       : inShopNow
         ? '#d1fae5'
         : '#64748b';
-    dashCtx.font = 'bold 22px monospace';
+    dashCtx.font = 'bold 21px monospace';
     dashCtx.fillText(
       odReady
         ? 'LEVER: OVERDRIVE READY'
@@ -822,26 +1252,84 @@ export function createWorld(scene: THREE.Scene): WorldController {
           : inShopNow
             ? 'PULL LEVER: NEXT WAVE'
             : 'ENGINE RUNNING',
-      256,
-      235,
+      320,
+      286,
     );
     dashTex.needsUpdate = true;
   };
 
-  // --- On-Cart Scrap Tray + Big Red CRUSH Button (front-left deck next to throttle lever) ---
+  // --- Rear Weapon Rack (holds up to 3 guns upright at rear-left) ---
+  const rackGroup = new THREE.Group();
+  rackGroup.position.set(-0.86, deckY, 1.42);
+  cartGroup.add(rackGroup);
+
+  const rackBase = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.52, 0.08, 0.34)),
+    trimMat,
+  );
+  rackBase.position.y = 0.04;
+  rackGroup.add(rackBase);
+
+  const rackBack = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.52, 0.92, 0.05)),
+    deckMat,
+  );
+  rackBack.position.set(0, 0.46, 0.14);
+  rackGroup.add(rackBack);
+
+  const rackShelf = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.52, 0.04, 0.24)),
+    railBarMat,
+  );
+  rackShelf.position.set(0, 0.62, 0.04);
+  rackGroup.add(rackShelf);
+
+  const rackAnchors: Record<RackSlot, THREE.Object3D> = {
+    'rack-0': new THREE.Object3D(),
+    'rack-1': new THREE.Object3D(),
+    'rack-2': new THREE.Object3D(),
+  };
+  const rackRings: Record<RackSlot, THREE.Mesh> = {} as Record<RackSlot, THREE.Mesh>;
+  const rackRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const rackRingGeo = trackDisposable(new THREE.RingGeometry(0.055, 0.075, 16));
+  const rackOffsets: Array<{ slot: RackSlot; x: number }> = [
+    { slot: 'rack-0', x: -0.16 },
+    { slot: 'rack-1', x: 0 },
+    { slot: 'rack-2', x: 0.16 },
+  ];
+  for (const r of rackOffsets) {
+    const a = rackAnchors[r.slot];
+    a.position.set(r.x, 0.72, 0.02);
+    rackGroup.add(a);
+    const ring = new THREE.Mesh(rackRingGeo, rackRingMat);
+    ring.position.set(r.x, 0.72, -0.04);
+    ring.visible = false;
+    rackGroup.add(ring);
+    rackRings[r.slot] = ring;
+  }
+
+  // --- Rear Scrap / Unload Station + Big Red CRUSH Button (rear-right beside ammo shelf) ---
   const scrapPedestal = new THREE.Group();
-  scrapPedestal.position.set(-0.62, deckY, -1.42);
+  scrapPedestal.position.set(0.72, deckY, 1.4);
+  scrapPedestal.rotation.y = Math.PI;
   cartGroup.add(scrapPedestal);
 
   const scrapPedBody = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.56, 0.68, 0.3)),
+    trackDisposable(new THREE.BoxGeometry(0.56, 0.62, 0.34)),
     trimMat,
   );
-  scrapPedBody.position.set(0, 0.34, 0);
+  scrapPedBody.position.set(0, 0.31, 0);
   scrapPedestal.add(scrapPedBody);
 
   const scrapBayGroup = new THREE.Group();
-  scrapBayGroup.position.set(0, 0.695, 0);
+  scrapBayGroup.position.set(0, 0.635, 0);
   scrapPedestal.add(scrapBayGroup);
 
   const scrapBase = new THREE.Mesh(
@@ -872,7 +1360,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
   scrapRing.visible = false;
   scrapBayGroup.add(scrapRing);
 
-  // Big Red CRUSH Button right beside the Scrap Tray
   const crushPedestalBlock = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(0.2, 0.08, 0.22)),
     makeLambert(0xca8a04),
@@ -895,10 +1382,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const crushTex = trackDisposable(new THREE.CanvasTexture(crushCanvas));
   crushTex.colorSpace = THREE.SRGBColorSpace;
   const crushSign = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(0.46, 0.17)),
+    trackDisposable(new THREE.PlaneGeometry(0.48, 0.17)),
     trackDisposable(new THREE.MeshBasicMaterial({ map: crushTex })),
   );
-  crushSign.position.set(0, 0.56, 0.158);
+  crushSign.position.set(0, 0.5, 0.178);
   scrapPedestal.add(crushSign);
 
   const crushHitbox = new THREE.Mesh(
@@ -910,7 +1397,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   scrapBayGroup.add(crushHitbox);
   interactables.push(crushHitbox);
 
-  // --- Rear Ammo Bench: Standard + 3 Special Ammo Crates (Incendiary, AP, Shock) ---
+  // --- Rear Ammo Shelf: STD ∞ + 2 dynamic Special Ammo crate slots ---
   const ammoBenchGroup = new THREE.Group();
   ammoBenchGroup.position.set(
     AMMO_BOX_CONFIG.localX,
@@ -919,8 +1406,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
   );
   cartGroup.add(ammoBenchGroup);
 
-  const benchLegsGeo = trackDisposable(new THREE.BoxGeometry(0.08, 0.56, 0.08));
-  for (const bx of [-0.68, 0.68]) {
+  const benchLegsGeo = trackDisposable(new THREE.BoxGeometry(0.07, 0.56, 0.07));
+  for (const bx of [-0.42, 0.42]) {
     for (const bz of [-0.14, 0.14]) {
       const leg = new THREE.Mesh(benchLegsGeo, trimMat);
       leg.position.set(bx, 0.28, bz);
@@ -928,32 +1415,25 @@ export function createWorld(scene: THREE.Scene): WorldController {
     }
   }
   const benchTop = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.56, 0.06, 0.4)),
+    trackDisposable(new THREE.BoxGeometry(0.96, 0.06, 0.4)),
     deckMat,
   );
   benchTop.position.set(0, 0.58, 0);
   ammoBenchGroup.add(benchTop);
 
-  // Speed Loader emerald coil fins on rear bench back edge (Lv 1–3)
-  const speedLoaderCoils: THREE.Mesh[] = [];
-  const coilMat = trackDisposable(
-    new THREE.MeshBasicMaterial({ color: 0x34d399 }),
+  // Empty recessed outlines on the 2 special slots
+  const emptySlotMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0x334155, side: THREE.DoubleSide }),
   );
-  const coilGeo = trackDisposable(new THREE.BoxGeometry(0.08, 0.18, 0.08));
-  for (let i = 0; i < 3; i++) {
-    const coil = new THREE.Mesh(coilGeo, coilMat);
-    coil.position.set(-0.2 + i * 0.2, 0.72, 0.18);
-    coil.visible = false;
-    ammoBenchGroup.add(coil);
-    speedLoaderCoils.push(coil);
+  const emptySlotGeo = trackDisposable(new THREE.RingGeometry(0.08, 0.098, 4));
+  const SPECIAL_SLOT_XS: [number, number] = [-0.31, 0.31];
+  for (const sx of SPECIAL_SLOT_XS) {
+    const marker = new THREE.Mesh(emptySlotGeo, emptySlotMat);
+    marker.rotation.x = -Math.PI / 2;
+    marker.rotation.z = Math.PI / 4;
+    marker.position.set(sx, 0.612, 0);
+    ammoBenchGroup.add(marker);
   }
-
-  const ammoAnchorDefs: Array<{ type: AmmoTypeId; x: number }> = [
-    { type: 'incendiary', x: -0.54 },
-    { type: 'standard', x: -0.18 },
-    { type: 'ap', x: 0.18 },
-    { type: 'shock', x: 0.54 },
-  ];
 
   const ammoAnchors: Record<AmmoTypeId, THREE.Object3D> = {
     standard: new THREE.Object3D(),
@@ -965,6 +1445,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
     AmmoTypeId,
     { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }
   > = {} as Record<AmmoTypeId, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
+  const ammoCrateGroups: Record<AmmoTypeId, THREE.Group> = {} as Record<
+    AmmoTypeId,
+    THREE.Group
+  >;
   const specialCrateBars: Partial<
     Record<
       SpecialAmmoId,
@@ -977,26 +1461,32 @@ export function createWorld(scene: THREE.Scene): WorldController {
     >
   > = {};
 
-  const crateGeo = trackDisposable(new THREE.BoxGeometry(0.29, 0.17, 0.25));
+  const crateGeo = trackDisposable(new THREE.BoxGeometry(0.26, 0.17, 0.24));
   const ringGeoAmmo = trackDisposable(new THREE.RingGeometry(0.062, 0.082, 16));
 
-  for (const def of ammoAnchorDefs) {
-    const cfg = AMMO_TYPES[def.type];
+  for (const type of ['standard', 'incendiary', 'ap', 'shock'] as const) {
+    const cfg = AMMO_TYPES[type];
+    const g = new THREE.Group();
+    g.position.set(type === 'standard' ? 0 : SPECIAL_SLOT_XS[0], 0, 0);
+    g.visible = type === 'standard';
+    ammoBenchGroup.add(g);
+    ammoCrateGroups[type] = g;
+
     const crateMat = makeLambert(cfg.crateColor);
     const crate = new THREE.Mesh(crateGeo, crateMat);
-    crate.position.set(def.x, 0.695, 0);
-    ammoBenchGroup.add(crate);
+    crate.position.set(0, 0.695, 0);
+    g.add(crate);
 
     const clasp = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.09, 0.055, 0.02)),
+      trackDisposable(new THREE.BoxGeometry(0.08, 0.055, 0.02)),
       brassMat,
     );
-    clasp.position.set(def.x, 0.72, -0.13);
-    ammoBenchGroup.add(clasp);
+    clasp.position.set(0, 0.72, -0.125);
+    g.add(clasp);
 
-    const anchor = ammoAnchors[def.type];
-    anchor.position.set(def.x, 0.835, 0);
-    ammoBenchGroup.add(anchor);
+    const anchor = ammoAnchors[type];
+    anchor.position.set(0, 0.835, 0);
+    g.add(anchor);
 
     const rMat = trackDisposable(
       new THREE.MeshBasicMaterial({
@@ -1008,10 +1498,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
     );
     const rMesh = new THREE.Mesh(ringGeoAmmo, rMat);
     rMesh.rotation.x = -Math.PI / 2;
-    rMesh.position.set(def.x, 0.79, 0);
+    rMesh.position.set(0, 0.79, 0);
     rMesh.visible = false;
-    ammoBenchGroup.add(rMesh);
-    ammoRings[def.type] = { mesh: rMesh, mat: rMat };
+    g.add(rMesh);
+    ammoRings[type] = { mesh: rMesh, mat: rMat };
 
     const cCanvas = document.createElement('canvas');
     cCanvas.width = 192;
@@ -1020,14 +1510,14 @@ export function createWorld(scene: THREE.Scene): WorldController {
     const cTex = trackDisposable(new THREE.CanvasTexture(cCanvas));
     cTex.colorSpace = THREE.SRGBColorSpace;
     const sign = new THREE.Mesh(
-      trackDisposable(new THREE.PlaneGeometry(0.28, 0.11)),
+      trackDisposable(new THREE.PlaneGeometry(0.25, 0.105)),
       trackDisposable(new THREE.MeshBasicMaterial({ map: cTex })),
     );
-    sign.position.set(def.x, 0.67, -0.145);
+    sign.position.set(0, 0.67, -0.138);
     sign.rotation.y = Math.PI;
-    ammoBenchGroup.add(sign);
+    g.add(sign);
 
-    if (def.type === 'standard') {
+    if (type === 'standard') {
       cCtx.fillStyle = '#1e293b';
       cCtx.fillRect(0, 0, 192, 80);
       cCtx.fillStyle = '#d4a348';
@@ -1036,7 +1526,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       cCtx.fillText('STD ∞', 96, 50);
       cTex.needsUpdate = true;
     } else {
-      specialCrateBars[def.type] = {
+      specialCrateBars[type] = {
         canvas: cCanvas,
         ctx: cCtx,
         tex: cTex,
@@ -1049,6 +1539,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
   let lastSpecialAmmoSig = '';
   const drawSpecialAmmoSigns = (state: GameState) => {
     for (const type of ['incendiary', 'ap', 'shock'] as const) {
+      const slotIdx = state.specialAmmoSlots.indexOf(type);
+      const grp = ammoCrateGroups[type];
+      if (slotIdx === -1) {
+        grp.visible = false;
+        continue;
+      }
+      grp.visible = true;
+      grp.position.x = SPECIAL_SLOT_XS[slotIdx];
+
       const ref = specialCrateBars[type];
       if (!ref) continue;
       const cfg = AMMO_TYPES[type];
@@ -1414,7 +1913,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   let autoOpenWhenParked = false;
   let openEventPending = false;
 
-  const applyTruckSide = (side: ZombieSide) => {
+  const applyTruckSide = (side: Exclude<ZombieSide, 'front'>) => {
     // s = +1 when parked on right (+X), facing cart toward -X
     // s = -1 when parked on left (-X), facing cart toward +X (cab still faces forward -Z)
     const s = side === 'right' ? 1 : -1;
@@ -1464,10 +1963,12 @@ export function createWorld(scene: THREE.Scene): WorldController {
               ? UPGRADES[offer.upgradeId].label.toUpperCase()
               : offer.kind === 'attachment'
                 ? ATTACHMENTS[offer.attachmentId].label.toUpperCase()
-                : offer.kind === 'weapon'
-                  ? WEAPONS[offer.weaponId].name.toUpperCase()
-                  : offer.kind === 'ammoCrate'
-                    ? AMMO_TYPES[offer.ammoType].label.toUpperCase()
+              : offer.kind === 'weapon'
+                ? WEAPONS[offer.weaponId].name.toUpperCase()
+                : offer.kind === 'ammoCrate'
+                  ? AMMO_TYPES[offer.ammoType].label.toUpperCase()
+                  : offer.kind === 'deployable'
+                    ? DEPLOYABLES[offer.deployableId].label.toUpperCase()
                     : MAG_TIERS[offer.capacity].label.toUpperCase();
         ctx.fillStyle = '#334155';
         ctx.font = 'bold 20px sans-serif';
@@ -1486,9 +1987,12 @@ export function createWorld(scene: THREE.Scene): WorldController {
     let alreadyOwnedOrFull = false;
 
     if (offer.kind === 'repair') {
-      const missing = Math.max(0, Math.ceil(state.maxCartHp - state.cartHp));
+      const missing = getRepairCost(state);
       title = 'REPAIR CART';
-      subtitle = missing > 0 ? `Restore +${missing} HP ($1/HP)` : 'Cart at Full HP';
+      subtitle =
+        missing > 0
+          ? `Hull + Armor + Spikes (+${missing} HP)`
+          : 'All Defenses Full HP';
       badge = 'FIX';
       alreadyOwnedOrFull = missing <= 0;
     } else if (offer.kind === 'upgrade') {
@@ -1519,9 +2023,26 @@ export function createWorld(scene: THREE.Scene): WorldController {
       needsFreeHand = !freeHandAvailable;
     } else if (offer.kind === 'ammoCrate') {
       const cfg = AMMO_TYPES[offer.ammoType];
+      const slotFull =
+        !state.specialAmmoSlots.includes(offer.ammoType) &&
+        state.specialAmmoSlots.every(Boolean);
+      title = cfg.label.toUpperCase();
+      subtitle = slotFull ? 'Rear shelf full (2/2 slots)' : cfg.description;
+      badge = cfg.shortLabel;
+      alreadyOwnedOrFull = slotFull;
+    } else if (offer.kind === 'deployable') {
+      const cfg = DEPLOYABLES[offer.deployableId];
       title = cfg.label.toUpperCase();
       subtitle = cfg.description;
-      badge = cfg.shortLabel;
+      badge =
+        offer.deployableId === 'floodlight'
+          ? 'LGT'
+          : offer.deployableId === 'lightArmor'
+            ? 'ARM'
+            : offer.deployableId === 'heavyArmor'
+              ? 'HVY'
+              : 'SPK';
+      needsFreeHand = !freeHandAvailable;
     } else {
       const tier = MAG_TIERS[offer.capacity];
       title = tier.label.toUpperCase();
@@ -1571,9 +2092,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
           ? '#065f46'
           : offer.kind === 'attachment'
             ? '#1e40af'
-            : offer.kind === 'repair'
-              ? '#92400e'
-              : '#334155';
+            : offer.kind === 'deployable'
+              ? '#5b21b6'
+              : offer.kind === 'repair'
+                ? '#92400e'
+                : '#334155';
     ctx.fillRect(18, 22, 76, 52);
     ctx.fillStyle = blockedByHand ? '#94a3b8' : '#f8fafc';
     ctx.font = 'bold 24px monospace';
@@ -1656,10 +2179,18 @@ export function createWorld(scene: THREE.Scene): WorldController {
     crushCtx.textAlign = 'center';
     if (scrapMag) {
       const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
-      crushCtx.fillText('CRUSH CLIP', crushCanvas.width / 2, 42);
+      crushCtx.fillText(
+        scrapMag.ammo > 0 ? 'UNLOADING...' : 'CRUSH CLIP',
+        crushCanvas.width / 2,
+        42,
+      );
       crushCtx.fillStyle = '#fde047';
       crushCtx.font = 'bold 24px monospace';
-      crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
+      crushCtx.fillText(
+        scrapMag.ammo > 0 ? `${scrapMag.ammo} rds · +$${refund}` : `+$${refund}`,
+        crushCanvas.width / 2,
+        76,
+      );
     } else if (scrapGun) {
       if (isLastGun) {
         crushCtx.fillText('KEEP 1 GUN', crushCanvas.width / 2, 42);
@@ -1673,7 +2204,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
         crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
       }
     } else {
-      crushCtx.fillText('SCRAP TRAY', crushCanvas.width / 2, 42);
+      crushCtx.fillText('SCRAP / UNLOAD', crushCanvas.width / 2, 42);
       crushCtx.font = '18px sans-serif';
       crushCtx.fillText('Drop gun or clip', crushCanvas.width / 2, 74);
     }
@@ -1745,15 +2276,17 @@ export function createWorld(scene: THREE.Scene): WorldController {
       const cost = getOfferCost(state, offer);
 
       if (
-        (offer.kind === 'magazine' || offer.kind === 'weapon') &&
+        (offer.kind === 'magazine' ||
+          offer.kind === 'weapon' ||
+          offer.kind === 'deployable') &&
         !hasAnyFreeHand(state)
       ) {
         return 'You need an empty hand for this';
       }
       if (offer.kind === 'repair') {
-        if (state.cartHp >= state.maxCartHp) return 'Cart already full';
+        if (cost <= 0) return 'All defenses at full HP';
         return state.cash >= cost
-          ? `Repair Cart · $${cost} [Trigger / E / Click]`
+          ? `Repair Cart & Defenses · $${cost} [Trigger / E / Click]`
           : `Repair Cart · Need $${cost}`;
       }
       if (offer.kind === 'upgrade') {
@@ -1781,8 +2314,18 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
       if (offer.kind === 'ammoCrate') {
         const cfg = AMMO_TYPES[offer.ammoType];
+        const slotFull =
+          !state.specialAmmoSlots.includes(offer.ammoType) &&
+          state.specialAmmoSlots.every(Boolean);
+        if (slotFull) return 'Rear ammo shelf is full (2/2 special slots)';
         return state.cash >= cost
           ? `Buy ${cfg.label} (+200 rds) · $${cost}`
+          : `${cfg.label} · Need $${cost}`;
+      }
+      if (offer.kind === 'deployable') {
+        const cfg = DEPLOYABLES[offer.deployableId];
+        return state.cash >= cost
+          ? `Buy ${cfg.label} · $${cost}`
           : `${cfg.label} · Need $${cost}`;
       }
       const tier = MAG_TIERS[offer.capacity];
@@ -1793,7 +2336,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
     return null;
   };
 
-  const lanternGlowPalette = [0xe89b2d, 0xffcf6e, 0xfff1d6, 0xfffdf6];
+  const lanternGlowPalette = [0xe89b2d, 0xffcf6e, 0xfff5e0];
+  const _beamWorldQuat = new THREE.Quaternion();
 
   return {
     cartGroup,
@@ -1802,6 +2346,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
     ammoAnchors,
     scrapAnchor,
     leverAnchor,
+    rackAnchors,
+    pedestalAnchors,
+    defenseAnchors,
     setAmmoBoxHighlight(
       highlighted: boolean,
       refilling: boolean,
@@ -1822,12 +2369,12 @@ export function createWorld(scene: THREE.Scene): WorldController {
         r.mat.opacity = 0.88;
       }
     },
-    setScrapHighlight(highlighted: boolean, hasMagInTray: boolean) {
-      scrapRing.visible = highlighted || hasMagInTray;
+    setScrapHighlight(highlighted: boolean, hasItemInTray: boolean) {
+      scrapRing.visible = highlighted || hasItemInTray;
       if (highlighted) {
         scrapRingMat.color.setHex(0xef4444);
         scrapRingMat.opacity = 0.95;
-      } else if (hasMagInTray) {
+      } else if (hasItemInTray) {
         scrapRingMat.color.setHex(0xfca5a5);
         scrapRingMat.opacity = 0.72;
       }
@@ -1835,6 +2382,49 @@ export function createWorld(scene: THREE.Scene): WorldController {
     setLeverOverdriveHighlight(active: boolean) {
       leverRing.visible = active;
       leverHandleMat.color.setHex(active ? 0xff7a18 : COLORS.throttleRed);
+    },
+    setPedestalHighlight(id: PedestalId, active: boolean) {
+      const pv = pedestalVisuals[id];
+      pv.ring.visible = active;
+    },
+    setRackHighlight(slot: RackSlot, active: boolean) {
+      rackRings[slot].visible = active;
+    },
+    setDefenseGhosts(
+      kind: 'none' | 'lightArmor' | 'heavyArmor' | 'spikes',
+      state: GameState,
+      hoveredSide: CartDefenseSide | null,
+    ) {
+      for (const side of ['left', 'right', 'front'] as const) {
+        const dv = defenseVisuals[side];
+        const arm = state.cartArmor[side];
+        const spk = state.cartSpikes[side];
+        const showArmorGhost =
+          (kind === 'lightArmor' && (arm.tier === 'none' || arm.hp <= 0)) ||
+          (kind === 'heavyArmor' && !(arm.tier === 'heavy' && arm.hp > 0));
+        const showSpikesGhost = kind === 'spikes' && spk.hp <= 0;
+
+        dv.armorGhost.visible = showArmorGhost;
+        dv.spikesGhost.visible = showSpikesGhost;
+        if (showArmorGhost) {
+          dv.armorGhostMat.color.setHex(hoveredSide === side ? 0x4ade80 : 0x38bdf8);
+          dv.armorGhostMat.opacity = hoveredSide === side ? 0.48 : 0.24;
+        }
+        if (showSpikesGhost) {
+          dv.spikesGhostMat.color.setHex(hoveredSide === side ? 0x4ade80 : 0x38bdf8);
+          dv.spikesGhostMat.opacity = hoveredSide === side ? 0.48 : 0.24;
+        }
+      }
+    },
+    getPedestalBeamWorld(
+      id: PedestalId,
+      outOrigin: THREE.Vector3,
+      outDir: THREE.Vector3,
+    ) {
+      const pv = pedestalVisuals[id];
+      pv.anchor.getWorldPosition(outOrigin);
+      cartGroup.getWorldQuaternion(_beamWorldQuat);
+      outDir.copy(pv.localDir).applyQuaternion(_beamWorldQuat).normalize();
     },
     showGameOverPanel(state: GameState, camera: THREE.Camera) {
       lastGameOverState = state;
@@ -1860,7 +2450,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     getGameOverInteractables() {
       return gameOverInteractables;
     },
-    triggerTruckArrival(side: ZombieSide, autoOpen: boolean) {
+    triggerTruckArrival(side: Exclude<ZombieSide, 'front'>, autoOpen: boolean) {
       applyTruckSide(side);
       truckGroup.visible = true;
       truckAnimState = 'approaching';
@@ -1878,7 +2468,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       counterPivot.rotation.z = truckSideSign * (-Math.PI / 2);
       lastShopKey = '';
     },
-    openTruckShop(fallbackSide: ZombieSide) {
+    openTruckShop(fallbackSide: Exclude<ZombieSide, 'front'>) {
       if (truckAnimState === 'hidden' || truckAnimState === 'behind') {
         applyTruckSide(fallbackSide);
         truckGroup.visible = true;
@@ -1951,58 +2541,42 @@ export function createWorld(scene: THREE.Scene): WorldController {
       drawShopBoard(state);
     },
     update(dt: number, state: GameState, onTruckOpened?: () => void) {
-      // Smoothly update per-side directional fog distance based on lantern upgrades
-      const targetLeftScale = getLanternFogScale(state.upgrades.leftLantern);
-      const targetRightScale = getLanternFogScale(state.upgrades.rightLantern);
-      FOG_UNIFORMS.uLeftFogScale.value = THREE.MathUtils.damp(
-        FOG_UNIFORMS.uLeftFogScale.value,
-        targetLeftScale,
-        4.5,
-        dt,
-      );
-      FOG_UNIFORMS.uRightFogScale.value = THREE.MathUtils.damp(
-        FOG_UNIFORMS.uRightFogScale.value,
-        targetRightScale,
+      // Smoothly update unified directional fog distance based on lantern upgrade (Lv 0..2)
+      const targetFogScale = getLanternFogScale(state.upgrades.lantern);
+      FOG_UNIFORMS.uFogScale.value = THREE.MathUtils.damp(
+        FOG_UNIFORMS.uFogScale.value,
+        targetFogScale,
         4.5,
         dt,
       );
 
-      // Swap progressive 3D lantern tiers & glow whiteness per side
-      const leftLvl = Math.min(3, state.upgrades.leftLantern);
-      const rightLvl = Math.min(3, state.upgrades.rightLantern);
-      leftLanternBulbMat.color.setHex(lanternGlowPalette[leftLvl]);
-      rightLanternBulbMat.color.setHex(lanternGlowPalette[rightLvl]);
-      for (let i = 0; i < leftLanternTiers.length; i++) {
-        const tiers = leftLanternTiers[i];
+      // Swap progressive 3D lantern tiers & glow whiteness (2 front corner lanterns)
+      const lanternLvl = Math.min(2, state.upgrades.lantern);
+      unifiedLanternBulbMat.color.setHex(lanternGlowPalette[lanternLvl]);
+      for (let i = 0; i < frontLanternTiers.length; i++) {
+        const tiers = frontLanternTiers[i];
         for (let t = 0; t < tiers.length; t++) {
-          tiers[t].visible = t === leftLvl;
-        }
-      }
-      for (let i = 0; i < rightLanternTiers.length; i++) {
-        const tiers = rightLanternTiers[i];
-        for (let t = 0; t < tiers.length; t++) {
-          tiers[t].visible = t === rightLvl;
+          tiers[t].visible = t === lanternLvl;
         }
       }
 
-      // Sync Speed Loader emerald coils on rear bench (Lv 1–3)
-      const speedLvl = Math.min(3, state.upgrades.speedLoader);
-      for (let i = 0; i < speedLoaderCoils.length; i++) {
-        speedLoaderCoils[i].visible = i < speedLvl;
+      // Sync placed Floodlights on the 3 equipment pedestals
+      for (const pid of ['front', 'left', 'right'] as const) {
+        pedestalVisuals[pid].floodGroup.visible = state.pedestals[pid].hasFloodlight;
       }
 
-      // Sync Barbed Rail spike tiers on left & right guardrails (2 grounded levels)
-      const leftBarbedLvl = Math.min(2, state.upgrades.leftBarbed);
-      const rightBarbedLvl = Math.min(2, state.upgrades.rightBarbed);
-      for (let i = 0; i < leftBarbedTiers.length; i++) {
-        leftBarbedTiers[i].visible = i === leftBarbedLvl - 1;
-      }
-      for (let i = 0; i < rightBarbedTiers.length; i++) {
-        rightBarbedTiers[i].visible = i === rightBarbedLvl - 1;
+      // Sync installed Armor Plating & Rail Spikes on left / right / front
+      for (const side of ['left', 'right', 'front'] as const) {
+        const dv = defenseVisuals[side];
+        const arm = state.cartArmor[side];
+        const spk = state.cartSpikes[side];
+        dv.light.visible = arm.tier === 'light' && arm.hp > 0;
+        dv.heavy.visible = arm.tier === 'heavy' && arm.hp > 0;
+        dv.spikes.visible = spk.maxHp > 0 && spk.hp > 0;
       }
 
-      // Update special ammo crate reserve counters when changed
-      const specialSig = `${state.specialAmmo.incendiary}|${state.specialAmmo.ap}|${state.specialAmmo.shock}`;
+      // Update special ammo crate shelf positions & counters when changed
+      const specialSig = `${state.specialAmmoSlots[0] ?? ''}|${state.specialAmmoSlots[1] ?? ''}|${state.specialAmmo.incendiary}|${state.specialAmmo.ap}|${state.specialAmmo.shock}`;
       if (specialSig !== lastSpecialAmmoSig) {
         lastSpecialAmmoSig = specialSig;
         drawSpecialAmmoSigns(state);
@@ -2141,7 +2715,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
       );
 
       const remAlive = state.zombies.filter((z) => z.state !== 'dying').length;
-      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}`;
+      const defSig = `${state.cartArmor.left.tier}:${Math.ceil(state.cartArmor.left.hp)}:${Math.ceil(state.cartSpikes.left.hp)}|${state.cartArmor.front.tier}:${Math.ceil(state.cartArmor.front.hp)}:${Math.ceil(state.cartSpikes.front.hp)}|${state.cartArmor.right.tier}:${Math.ceil(state.cartArmor.right.hp)}:${Math.ceil(state.cartSpikes.right.hp)}`;
+      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}|${defSig}`;
       if (dashSig !== lastDashSig) {
         lastDashSig = dashSig;
         drawDashboard(state);
@@ -2149,7 +2724,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
       const scrapMag = getMagAtLocation(state, 'scrap');
       const scrapGun = getGunAtLocation(state, 'scrap');
-      const scrapSig = `${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${state.guns.length}|${hoveredObject === crushHitbox ? 1 : 0}`;
+      const scrapSig = `${scrapMag?.id ?? 0}:${scrapMag?.ammo ?? 0}|${scrapGun?.id ?? 0}|${state.guns.length}|${hoveredObject === crushHitbox ? 1 : 0}`;
       if (scrapSig !== lastScrapSig) {
         lastScrapSig = scrapSig;
         drawCrushSign(state);
@@ -2159,11 +2734,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
         const gunSig = state.guns
           .map(
             (g) =>
-              `${g.weaponId}:${g.hasLaser ? 1 : 0}${g.hasReflex ? 1 : 0}${g.hasExtendedBarrel ? 1 : 0}`,
+              `${g.weaponId}:${g.hasLaser ? 1 : 0}${g.hasReflex ? 1 : 0}${g.hasExtendedBarrel ? 1 : 0}${g.hasFlashlight ? 1 : 0}${g.hasBayonet ? 1 : 0}${g.hasQuickMag ? 1 : 0}`,
           )
           .join(',');
         const errSig = anyErrorFlash ? 'err' : 'ok';
-        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.upgrades.cartHp}|${state.upgrades.playerHp}|${state.upgrades.leftLantern}|${state.upgrades.rightLantern}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
+        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.specialAmmoSlots.join(',')}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
         if (key !== lastShopKey) {
           lastShopKey = key;
           drawShopBoard(state);

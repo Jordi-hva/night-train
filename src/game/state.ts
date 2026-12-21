@@ -4,6 +4,9 @@ import {
   AmmoTypeId,
   AttachmentId,
   CART_CONFIG,
+  DEPLOYABLE_ORDER,
+  DEPLOYABLES,
+  DeployableId,
   LANTERN_FOG_SCALES,
   MAG_CAPACITIES,
   MAG_TIERS,
@@ -11,7 +14,6 @@ import {
   RARITY_WEIGHTS,
   Rarity,
   SPECIAL_AMMO_ORDER,
-  SPEED_LOADER_RATES,
   SpecialAmmoId,
   UPGRADES,
   UpgradeId,
@@ -23,13 +25,16 @@ import {
 
 export type GamePhase = 'title' | 'wave' | 'shop' | 'driving' | 'gameover';
 
-export type ZombieSide = 'left' | 'right';
+export type ZombieSide = 'left' | 'right' | 'front';
+export type CartDefenseSide = 'left' | 'right' | 'front';
+export type PedestalId = 'front' | 'left' | 'right';
+export type RackSlot = 'rack-0' | 'rack-1' | 'rack-2';
 
 export type BeltMagSlot = 'belt-0' | 'belt-1' | 'belt-2';
 export type HolsterSlot = 'holster-left' | 'holster-right';
 export type HandSide = 'hand-left' | 'hand-right';
 
-export type GunLocation = HandSide | HolsterSlot | 'scrap';
+export type GunLocation = HandSide | HolsterSlot | RackSlot | 'scrap';
 export type MagLocation =
   | HandSide
   | BeltMagSlot
@@ -39,7 +44,7 @@ export type MagLocation =
   | 'ammobox-ap'
   | 'ammobox-shock'
   | 'scrap';
-export type { AmmoTypeId };
+export type { AmmoTypeId, DeployableId };
 
 export interface MagazineData {
   id: number;
@@ -67,13 +72,25 @@ export interface GunData {
   meleeCooldown: number;
 }
 
+export interface ArmorPlateState {
+  tier: 'none' | 'light' | 'heavy';
+  hp: number;
+  maxHp: number;
+}
+
+export interface SpikesState {
+  hp: number;
+  maxHp: number;
+}
+
 export type ShopOffer =
   | { kind: 'repair' }
   | { kind: 'upgrade'; upgradeId: Exclude<UpgradeId, 'repair'> }
   | { kind: 'attachment'; attachmentId: AttachmentId }
   | { kind: 'weapon'; weaponId: WeaponId }
   | { kind: 'magazine'; capacity: MagCapacity }
-  | { kind: 'ammoCrate'; ammoType: SpecialAmmoId };
+  | { kind: 'ammoCrate'; ammoType: SpecialAmmoId }
+  | { kind: 'deployable'; deployableId: DeployableId };
 
 export interface ZombieData {
   id: number;
@@ -107,17 +124,13 @@ export interface ZombieData {
 
 export interface UpgradeLevels {
   repair: number;
-  cartHp: number;
   playerHp: number;
-  leftLantern: number;
-  rightLantern: number;
-  speedLoader: number;
-  leftBarbed: number;
-  rightBarbed: number;
+  lantern: number;
 }
 
 export interface GameState {
   phase: GamePhase;
+  playerCount: 1 | 2 | 3 | 4;
   wave: number;
   cash: number;
   kills: number;
@@ -137,7 +150,12 @@ export interface GameState {
   playerPitch: number;
   upgrades: UpgradeLevels;
   specialAmmo: Record<SpecialAmmoId, number>;
+  specialAmmoSlots: [SpecialAmmoId | null, SpecialAmmoId | null];
   desktopAmmoType: AmmoTypeId;
+  heldDeployables: Record<HandSide, DeployableId | null>;
+  pedestals: Record<PedestalId, { hasFloodlight: boolean }>;
+  cartArmor: Record<CartDefenseSide, ArmorPlateState>;
+  cartSpikes: Record<CartDefenseSide, SpikesState>;
   guns: GunData[];
   nextGunId: number;
   activeGunId: number;
@@ -145,7 +163,7 @@ export interface GameState {
   nextMagId: number;
   shopOffers: ShopOffer[];
   soldOffers: boolean[];
-  truckSide: ZombieSide;
+  truckSide: Exclude<ZombieSide, 'front'>;
   truckDispatched: boolean;
   zombies: ZombieData[];
   nextZombieId: number;
@@ -263,6 +281,7 @@ export function createInitialState(): GameState {
   const loadout = createInitialLoadout();
   return {
     phase: 'title',
+    playerCount: 1,
     wave: 1,
     cash: 0,
     kills: 0,
@@ -282,20 +301,35 @@ export function createInitialState(): GameState {
     playerPitch: -0.06,
     upgrades: {
       repair: 0,
-      cartHp: 0,
       playerHp: 0,
-      leftLantern: 0,
-      rightLantern: 0,
-      speedLoader: 0,
-      leftBarbed: 0,
-      rightBarbed: 0,
+      lantern: 0,
     },
     specialAmmo: {
       incendiary: 0,
       ap: 0,
       shock: 0,
     },
+    specialAmmoSlots: [null, null],
     desktopAmmoType: 'standard',
+    heldDeployables: {
+      'hand-left': null,
+      'hand-right': null,
+    },
+    pedestals: {
+      front: { hasFloodlight: false },
+      left: { hasFloodlight: false },
+      right: { hasFloodlight: false },
+    },
+    cartArmor: {
+      left: { tier: 'none', hp: 0, maxHp: 0 },
+      right: { tier: 'none', hp: 0, maxHp: 0 },
+      front: { tier: 'none', hp: 0, maxHp: 0 },
+    },
+    cartSpikes: {
+      left: { hp: 0, maxHp: 0 },
+      right: { hp: 0, maxHp: 0 },
+      front: { hp: 0, maxHp: 0 },
+    },
     guns: loadout.guns,
     nextGunId: loadout.nextGunId,
     activeGunId: loadout.activeGunId,
@@ -384,7 +418,11 @@ export function getLoadedMagForGun(
 }
 
 export function isHandEmpty(state: GameState, hand: HandSide): boolean {
-  return !getGunInHand(state, hand) && !getMagInHand(state, hand);
+  return (
+    !getGunInHand(state, hand) &&
+    !getMagInHand(state, hand) &&
+    !state.heldDeployables[hand]
+  );
 }
 
 export function getFreeHands(state: GameState): HandSide[] {
@@ -407,6 +445,13 @@ export function getFirstFreeMagSlot(state: GameState): BeltMagSlot | 'ammobox' |
     if (!getMagAtLocation(state, slot)) {
       return slot;
     }
+  }
+  return null;
+}
+
+export function getFirstFreeRackSlot(state: GameState): RackSlot | null {
+  for (const slot of ['rack-0', 'rack-1', 'rack-2'] as const) {
+    if (!getGunAtLocation(state, slot)) return slot;
   }
   return null;
 }
@@ -435,7 +480,18 @@ export function getLanternFogScale(level: number): number {
 }
 
 export function getRepairCost(state: GameState): number {
-  return Math.max(0, Math.ceil(state.maxCartHp - state.cartHp));
+  let missing = Math.max(0, Math.ceil(state.maxCartHp - state.cartHp));
+  for (const side of ['left', 'right', 'front'] as const) {
+    const arm = state.cartArmor[side];
+    if (arm.tier !== 'none' && arm.hp > 0 && arm.hp < arm.maxHp) {
+      missing += Math.ceil(arm.maxHp - arm.hp);
+    }
+    const spk = state.cartSpikes[side];
+    if (spk.maxHp > 0 && spk.hp > 0 && spk.hp < spk.maxHp) {
+      missing += Math.ceil(spk.maxHp - spk.hp);
+    }
+  }
+  return missing;
 }
 
 export function getUpgradeCost(state: GameState, id: UpgradeId): number {
@@ -449,17 +505,13 @@ export function getUpgradeCost(state: GameState, id: UpgradeId): number {
   );
 }
 
-export function getSpeedLoaderRate(level: number): number {
-  const idx = Math.max(0, Math.min(SPEED_LOADER_RATES.length - 1, level));
-  return SPEED_LOADER_RATES[idx];
-}
-
 export function getOfferCost(state: GameState, offer: ShopOffer): number {
   if (offer.kind === 'repair') return getRepairCost(state);
   if (offer.kind === 'upgrade') return getUpgradeCost(state, offer.upgradeId);
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].price;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].price;
   if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].price;
+  if (offer.kind === 'deployable') return DEPLOYABLES[offer.deployableId].price;
   return MAG_TIERS[offer.capacity].price;
 }
 
@@ -469,6 +521,7 @@ export function getOfferRarity(offer: ShopOffer): Rarity {
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].rarity;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].rarity;
   if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].rarity;
+  if (offer.kind === 'deployable') return DEPLOYABLES[offer.deployableId].rarity;
   return MAG_TIERS[offer.capacity].rarity;
 }
 
@@ -483,8 +536,8 @@ export function gunNeedsAttachment(gun: GunData, id: AttachmentId): boolean {
 
 export function rollShopOffers(state: GameState): ShopOffer[] {
   const offers: ShopOffer[] = [];
-  const repairNeeded = state.cartHp < state.maxCartHp;
-  if (repairNeeded) {
+  const repairCost = getRepairCost(state);
+  if (repairCost > 0) {
     offers.push({ kind: 'repair' });
   }
 
@@ -496,13 +549,8 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   const candidates: WeightedCandidate[] = [];
 
   const upgradeKeys: Array<Exclude<UpgradeId, 'repair'>> = [
-    'cartHp',
     'playerHp',
-    'leftLantern',
-    'rightLantern',
-    'speedLoader',
-    'leftBarbed',
-    'rightBarbed',
+    'lantern',
   ];
   for (const id of upgradeKeys) {
     if (state.upgrades[id] < UPGRADES[id].maxLevel) {
@@ -511,6 +559,14 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
         weight: RARITY_WEIGHTS[UPGRADES[id].rarity],
       });
     }
+  }
+
+  // Holdable deployables (floodlight, lightArmor, heavyArmor, spikes)
+  for (const depId of DEPLOYABLE_ORDER) {
+    candidates.push({
+      offer: { kind: 'deployable', deployableId: depId },
+      weight: RARITY_WEIGHTS[DEPLOYABLES[depId].rarity],
+    });
   }
 
   for (const attId of [
@@ -529,11 +585,15 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     }
   }
 
+  const activeSpecialSlots = state.specialAmmoSlots.filter(Boolean).length;
   for (const ammoType of SPECIAL_AMMO_ORDER) {
-    candidates.push({
-      offer: { kind: 'ammoCrate', ammoType },
-      weight: RARITY_WEIGHTS[AMMO_TYPES[ammoType].rarity],
-    });
+    // Only offer ammo types already on shelf OR if one of the 2 special slots is open
+    if (activeSpecialSlots < 2 || state.specialAmmoSlots.includes(ammoType)) {
+      candidates.push({
+        offer: { kind: 'ammoCrate', ammoType },
+        weight: RARITY_WEIGHTS[AMMO_TYPES[ammoType].rarity],
+      });
+    }
   }
 
   // Include all weapons; owned weapons spawn significantly less often (0.2x weight)
