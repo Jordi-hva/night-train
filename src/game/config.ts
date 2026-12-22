@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export type WeaponId =
   | 'pistol'
+  | 'revolver'
   | 'smg'
   | 'carbine'
   | 'rifle'
@@ -32,6 +33,14 @@ export const RARITY_COLORS: Record<Rarity, string> = {
   veryRare: '#c084fc',
 };
 
+export interface TurretWeaponStats {
+  range: number; // Max distance (m) at which the turret starts engaging
+  fireInterval: number; // Seconds between shots/bursts on the turret
+  hitChance: number; // Base chance (0..1) each shot hits the target
+  headshotChance: number; // Chance (0..1) a hit lands on the head
+  spread: number; // Visual/miss spread offset (radians) for tracers
+}
+
 export interface WeaponConfig {
   id: WeaponId;
   name: string;
@@ -58,10 +67,15 @@ export interface WeaponConfig {
   meleeRangeVR?: number;
   meleeRangePC?: number;
   meleeCooldown?: number;
+  usesInternalCylinder?: boolean;
+  onlySightAttachment?: boolean;
+  stationOnly?: boolean;
+  turret?: TurretWeaponStats;
 }
 
 export const WEAPON_ORDER: WeaponId[] = [
   'pistol',
+  'revolver',
   'smg',
   'carbine',
   'rifle',
@@ -79,7 +93,7 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     name: 'Service Pistol',
     shortLabel: 'PST',
     description: '5 DMG · Semi · Med spread',
-    price: 1,
+    price: 60,
     scrapRefund: 15,
     rarity: 'common',
     baseDamage: 5,
@@ -91,13 +105,41 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     range: 64,
     magSize: 10,
     reloadTime: 1.0,
+    turret: {
+      range: 24,
+      fireInterval: 0.34,
+      hitChance: 0.72,
+      headshotChance: 0.14,
+      spread: 0.032,
+    },
+  },
+  revolver: {
+    id: 'revolver',
+    name: 'Revolver',
+    shortLabel: 'REV',
+    description: '9 DMG · 6-Shot · Box Reload',
+    price: 75,
+    scrapRefund: 25,
+    rarity: 'common',
+    baseDamage: 9,
+    headshotMultiplier: 2.0,
+    fireInterval: 1 / 3,
+    pellets: 1,
+    spread: 0.011,
+    auto: false,
+    range: 70,
+    magSize: 6,
+    reloadTime: 1.4,
+    usesInternalCylinder: true,
+    onlySightAttachment: true,
+    stationOnly: true,
   },
   smg: {
     id: 'smg',
     name: 'SMG',
     shortLabel: 'SMG',
     description: '4 DMG · Full Auto · High ROF',
-    price: 1,
+    price: 150,
     scrapRefund: 30,
     rarity: 'rare',
     baseDamage: 4,
@@ -109,13 +151,20 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     range: 48,
     magSize: 10,
     reloadTime: 1.0,
+    turret: {
+      range: 18,
+      fireInterval: 0.105,
+      hitChance: 0.56,
+      headshotChance: 0.06,
+      spread: 0.068,
+    },
   },
   carbine: {
     id: 'carbine',
     name: 'Burst Carbine',
     shortLabel: 'CBR',
     description: '7 DMG · 3-Rd Burst · Tight',
-    price: 1,
+    price: 175,
     scrapRefund: 35,
     rarity: 'rare',
     baseDamage: 7,
@@ -129,49 +178,70 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     range: 72,
     magSize: 10,
     reloadTime: 1.0,
+    turret: {
+      range: 34,
+      fireInterval: 0.52,
+      hitChance: 0.78,
+      headshotChance: 0.18,
+      spread: 0.022,
+    },
   },
   rifle: {
     id: 'rifle',
     name: 'Assault Rifle',
     shortLabel: 'AR',
     description: '8 DMG · Full Auto · Balanced',
-    price: 1,
+    price: 260,
     scrapRefund: 45,
     rarity: 'veryRare',
     baseDamage: 8,
     headshotMultiplier: 2.0,
-    fireInterval: 0.14,
+    fireInterval: 0.10,
     pellets: 1,
     spread: 0.022,
     auto: true,
     range: 68,
     magSize: 10,
     reloadTime: 1.0,
+    turret: {
+      range: 32,
+      fireInterval: 0.125,
+      hitChance: 0.76,
+      headshotChance: 0.16,
+      spread: 0.03,
+    },
   },
   lmg: {
     id: 'lmg',
     name: 'LMG',
     shortLabel: 'LMG',
     description: '10 DMG · Full Auto · Heavy',
-    price: 1,
+    price: 340,
     scrapRefund: 60,
     rarity: 'veryRare',
     baseDamage: 10,
     headshotMultiplier: 2.0,
-    fireInterval: 0.22,
+    fireInterval: 0.14,
     pellets: 1,
     spread: 0.041,
     auto: true,
     range: 60,
     magSize: 10,
     reloadTime: 1.0,
+    turret: {
+      range: 28,
+      fireInterval: 0.165,
+      hitChance: 0.68,
+      headshotChance: 0.1,
+      spread: 0.052,
+    },
   },
   sniper: {
     id: 'sniper',
     name: 'Sniper Rifle',
     shortLabel: 'SNP',
     description: '25 DMG · Bolt · Pinpoint',
-    price: 1,
+    price: 200,
     scrapRefund: 40,
     rarity: 'rare',
     baseDamage: 25,
@@ -183,18 +253,25 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     range: 95,
     magSize: 10,
     reloadTime: 1.0,
+    turret: {
+      range: 56,
+      fireInterval: 1.55,
+      hitChance: 0.94,
+      headshotChance: 0.48,
+      spread: 0.004,
+    },
   },
   shotgun: {
     id: 'shotgun',
     name: 'Shotgun',
     shortLabel: 'SHG',
-    description: '10x5 DMG · 5 ammo · Rapid',
-    price: 1,
+    description: '10x5 DMG · 5 ammo · Fast',
+    price: 120,
     scrapRefund: 25,
     rarity: 'common',
     baseDamage: 5,
     headshotMultiplier: 2.0,
-    fireInterval: 0.045,
+    fireInterval: 0.34,
     pellets: 10,
     ammoPerShot: 5,
     spread: 0.056,
@@ -202,16 +279,23 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     range: 38,
     magSize: 10,
     reloadTime: 1.0,
+    turret: {
+      range: 13,
+      fireInterval: 0.85,
+      hitChance: 0.7,
+      headshotChance: 0.1,
+      spread: 0.065,
+    },
   },
   knife: {
     id: 'knife',
     name: 'Combat Knife',
     shortLabel: 'KNF',
-    description: '12 DMG · Short · Fast Melee',
-    price: 1,
+    description: '3 DMG · Short · Fast Melee',
+    price: 50,
     scrapRefund: 15,
     rarity: 'common',
-    baseDamage: 12,
+    baseDamage: 3,
     headshotMultiplier: 1.67,
     fireInterval: 0.3,
     pellets: 0,
@@ -221,21 +305,22 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     magSize: 0,
     reloadTime: 0,
     isMelee: true,
-    meleeDamage: 12,
-    meleeHeadDamage: 20,
+    meleeDamage: 3,
+    meleeHeadDamage: 5,
     meleeRangeVR: 0.72,
     meleeRangePC: 1.9,
     meleeCooldown: 0.3,
+    stationOnly: true,
   },
   spear: {
     id: 'spear',
     name: 'Spear',
     shortLabel: 'SPR',
-    description: '20 DMG · Long Reach · Melee',
-    price: 1,
+    description: '5 DMG · Long Reach · Melee',
+    price: 140,
     scrapRefund: 35,
     rarity: 'rare',
-    baseDamage: 20,
+    baseDamage: 5,
     headshotMultiplier: 1.6,
     fireInterval: 0.48,
     pellets: 0,
@@ -245,8 +330,8 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     magSize: 0,
     reloadTime: 0,
     isMelee: true,
-    meleeDamage: 20,
-    meleeHeadDamage: 32,
+    meleeDamage: 5,
+    meleeHeadDamage: 8,
     meleeRangeVR: 1.85,
     meleeRangePC: 3.4,
     meleeCooldown: 0.48,
@@ -255,12 +340,12 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     id: 'sword',
     name: 'Broad Sword',
     shortLabel: 'SWD',
-    description: '34 DMG · Med Reach · High DMG',
-    price: 1,
+    description: '9 DMG · Med Reach · High DMG',
+    price: 180,
     scrapRefund: 40,
     rarity: 'rare',
-    baseDamage: 34,
-    headshotMultiplier: 1.53,
+    baseDamage: 9,
+    headshotMultiplier: 1.44,
     fireInterval: 0.4,
     pellets: 0,
     spread: 0,
@@ -269,8 +354,8 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     magSize: 0,
     reloadTime: 0,
     isMelee: true,
-    meleeDamage: 34,
-    meleeHeadDamage: 52,
+    meleeDamage: 9,
+    meleeHeadDamage: 13,
     meleeRangeVR: 1.25,
     meleeRangePC: 2.6,
     meleeCooldown: 0.4,
@@ -284,6 +369,13 @@ export type ZombieTypeId =
   | 'giant'
   | 'police'
   | 'soldier';
+
+export type ZombieSizeVariant = 'normal' | 'brute' | 'giant';
+
+export interface ZombieSpawnEntry {
+  type: ZombieTypeId;
+  sizeVariant: ZombieSizeVariant;
+}
 
 export function getBaselineZombieHp(playerCount: 1 | 2 | 3 | 4 = 1): number {
   return 10 + (playerCount - 1) * 5;
@@ -422,11 +514,11 @@ export interface MagTierConfig {
 }
 
 export const MAG_TIERS: Record<MagCapacity, MagTierConfig> = {
-  10: { capacity: 10, label: '10-Rd Mag', price: 1, rarity: 'common', spawnWeight: 0, scrapRefund: 5 },
-  20: { capacity: 20, label: '20-Rd Mag', price: 1, rarity: 'common', spawnWeight: 20, scrapRefund: 11 },
-  30: { capacity: 30, label: '30-Rd Long', price: 1, rarity: 'common', spawnWeight: 8, scrapRefund: 18 },
-  50: { capacity: 50, label: '50-Rd Drum', price: 1, rarity: 'veryRare', spawnWeight: 2.5, scrapRefund: 32 },
-  100: { capacity: 100, label: '100-Rd Double', price: 1, rarity: 'veryRare', spawnWeight: 1.5, scrapRefund: 64 },
+  10: { capacity: 10, label: '10 round magazine', price: 30, rarity: 'common', spawnWeight: 0, scrapRefund: 5 },
+  20: { capacity: 20, label: '20 round magazine', price: 45, rarity: 'common', spawnWeight: 20, scrapRefund: 11 },
+  30: { capacity: 30, label: '30 round magazine', price: 85, rarity: 'common', spawnWeight: 8, scrapRefund: 18 },
+  50: { capacity: 50, label: '50 round magazine', price: 175, rarity: 'veryRare', spawnWeight: 2.5, scrapRefund: 32 },
+  100: { capacity: 100, label: '100 round magazine', price: 320, rarity: 'veryRare', spawnWeight: 1.5, scrapRefund: 64 },
 };
 
 // Trader only sells 20, 30, 50, and 100 round magazines (10-rd is starter-only)
@@ -453,51 +545,63 @@ export const ATTACHMENTS: Record<AttachmentId, AttachmentConfig> = {
     id: 'laser',
     label: 'Red Laser',
     description: 'Red aim beam on gun',
-    price: 1,
+    price: 90,
     rarity: 'rare',
   },
   reflex: {
     id: 'reflex',
     label: 'Reflex Sight',
     description: 'Bigger optic · -35% spread',
-    price: 1,
+    price: 95,
     rarity: 'rare',
   },
   barrel: {
     id: 'barrel',
     label: 'Extended Barrel',
     description: '+25% Weapon DMG',
-    price: 1,
+    price: 160,
     rarity: 'rare',
   },
   flashlight: {
     id: 'flashlight',
     label: 'Flashlight',
     description: 'Cuts fog where aimed',
-    price: 1,
+    price: 130,
     rarity: 'rare',
   },
   bayonet: {
     id: 'bayonet',
     label: 'Bayonet',
-    description: '14 DMG close melee jab',
-    price: 1,
+    description: '7 DMG close melee jab',
+    price: 110,
     rarity: 'rare',
   },
   quickMag: {
     id: 'quickMag',
     label: 'Quick-Eject Well',
     description: '1-hand belt mag swap',
-    price: 1,
+    price: 120,
     rarity: 'rare',
   },
 };
 
-export type AmmoTypeId = 'standard' | 'incendiary' | 'ap' | 'shock';
+export type AmmoTypeId =
+  | 'standard'
+  | 'shock'
+  | 'freeze'
+  | 'explosive'
+  | 'toxic'
+  | 'ap';
 
 export type SpecialAmmoId = Exclude<AmmoTypeId, 'standard'>;
 
-export const SPECIAL_AMMO_ORDER: SpecialAmmoId[] = ['incendiary', 'ap', 'shock'];
+export const SPECIAL_AMMO_ORDER: SpecialAmmoId[] = [
+  'shock',
+  'freeze',
+  'explosive',
+  'toxic',
+  'ap',
+];
 
 export interface AmmoTypeConfig {
   id: AmmoTypeId;
@@ -518,58 +622,209 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     label: 'Standard Ammo Box',
     shortLabel: 'STD',
     description: '500 rds · Standard rounds',
-    price: 1,
+    price: 80,
     crateRounds: 500,
     rarity: 'common',
-    bulletColor: 0xfacc15,
-    tracerColor: 0xffe999,
+    bulletColor: 0xa89b72,
+    tracerColor: 0xd6c99a,
     crateColor: 0x4a5b3c,
   },
-  incendiary: {
-    id: 'incendiary',
-    label: 'Incendiary Box',
-    shortLabel: 'INC',
-    description: '200 rds · Burns 2.5 DMG/s',
-    price: 1,
+  shock: {
+    id: 'shock',
+    label: 'Shock Rounds Box',
+    shortLabel: 'SHK',
+    description: '200 rds · Chain stun & lift',
+    price: 130,
     crateRounds: 200,
     rarity: 'rare',
+    bulletColor: 0xfde047,
+    tracerColor: 0xfef08a,
+    crateColor: 0x713f12,
+  },
+  freeze: {
+    id: 'freeze',
+    label: 'Freeze Rounds Box',
+    shortLabel: 'FRZ',
+    description: '200 rds · Ice block +30% shatter',
+    price: 120,
+    crateRounds: 200,
+    rarity: 'rare',
+    bulletColor: 0x38bdf8,
+    tracerColor: 0x7dd3fc,
+    crateColor: 0x0c4a6e,
+  },
+  explosive: {
+    id: 'explosive',
+    label: 'Explosive Rounds Box',
+    shortLabel: 'EXP',
+    description: '150 rds · Small blast AoE',
+    price: 160,
+    crateRounds: 150,
+    rarity: 'veryRare',
     bulletColor: 0xff3b30,
-    tracerColor: 0xff5a36,
-    crateColor: 0x7c2d12,
+    tracerColor: 0xff6b57,
+    crateColor: 0x7f1d1d,
+  },
+  toxic: {
+    id: 'toxic',
+    label: 'Toxic Rounds Box',
+    shortLabel: 'TOX',
+    description: '200 rds · Poison DoT',
+    price: 125,
+    crateRounds: 200,
+    rarity: 'rare',
+    bulletColor: 0xa855f7,
+    tracerColor: 0xd8b4fe,
+    crateColor: 0x4c1d95,
   },
   ap: {
     id: 'ap',
     label: 'AP Rounds Box',
     shortLabel: 'AP',
     description: '200 rds · Pierces 2 · +40% Brute',
-    price: 1,
+    price: 150,
     crateRounds: 200,
     rarity: 'veryRare',
-    bulletColor: 0xf1f5f9,
-    tracerColor: 0xf8fafc,
+    bulletColor: 0xf8fafc,
+    tracerColor: 0xffffff,
     crateColor: 0x334155,
+  },
+};
+
+export const AMMO_EFFECTS = {
+  shockChainRadius: 4.4,
+  shockMaxJumps: 2,
+  shockStunDuration: 0.78,
+  shockCooldown: 2.2,
+  shockChainDmgMult: 0.35,
+  freezeDuration: 2.8,
+  freezeShatterMult: 1.3,
+  giantFreezeSpeedMult: 0.25,
+  explosiveRadius: 2.6,
+  explosiveSplashMult: 0.5,
+  toxicDuration: 3.5,
+  toxicTickInterval: 0.5,
+  toxicTickDamage: 1.35,
+} as const;
+
+export type ThrowableId = 'frag' | 'shock' | 'freeze' | 'toxic' | 'flare';
+
+export const THROWABLE_ORDER: ThrowableId[] = [
+  'frag',
+  'shock',
+  'freeze',
+  'toxic',
+  'flare',
+];
+
+export interface ThrowableConfig {
+  id: ThrowableId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  price: number;
+  crateCount: number;
+  rarity: Rarity;
+  color: number;
+  crateColor: number;
+  radius: number;
+  damage: number;
+  duration: number;
+}
+
+export const THROWABLES: Record<ThrowableId, ThrowableConfig> = {
+  frag: {
+    id: 'frag',
+    label: 'Frag Grenade Box',
+    shortLabel: 'FRG',
+    description: '10x · Huge red blast AoE',
+    price: 135,
+    crateCount: 10,
+    rarity: 'rare',
+    color: 0xff3b30,
+    crateColor: 0x7f1d1d,
+    radius: 6.5,
+    damage: 42,
+    duration: 0,
   },
   shock: {
     id: 'shock',
-    label: 'Shock Rounds Box',
+    label: 'Shock Grenade Box',
     shortLabel: 'SHK',
-    description: '200 rds · Slows 60% (2.2s)',
-    price: 1,
-    crateRounds: 200,
+    description: '10x · Wide yellow stun & zap',
+    price: 130,
+    crateCount: 10,
     rarity: 'rare',
-    bulletColor: 0x00d9ff,
-    tracerColor: 0x38bdf8,
+    color: 0xfde047,
+    crateColor: 0x713f12,
+    radius: 7.0,
+    damage: 14,
+    duration: 2.5,
+  },
+  freeze: {
+    id: 'freeze',
+    label: 'Freeze Grenade Box',
+    shortLabel: 'FRZ',
+    description: '10x · Wide ice block freeze',
+    price: 120,
+    crateCount: 10,
+    rarity: 'rare',
+    color: 0x38bdf8,
     crateColor: 0x0c4a6e,
+    radius: 7.0,
+    damage: 10,
+    duration: 4.5,
+  },
+  toxic: {
+    id: 'toxic',
+    label: 'Toxic Grenade Box',
+    shortLabel: 'TOX',
+    description: '10x · Lingering poison cloud',
+    price: 125,
+    crateCount: 10,
+    rarity: 'rare',
+    color: 0xa855f7,
+    crateColor: 0x4c1d95,
+    radius: 7.5,
+    damage: 4, // per tick (every 0.7s)
+    duration: 6.5,
+  },
+  flare: {
+    id: 'flare',
+    label: 'Flare Box',
+    shortLabel: 'FLR',
+    description: '10x · Clears huge fog area',
+    price: 95,
+    crateCount: 10,
+    rarity: 'common',
+    color: 0xf8fafc,
+    crateColor: 0x334155,
+    radius: 28,
+    damage: 0,
+    duration: 20.0,
   },
 };
+
+export const THROWABLE_PHYSICS = {
+  gravity: 12.5,
+  throwSpeed: 13.5,
+  upwardBias: 0.24,
+  maxSimTime: 3.5,
+  arcSamples: 22,
+} as const;
 
 export const LIGHT_ARMOR_HP = 100;
 export const HEAVY_ARMOR_HP = 300;
 export const SPIKES_MAX_HP = 50;
-export const SPIKES_DAMAGE = 5;
+export const SPIKES_DAMAGE = 3;
 export const SPIKES_SELF_DAMAGE = 1;
 
-export type DeployableId = 'spotlight' | 'lightArmor' | 'heavyArmor' | 'spikes';
+export type DeployableId =
+  | 'spotlight'
+  | 'turret'
+  | 'lightArmor'
+  | 'heavyArmor'
+  | 'spikes';
 
 export interface DeployableConfig {
   id: DeployableId;
@@ -581,6 +836,7 @@ export interface DeployableConfig {
 
 export const DEPLOYABLE_ORDER: DeployableId[] = [
   'spotlight',
+  'turret',
   'lightArmor',
   'heavyArmor',
   'spikes',
@@ -591,31 +847,55 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
     id: 'spotlight',
     label: 'Spotlight',
     description: 'Narrow 65m · Auto-tracks',
-    price: 1,
+    price: 160,
+    rarity: 'rare',
+  },
+  turret: {
+    id: 'turret',
+    label: 'Turret Base',
+    description: 'Auto-aims mounted gun',
+    price: 240,
     rarity: 'rare',
   },
   lightArmor: {
     id: 'lightArmor',
     label: 'Light Armor',
     description: '100 HP · Left/Right/Front',
-    price: 1,
+    price: 90,
     rarity: 'common',
   },
   heavyArmor: {
     id: 'heavyArmor',
     label: 'Heavy Armor',
     description: '300 HP · Replaces Light',
-    price: 1,
+    price: 220,
     rarity: 'rare',
   },
   spikes: {
     id: 'spikes',
     label: 'Rail Spikes',
-    description: '50 HP · 5 DMG per attack',
-    price: 1,
+    description: '50 HP · 3 DMG per attack',
+    price: 75,
     rarity: 'common',
   },
 };
+
+export const TURRET_CONFIG = {
+  turnSpeedRad: 1.65, // Weapon-independent swivel speed (~95 deg/s)
+  fireAngleToleranceRad: 0.16, // ~9 deg lock window before firing
+  scanSpeed: 0.72,
+  scanArcRad: 0.96,
+  baseYaw: {
+    front: 0,
+    left: Math.PI / 2,
+    right: -Math.PI / 2,
+  },
+} as const;
+
+export function canMountWeaponOnTurret(weaponId: WeaponId): boolean {
+  const cfg = WEAPONS[weaponId];
+  return !cfg.isMelee && !cfg.usesInternalCylinder && Boolean(cfg.turret);
+}
 
 export type UpgradeId = 'repair' | 'playerHp' | 'lantern';
 
@@ -643,8 +923,8 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     id: 'playerHp',
     label: '+Armor Vest',
     description: '+25 Max Player HP',
-    baseCost: 1,
-    costMultiplier: 1.0,
+    baseCost: 100,
+    costMultiplier: 1.5,
     maxLevel: 6,
     rarity: 'common',
   },
@@ -652,8 +932,8 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     id: 'lantern',
     label: 'Cart Lanterns',
     description: '+Sight all sides',
-    baseCost: 1,
-    costMultiplier: 1.0,
+    baseCost: 150,
+    costMultiplier: 1.67,
     maxLevel: 2,
     rarity: 'common',
   },
@@ -676,16 +956,36 @@ export const CART_CONFIG = {
   spawnDistMin: 44,
   spawnDistMax: 51,
   driveDuration: 3.5,
+  overdriveDuration: 2.6,
+  driveDistanceM: 64,
   driveMaxSpeed: 24,
 } as const;
 
 export const AMMO_BOX_CONFIG = {
-  localX: -0.14,
+  localX: 0,
   localY: CART_CONFIG.deckY,
-  localZ: 1.4,
+  localZ: 1.43,
   refillRate: 6.0, // fixed quick rounds per second
-  interactRadius: 0.28,
+  interactRadius: 0.19,
 } as const;
+
+export const STARTING_CASH = 150; // Pistol ($60) + 3 x 10-round magazines ($90)
+export const TOTAL_WAVES = 30;
+export const CITY_SAFE_ZONE_KM = 3.1;
+export const DISPLAY_KM_PER_WAVE = 0.1;
+
+export type StationStallItem =
+  | { kind: 'weapon'; weaponId: WeaponId }
+  | { kind: 'magazine'; capacity: MagCapacity };
+
+export const STATION_STALL_ITEMS: StationStallItem[] = [
+  { kind: 'weapon', weaponId: 'pistol' },
+  { kind: 'weapon', weaponId: 'revolver' },
+  { kind: 'weapon', weaponId: 'knife' },
+  { kind: 'magazine', capacity: 10 },
+  { kind: 'magazine', capacity: 10 },
+  { kind: 'magazine', capacity: 10 },
+];
 
 export const TRADER_CONFIG = {
   parkX: 2.72,
@@ -697,7 +997,18 @@ export const TRADER_CONFIG = {
   departCloseDuration: 0.45,
   earlySpawnRemaining: 3,
   scrapInteractRadius: 0.3,
+  baseOfferCount: 2,
+  offersPerPlayer: 2,
+  testOfferCount: 6, // Testing override; set to 0 to use 2 + 2 * playerCount
 } as const;
+
+export function getTraderOfferCount(playerCount?: 1 | 2 | 3 | 4): number {
+  if (playerCount === undefined && TRADER_CONFIG.testOfferCount > 0) {
+    return TRADER_CONFIG.testOfferCount;
+  }
+  const p = playerCount ?? 1;
+  return TRADER_CONFIG.baseOfferCount + TRADER_CONFIG.offersPerPlayer * p;
+}
 
 export const BELT_CONFIG = {
   dropBelowHead: 0.56,
@@ -707,7 +1018,7 @@ export const BELT_CONFIG = {
   holsterGrabRadius: 0.25,
   gunMagWellRadius: 0.2,
   pedestalGrabRadius: 0.34,
-  rackGrabRadius: 0.28,
+  rackGrabRadius: 0.18,
   armorPlaceRadius: 0.52,
 } as const;
 
@@ -736,6 +1047,7 @@ export const FOG_DENSITY = 0.155;
 export const LANTERN_FOG_SCALES = [1.0, 0.72, 0.5] as const;
 
 export const MAX_FOG_BEAMS = 4;
+export const MAX_FOG_FLARES = 3;
 
 export const FOG_UNIFORMS = {
   uFogScale: { value: 1.0 },
@@ -764,15 +1076,28 @@ export const FOG_UNIFORMS = {
       new THREE.Vector4(0.955, 0.98, 65, 0),
     ],
   },
+  uFlarePositions: {
+    value: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()],
+  },
+  // x = radius, y = boost (0 = inactive), z = unused, w = unused
+  uFlareParams: {
+    value: [
+      new THREE.Vector4(28, 0, 0, 0),
+      new THREE.Vector4(28, 0, 0, 0),
+      new THREE.Vector4(28, 0, 0, 0),
+    ],
+  },
 };
 
 export function applyDirectionalFog(mat: THREE.Material): void {
-  mat.customProgramCacheKey = () => 'nt-dir-fog-v3';
+  mat.customProgramCacheKey = () => 'nt-dir-fog-v4';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFogScale = FOG_UNIFORMS.uFogScale;
     shader.uniforms.uBeamOrigins = FOG_UNIFORMS.uBeamOrigins;
     shader.uniforms.uBeamDirs = FOG_UNIFORMS.uBeamDirs;
     shader.uniforms.uBeamParams = FOG_UNIFORMS.uBeamParams;
+    shader.uniforms.uFlarePositions = FOG_UNIFORMS.uFlarePositions;
+    shader.uniforms.uFlareParams = FOG_UNIFORMS.uFlareParams;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -799,6 +1124,8 @@ export function applyDirectionalFog(mat: THREE.Material): void {
         uniform vec3 uBeamOrigins[4];
         uniform vec3 uBeamDirs[4];
         uniform vec4 uBeamParams[4];
+        uniform vec3 uFlarePositions[3];
+        uniform vec4 uFlareParams[3];
         varying vec3 vNtWorldPos;`,
       )
       .replace(
@@ -819,6 +1146,17 @@ export function applyDirectionalFog(mat: THREE.Material): void {
               }
             }
           }
+          for (int j = 0; j < 3; j++) {
+            float fStrength = uFlareParams[j].y;
+            if (fStrength > 0.001) {
+              float fRadius = uFlareParams[j].x;
+              float fDist = length(vNtWorldPos - uFlarePositions[j]);
+              if (fDist < fRadius) {
+                float fClear = 1.0 - smoothstep(fRadius * 0.42, fRadius, fDist);
+                ntBeamBoost = max(ntBeamBoost, fClear * fStrength);
+              }
+            }
+          }
           float ntDensity = fogDensity * uFogScale * (1.0 - ntBeamBoost);
           float fogFactor = 1.0 - exp( - ntDensity * ntDensity * vFogDepth * vFogDepth );
           gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
@@ -828,19 +1166,66 @@ export function applyDirectionalFog(mat: THREE.Material): void {
 }
 
 export function getWaveZombieCount(wave: number): number {
-  return Math.round(5 + wave * 1.8);
+  return Math.round(5 + wave * 2.5);
 }
 
 export function getWaveSpawnInterval(wave: number): number {
-  return Math.max(0.72, 1.65 - (wave - 1) * 0.08);
+  return Math.max(0.65, 1.65 - (wave - 1) * 0.08);
 }
 
 export function getWaveHpScale(wave: number): number {
   return Math.min(2.2, 1 + (wave - 1) * 0.08);
 }
 
+export function getMaxSingleZombieValueForWave(
+  wave: number,
+  playerCount: 1 | 2 | 3 | 4 = 1,
+): number {
+  const baseHp = getBaselineZombieHp(playerCount);
+  let maxMult = ZOMBIE_TYPES.shambler.hpMultiplier;
+  if (wave >= 2) maxMult = Math.max(maxMult, ZOMBIE_TYPES.runner.hpMultiplier);
+  if (wave >= 3) maxMult = Math.max(maxMult, ZOMBIE_TYPES.brute.hpMultiplier);
+  if (wave >= 5) maxMult = Math.max(maxMult, ZOMBIE_TYPES.giant.hpMultiplier);
+  if (wave >= 6) maxMult = Math.max(maxMult, ZOMBIE_TYPES.police.hpMultiplier);
+  if (wave >= 8) maxMult = Math.max(maxMult, ZOMBIE_TYPES.soldier.hpMultiplier);
+  if (wave >= 10) {
+    // Giant Officer/Soldier (2.5 * 5.0 = 12.5x)
+    const jobGiantMult =
+      Math.max(ZOMBIE_TYPES.police.hpMultiplier, ZOMBIE_TYPES.soldier.hpMultiplier) *
+      getZombieVariantMultipliers('giant').hp;
+    maxMult = Math.max(maxMult, jobGiantMult);
+  }
+  return Math.round(baseHp * maxMult);
+}
+
+export function getMaxPossibleCumulativeCash(
+  completedWave: number,
+  playerCount: 1 | 2 | 3 | 4 = 1,
+): number {
+  let total = STARTING_CASH;
+  for (let w = 1; w <= completedWave; w++) {
+    total += getWaveZombieCount(w) * getMaxSingleZombieValueForWave(w, playerCount);
+  }
+  return total;
+}
+
 export function getWaveSpeedScale(wave: number): number {
   return Math.min(1.45, 1 + (wave - 1) * 0.045);
+}
+
+export function getZombieVariantMultipliers(variant: ZombieSizeVariant): {
+  hp: number;
+  scale: number;
+  speed: number;
+  damage: number;
+} {
+  if (variant === 'brute') {
+    return { hp: 2.0, scale: 1.24, speed: 0.82, damage: 1.4 };
+  }
+  if (variant === 'giant') {
+    return { hp: 5.0, scale: 1.9, speed: 0.56, damage: 2.0 };
+  }
+  return { hp: 1.0, scale: 1.0, speed: 1.0, damage: 1.0 };
 }
 
 export function pickZombieTypeForWave(wave: number): ZombieTypeId {
@@ -862,4 +1247,41 @@ export function pickZombieTypeForWave(wave: number): ZombieTypeId {
     return 'runner';
   }
   return 'shambler';
+}
+
+export function pickZombieSpawnForWave(wave: number): ZombieSpawnEntry {
+  if (wave >= 10) {
+    const jr = Math.random();
+    if (jr < 0.01) {
+      // Very rare Giant-sized Officer or Soldier
+      return {
+        type: Math.random() < 0.5 ? 'police' : 'soldier',
+        sizeVariant: 'giant',
+      };
+    }
+    if (jr < 0.04) {
+      // Rare Brute-sized Officer or Soldier
+      return {
+        type: Math.random() < 0.5 ? 'police' : 'soldier',
+        sizeVariant: 'brute',
+      };
+    }
+  }
+  return { type: pickZombieTypeForWave(wave), sizeVariant: 'normal' };
+}
+
+export function buildWaveSpawnQueue(wave: number): ZombieSpawnEntry[] {
+  const count = getWaveZombieCount(wave);
+  const giants: ZombieSpawnEntry[] = [];
+  const rest: ZombieSpawnEntry[] = [];
+  for (let i = 0; i < count; i++) {
+    const entry = pickZombieSpawnForWave(wave);
+    if (entry.type === 'giant' || entry.sizeVariant === 'giant') {
+      giants.push(entry);
+    } else {
+      rest.push(entry);
+    }
+  }
+  // Spawn slow giants first so they arrive during the main wave action
+  return giants.concat(rest);
 }

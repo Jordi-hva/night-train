@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import {
+  AMMO_EFFECTS,
   CART_CONFIG,
   ZOMBIE_TYPES,
+  ZombieSizeVariant,
   ZombieTypeId,
   applyDirectionalFog,
   getBaselineZombieHp,
   getWaveSpeedScale,
+  getZombieVariantMultipliers,
 } from './config';
 import { GameState, ZombieData, ZombieSide } from './state';
 
@@ -21,8 +24,7 @@ interface ZombieRig {
   shirtMat: THREE.MeshLambertMaterial;
   pantsMat: THREE.MeshLambertMaterial;
   headMat: THREE.MeshLambertMaterial;
-  flameGroup: THREE.Group;
-  flameTongues: THREE.Mesh[];
+  iceBlock: THREE.Mesh;
   muzzlePoint: THREE.Object3D | null;
   muzzleFlash: THREE.Mesh | null;
   baseSkinColor: number;
@@ -33,27 +35,39 @@ interface ZombieRig {
 
 export interface ZombieManager {
   hitTargets: THREE.Object3D[];
-  spawnZombie: (state: GameState, typeId: ZombieTypeId) => void;
+  spawnZombie: (
+    state: GameState,
+    typeId: ZombieTypeId,
+    sizeVariant?: ZombieSizeVariant,
+  ) => void;
   damageZombie: (
     state: GameState,
     zombieId: number,
     damage: number,
     isHeadshot: boolean,
+    awardCash?: boolean,
   ) => {
     killed: boolean;
     cashEarned: number;
     appliedDamage: number;
     armored: boolean;
+    shattered: boolean;
     type?: ZombieTypeId;
   };
-  applyBurn: (state: GameState, zombieId: number, duration?: number) => void;
-  applySlow: (state: GameState, zombieId: number, duration?: number) => void;
+  applyShock: (
+    state: GameState,
+    zombieId: number,
+    duration?: number,
+    ignoreCooldown?: boolean,
+  ) => boolean;
+  applyFreeze: (state: GameState, zombieId: number, duration?: number) => void;
+  applyToxic: (state: GameState, zombieId: number, duration?: number) => void;
   update: (
     dt: number,
     state: GameState,
     onCartAttacked: (damage: number, zombie: ZombieData) => void,
-    onBurnKill?: (zombie: ZombieData) => void,
-    onBurnTick?: (zombie: ZombieData, damage: number) => void,
+    onToxicKill?: (zombie: ZombieData) => void,
+    onToxicTick?: (zombie: ZombieData, damage: number) => void,
     onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
   ) => void;
   clearAll: (state: GameState) => void;
@@ -68,8 +82,7 @@ const SHARED_GEO = {
   eyeStrip: new THREE.BoxGeometry(0.1, 0.06, 0.04),
   arm: new THREE.BoxGeometry(0.18, 0.6, 0.18),
   leg: new THREE.BoxGeometry(0.22, 0.62, 0.24),
-  flameOuter: new THREE.ConeGeometry(0.18, 0.62, 4),
-  flameInner: new THREE.ConeGeometry(0.11, 0.42, 4),
+  iceBlock: new THREE.BoxGeometry(0.92, 1.98, 0.78),
   vest: new THREE.BoxGeometry(0.6, 0.54, 0.41),
   helmet: new THREE.BoxGeometry(0.52, 0.24, 0.52),
   helmetRim: new THREE.BoxGeometry(0.56, 0.06, 0.56),
@@ -85,16 +98,16 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
   const rigs = new Map<number, ZombieRig>();
   const hitTargets: THREE.Object3D[] = [];
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff5a36 });
-  const flameOuterMat = new THREE.MeshBasicMaterial({
-    color: 0xff4512,
+  const iceMat = new THREE.MeshLambertMaterial({
+    color: 0x7dd3fc,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 0.28,
+    flatShading: true,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.42,
+    depthWrite: false,
   });
-  const flameInnerMat = new THREE.MeshBasicMaterial({
-    color: 0xffd026,
-    transparent: true,
-    opacity: 0.94,
-  });
+  applyDirectionalFog(iceMat);
 
   const rebuildHitTargets = () => {
     hitTargets.length = 0;
@@ -132,10 +145,12 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
 
   const createRig = (data: ZombieData): ZombieRig => {
     const cfg = ZOMBIE_TYPES[data.type];
+    const variantMult = getZombieVariantMultipliers(data.sizeVariant ?? 'normal');
+    const finalScale = cfg.scale * variantMult.scale;
     const root = new THREE.Group();
     root.position.set(data.x, data.y, data.z);
     root.rotation.y = Math.atan2(data.targetX - data.x, data.targetZ - data.z);
-    root.scale.setScalar(cfg.scale);
+    root.scale.setScalar(finalScale);
 
     const bodyGroup = new THREE.Group();
     root.add(bodyGroup);
@@ -252,20 +267,13 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       bodyGroup.add(muzzleFlash);
     }
 
-    // Lightweight stylized low-poly flame tongues (shared geo/mats, zero dynamic lights)
-    const flameGroup = new THREE.Group();
-    flameGroup.visible = false;
-    const f1 = new THREE.Mesh(SHARED_GEO.flameOuter, flameOuterMat);
-    f1.position.set(-0.18, 1.38, 0.04);
-    const f2 = new THREE.Mesh(SHARED_GEO.flameOuter, flameOuterMat);
-    f2.position.set(0.18, 1.34, -0.04);
-    const f3 = new THREE.Mesh(SHARED_GEO.flameInner, flameInnerMat);
-    f3.position.set(0, 1.92, 0.02);
-    const f4 = new THREE.Mesh(SHARED_GEO.flameInner, flameInnerMat);
-    f4.position.set(0.02, 1.24, 0.2);
-    flameGroup.add(f1, f2, f3, f4);
-    const flameTongues = [f1, f2, f3, f4];
-    root.add(flameGroup);
+    // Lightweight translucent low-poly ice cube for Freeze effect (shared geo/mat)
+    const iceBlock = new THREE.Mesh(SHARED_GEO.iceBlock, iceMat);
+    iceBlock.position.set(0, 0.99, 0.04);
+    iceBlock.visible = false;
+    iceBlock.renderOrder = 2;
+    iceBlock.userData = { zombieId: data.id, isHead: false };
+    root.add(iceBlock);
 
     scene.add(root);
     return {
@@ -280,21 +288,25 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       shirtMat,
       pantsMat,
       headMat,
-      flameGroup,
-      flameTongues,
+      iceBlock,
       muzzlePoint,
       muzzleFlash,
       baseSkinColor: cfg.skinColor,
       baseShirtColor: cfg.shirtColor,
       basePantsColor: cfg.pantsColor,
-      scale: cfg.scale,
+      scale: finalScale,
     };
   };
 
   return {
     hitTargets,
-    spawnZombie(state: GameState, typeId: ZombieTypeId) {
+    spawnZombie(
+      state: GameState,
+      typeId: ZombieTypeId,
+      sizeVariant: ZombieSizeVariant = 'normal',
+    ) {
       const cfg = ZOMBIE_TYPES[typeId];
+      const variantMult = getZombieVariantMultipliers(sizeVariant);
       // Spawn from left (~36%), right (~36%), or front (~28%)
       const sideRoll = Math.random();
       const side: ZombieSide =
@@ -325,9 +337,12 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       }
 
       const baselineHp = getBaselineZombieHp(state.playerCount);
-      const hp = Math.round(baselineHp * cfg.hpMultiplier);
+      const hp = Math.round(baselineHp * cfg.hpMultiplier * variantMult.hp);
       const speed =
-        cfg.speed * getWaveSpeedScale(state.wave) * (0.92 + Math.random() * 0.16);
+        cfg.speed *
+        variantMult.speed *
+        getWaveSpeedScale(state.wave) *
+        (0.92 + Math.random() * 0.16);
 
       const stopDist =
         cfg.rangedMinDist !== undefined && cfg.rangedMaxDist !== undefined
@@ -338,6 +353,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       const data: ZombieData = {
         id: state.nextZombieId++,
         type: typeId,
+        sizeVariant: sizeVariant === 'normal' ? undefined : sizeVariant,
         x,
         y: 0,
         z,
@@ -347,7 +363,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         hp,
         maxHp: hp,
         speed,
-        damage: cfg.damage,
+        damage: Math.round(cfg.damage * variantMult.damage),
         attackCooldown: cfg.attackCooldown,
         attackTimer: stopDist > 0 ? 0.65 : 0.45,
         state: 'walking',
@@ -356,9 +372,11 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         headHitFlashTimer: 0,
         lungeTimer: 0,
         deathTimer: 0,
-        burnTimer: 0,
-        burnTickTimer: 0,
-        slowTimer: 0,
+        shockTimer: 0,
+        shockCooldown: 0,
+        freezeTimer: 0,
+        toxicTimer: 0,
+        toxicTickTimer: 0,
         stopDist,
         burstRemaining: 0,
         burstTimer: 0,
@@ -375,17 +393,26 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       zombieId: number,
       damage: number,
       isHeadshot: boolean,
+      awardCash = true,
     ) {
       const z = state.zombies.find((item) => item.id === zombieId);
       if (!z || z.state === 'dying') {
-        return { killed: false, cashEarned: 0, appliedDamage: 0, armored: false };
+        return {
+          killed: false,
+          cashEarned: 0,
+          appliedDamage: 0,
+          armored: false,
+          shattered: false,
+        };
       }
 
       const cfg = ZOMBIE_TYPES[z.type];
       const armorMult = isHeadshot
         ? (cfg.headDamageMultiplier ?? 1.0)
         : (cfg.bodyDamageMultiplier ?? 1.0);
-      const appliedDamage = damage * armorMult;
+      const shattered = z.freezeTimer > 0;
+      const shatterMult = shattered ? AMMO_EFFECTS.freezeShatterMult : 1.0;
+      const appliedDamage = damage * armorMult * shatterMult;
       const armored = armorMult < 0.99;
 
       z.hp -= appliedDamage;
@@ -400,7 +427,9 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         z.state = 'dying';
         z.deathTimer = 0.22;
         const cashEarned = z.maxHp;
-        state.cash += cashEarned;
+        if (awardCash) {
+          state.cash += cashEarned;
+        }
         state.kills += 1;
         if (isHeadshot) state.headshots += 1;
 
@@ -412,52 +441,95 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           rig.bodyGroup.traverse((obj) => {
             obj.userData.zombieId = -1;
           });
+          rig.iceBlock.userData.zombieId = -1;
         }
-        return { killed: true, cashEarned, appliedDamage, armored, type: z.type };
+        return {
+          killed: true,
+          cashEarned,
+          appliedDamage,
+          armored,
+          shattered,
+          type: z.type,
+        };
       }
 
-      return { killed: false, cashEarned: 0, appliedDamage, armored, type: z.type };
+      return {
+        killed: false,
+        cashEarned: 0,
+        appliedDamage,
+        armored,
+        shattered,
+        type: z.type,
+      };
     },
 
-    applyBurn(state: GameState, zombieId: number, duration = 3.0) {
+    applyShock(
+      state: GameState,
+      zombieId: number,
+      duration = AMMO_EFFECTS.shockStunDuration,
+      ignoreCooldown = false,
+    ): boolean {
       const z = state.zombies.find((item) => item.id === zombieId);
-      if (!z || z.state === 'dying') return;
-      z.burnTimer = Math.max(z.burnTimer, duration);
+      if (!z || z.state === 'dying') return false;
+      if (!ignoreCooldown && z.shockCooldown > 0) return false;
+      z.shockTimer = Math.max(z.shockTimer, duration);
+      z.shockCooldown = Math.max(z.shockCooldown, duration + AMMO_EFFECTS.shockCooldown);
+      return true;
     },
 
-    applySlow(state: GameState, zombieId: number, duration = 2.2) {
+    applyFreeze(
+      state: GameState,
+      zombieId: number,
+      duration = AMMO_EFFECTS.freezeDuration,
+    ) {
       const z = state.zombies.find((item) => item.id === zombieId);
       if (!z || z.state === 'dying') return;
-      z.slowTimer = Math.max(z.slowTimer, duration);
+      z.freezeTimer = Math.max(z.freezeTimer, duration);
+    },
+
+    applyToxic(
+      state: GameState,
+      zombieId: number,
+      duration = AMMO_EFFECTS.toxicDuration,
+    ) {
+      const z = state.zombies.find((item) => item.id === zombieId);
+      if (!z || z.state === 'dying') return;
+      z.toxicTimer = Math.max(z.toxicTimer, duration);
     },
 
     update(
       dt: number,
       state: GameState,
       onCartAttacked: (damage: number, zombie: ZombieData) => void,
-      onBurnKill?: (zombie: ZombieData) => void,
-      onBurnTick?: (zombie: ZombieData, damage: number) => void,
+      onToxicKill?: (zombie: ZombieData) => void,
+      onToxicTick?: (zombie: ZombieData, damage: number) => void,
       onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
     ) {
-      const burnClock = performance.now() * 0.016;
+      const fxClock = performance.now() * 0.025;
       for (let i = state.zombies.length - 1; i >= 0; i--) {
         const z = state.zombies[i];
         const rig = rigs.get(z.id);
         if (!rig) continue;
 
         if (z.state !== 'dying') {
-          if (z.slowTimer > 0) {
-            z.slowTimer = Math.max(0, z.slowTimer - dt);
+          if (z.shockTimer > 0) {
+            z.shockTimer = Math.max(0, z.shockTimer - dt);
           }
-          if (z.burnTimer > 0) {
-            z.burnTimer = Math.max(0, z.burnTimer - dt);
-            z.burnTickTimer -= dt;
-            if (z.burnTickTimer <= 0) {
-              z.burnTickTimer = 0.5;
-              const burnDmg = 1.25;
-              z.hp -= burnDmg;
-              z.hitFlashTimer = 0.06;
-              onBurnTick?.(z, burnDmg);
+          if (z.shockCooldown > 0) {
+            z.shockCooldown = Math.max(0, z.shockCooldown - dt);
+          }
+          if (z.freezeTimer > 0) {
+            z.freezeTimer = Math.max(0, z.freezeTimer - dt);
+          }
+          if (z.toxicTimer > 0) {
+            z.toxicTimer = Math.max(0, z.toxicTimer - dt);
+            z.toxicTickTimer -= dt;
+            if (z.toxicTickTimer <= 0) {
+              z.toxicTickTimer = AMMO_EFFECTS.toxicTickInterval;
+              const toxDmg = AMMO_EFFECTS.toxicTickDamage;
+              z.hp -= toxDmg;
+              z.hitFlashTimer = 0.05;
+              onToxicTick?.(z, toxDmg);
               if (z.hp <= 0) {
                 z.hp = 0;
                 z.state = 'dying';
@@ -470,7 +542,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 rig.bodyGroup.traverse((obj) => {
                   obj.userData.zombieId = -1;
                 });
-                onBurnKill?.(z);
+                rig.iceBlock.userData.zombieId = -1;
+                onToxicKill?.(z);
               }
             }
           }
@@ -479,36 +552,34 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         if (rig.muzzleFlash) {
           if (z.muzzleFlashTimer > 0) {
             z.muzzleFlashTimer -= dt;
-            rig.muzzleFlash.visible = z.muzzleFlashTimer > 0 && z.state !== 'dying';
+            rig.muzzleFlash.visible =
+              z.muzzleFlashTimer > 0 && z.state !== 'dying' && z.shockTimer <= 0;
           } else {
             rig.muzzleFlash.visible = false;
           }
         }
 
-        const isBurning = z.burnTimer > 0 && z.state !== 'dying';
-        rig.flameGroup.visible = isBurning;
-        if (isBurning) {
-          for (let f = 0; f < rig.flameTongues.length; f++) {
-            const tongue = rig.flameTongues[f];
-            const phase = burnClock + z.id * 1.9 + f * 2.1;
-            const sy = 0.78 + Math.abs(Math.sin(phase)) * 0.68;
-            const sxz = 0.85 + Math.sin(phase * 1.3) * 0.18;
-            tongue.scale.set(sxz, sy, sxz);
-            tongue.rotation.y = Math.sin(phase * 0.7) * 0.45;
-            tongue.rotation.z = Math.cos(phase * 1.1) * 0.16;
-          }
-        }
+        const isGiant = z.type === 'giant' || z.sizeVariant === 'giant';
+        const isFrozen = z.freezeTimer > 0 && z.state !== 'dying';
+        const isShocked = z.shockTimer > 0 && z.state !== 'dying';
+        const isToxic = z.toxicTimer > 0 && z.state !== 'dying';
+
+        rig.iceBlock.visible = isFrozen;
 
         if (z.hitFlashTimer > 0) {
           z.hitFlashTimer -= dt;
           rig.shirtMat.color.setHex(0xffffff);
-          rig.bodyMat.color.setHex(0xffb4a2);
-        } else if (z.burnTimer > 0) {
-          rig.shirtMat.color.setHex(0xc2410c);
-          rig.bodyMat.color.setHex(0xfb923c);
-        } else if (z.slowTimer > 0) {
+          rig.bodyMat.color.setHex(0xffd6d0);
+        } else if (isShocked) {
+          const pulse = Math.sin(fxClock * 2.2 + z.id * 3.1) > 0;
+          rig.shirtMat.color.setHex(pulse ? 0xfef08a : 0xfacc15);
+          rig.bodyMat.color.setHex(pulse ? 0xffffff : 0xfde047);
+        } else if (isFrozen) {
           rig.shirtMat.color.setHex(0x0284c7);
           rig.bodyMat.color.setHex(0x7dd3fc);
+        } else if (isToxic) {
+          rig.shirtMat.color.setHex(0x7e22ce);
+          rig.bodyMat.color.setHex(0xc084fc);
         } else {
           rig.shirtMat.color.setHex(rig.baseShirtColor);
           rig.bodyMat.color.setHex(rig.baseSkinColor);
@@ -516,16 +587,20 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
 
         if (z.headHitFlashTimer > 0) {
           z.headHitFlashTimer -= dt;
-          rig.headMat.color.setHex(0xffe066);
-        } else if (z.burnTimer > 0) {
-          rig.headMat.color.setHex(0xfdba74);
-        } else if (z.slowTimer > 0) {
+          rig.headMat.color.setHex(0xffffff);
+        } else if (isShocked) {
+          const pulse = Math.sin(fxClock * 2.2 + z.id * 3.1) > 0;
+          rig.headMat.color.setHex(pulse ? 0xffffff : 0xfef08a);
+        } else if (isFrozen) {
           rig.headMat.color.setHex(0xbae6fd);
+        } else if (isToxic) {
+          rig.headMat.color.setHex(0xd8b4fe);
         } else {
           rig.headMat.color.setHex(rig.baseSkinColor);
         }
 
         if (z.state === 'dying') {
+          rig.iceBlock.visible = false;
           z.deathTimer -= dt;
           const progress = 1 - Math.max(0, z.deathTimer / 0.22);
           const popScale =
@@ -541,11 +616,34 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           continue;
         }
 
+        // Shock stun: levitate slightly off the track, jitter rapidly, freeze AI
+        if (isShocked) {
+          const lift = 0.28 + Math.sin(fxClock * 0.9 + z.id) * 0.055;
+          const jx = Math.sin(fxClock * 4.5 + z.id * 7.3) * 0.055;
+          const jz = Math.cos(fxClock * 5.1 + z.id * 5.7) * 0.055;
+          rig.root.position.set(z.x + jx, lift, z.z + jz);
+          rig.root.rotation.z = Math.sin(fxClock * 3.8 + z.id) * 0.14;
+          rig.leftLeg.rotation.x = 0.22;
+          rig.rightLeg.rotation.x = -0.22;
+          rig.leftArm.rotation.x = -Math.PI * 0.65;
+          rig.rightArm.rotation.x = -Math.PI * 0.65;
+          continue;
+        }
+
+        // Full ice lock for non-giant zombies
+        if (isFrozen && !isGiant) {
+          rig.root.position.set(z.x, 0, z.z);
+          rig.root.rotation.z = 0;
+          continue;
+        }
+
+        const speedMult = isFrozen ? AMMO_EFFECTS.giantFreezeSpeedMult : 1.0;
+
         if (z.state === 'walking') {
           const dx = z.targetX - z.x;
           const dz = z.targetZ - z.z;
           const dist = Math.hypot(dx, dz);
-          const effectiveSpeed = z.slowTimer > 0 ? z.speed * 0.4 : z.speed;
+          const effectiveSpeed = z.speed * speedMult;
           const step = effectiveSpeed * dt;
           z.walkPhase += dt * effectiveSpeed * 4.4;
 
@@ -677,8 +775,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       SHARED_GEO.eyeStrip.dispose();
       SHARED_GEO.arm.dispose();
       SHARED_GEO.leg.dispose();
-      SHARED_GEO.flameOuter.dispose();
-      SHARED_GEO.flameInner.dispose();
+      SHARED_GEO.iceBlock.dispose();
       SHARED_GEO.vest.dispose();
       SHARED_GEO.helmet.dispose();
       SHARED_GEO.helmetRim.dispose();
@@ -689,8 +786,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       SHARED_GEO.rifle.dispose();
       SHARED_GEO.enemyFlash.dispose();
       eyeMat.dispose();
-      flameOuterMat.dispose();
-      flameInnerMat.dispose();
+      iceMat.dispose();
       policeVestMat.dispose();
       policeCapMat.dispose();
       goldBadgeMat.dispose();

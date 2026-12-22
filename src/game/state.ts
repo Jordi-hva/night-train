@@ -11,40 +11,81 @@ import {
   MAG_CAPACITIES,
   MAG_TIERS,
   MagCapacity,
-  RARITY_WEIGHTS,
   Rarity,
   SPECIAL_AMMO_ORDER,
+  STARTING_CASH,
+  STATION_STALL_ITEMS,
   SpecialAmmoId,
+  THROWABLE_ORDER,
+  THROWABLES,
+  TURRET_CONFIG,
+  ThrowableId,
   UPGRADES,
   UpgradeId,
   WEAPON_ORDER,
   WEAPONS,
   WeaponId,
+  ZombieSizeVariant,
+  ZombieSpawnEntry,
   ZombieTypeId,
+  getMaxPossibleCumulativeCash,
+  getTraderOfferCount,
 } from './config';
 
-export type GamePhase = 'title' | 'wave' | 'shop' | 'driving' | 'gameover';
+export type GamePhase = 'title' | 'station' | 'wave' | 'shop' | 'driving' | 'gameover';
 
 export type ZombieSide = 'left' | 'right' | 'front';
 export type CartDefenseSide = 'left' | 'right' | 'front';
 export type PedestalId = 'front' | 'left' | 'right';
-export type RackSlot = 'rack-0' | 'rack-1' | 'rack-2';
+export type RackSlot =
+  | 'rack-0'
+  | 'rack-1'
+  | 'rack-2'
+  | 'rack-3'
+  | 'rack-4'
+  | 'rack-5'
+  | 'rack-6'
+  | 'rack-7';
+
+export const RACK_SLOTS: readonly RackSlot[] = [
+  'rack-0',
+  'rack-1',
+  'rack-2',
+  'rack-3',
+  'rack-4',
+  'rack-5',
+  'rack-6',
+  'rack-7',
+];
+
+export function isRackLocation(loc: GunLocation): loc is RackSlot {
+  return loc.startsWith('rack-');
+}
 
 export type BeltMagSlot = 'belt-0' | 'belt-1' | 'belt-2';
 export type HolsterSlot = 'holster-left' | 'holster-right';
 export type HandSide = 'hand-left' | 'hand-right';
 
-export type GunLocation = HandSide | HolsterSlot | RackSlot | 'scrap';
+export type TurretLocation = 'turret-front' | 'turret-left' | 'turret-right';
+export type GunLocation = HandSide | HolsterSlot | RackSlot | TurretLocation | 'scrap';
 export type MagLocation =
   | HandSide
   | BeltMagSlot
   | 'gun'
   | 'ammobox'
-  | 'ammobox-incendiary'
-  | 'ammobox-ap'
   | 'ammobox-shock'
+  | 'ammobox-freeze'
+  | 'ammobox-explosive'
+  | 'ammobox-toxic'
+  | 'ammobox-ap'
   | 'scrap';
-export type { AmmoTypeId, DeployableId };
+export type { AmmoTypeId, DeployableId, ThrowableId };
+
+export const SHARED_SHELF_SLOT_COUNT = 4;
+
+export type ShelfSlotItem =
+  | { kind: 'ammo'; id: SpecialAmmoId }
+  | { kind: 'throwable'; id: ThrowableId };
 
 export interface MagazineData {
   id: number;
@@ -70,6 +111,10 @@ export interface GunData {
   burstRemaining: number;
   burstTimer: number;
   meleeCooldown: number;
+  // Used by internal-cylinder firearms like the Revolver (no detachable magazines)
+  internalAmmo?: number;
+  internalAmmoType?: AmmoTypeId;
+  internalRefillAccum?: number;
 }
 
 export interface ArmorPlateState {
@@ -83,6 +128,34 @@ export interface SpikesState {
   maxHp: number;
 }
 
+export interface PedestalState {
+  hasSpotlight: boolean;
+  hasTurret: boolean;
+  turretGunId: number | null;
+  turretYaw: number;
+  turretPitch: number;
+  turretTargetZombieId: number | null;
+  turretCooldown: number;
+  turretBurstRemaining: number;
+  turretBurstTimer: number;
+  turretScanPhase: number;
+}
+
+export interface ActiveThrowableState {
+  id: number;
+  type: ThrowableId;
+  stage: 'flying' | 'active';
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  timer: number;
+  maxTimer: number;
+  tickTimer: number;
+}
+
 export type ShopOffer =
   | { kind: 'repair' }
   | { kind: 'upgrade'; upgradeId: Exclude<UpgradeId, 'repair'> }
@@ -90,11 +163,13 @@ export type ShopOffer =
   | { kind: 'weapon'; weaponId: WeaponId }
   | { kind: 'magazine'; capacity: MagCapacity }
   | { kind: 'ammoCrate'; ammoType: AmmoTypeId }
+  | { kind: 'throwableCrate'; throwableType: ThrowableId }
   | { kind: 'deployable'; deployableId: DeployableId };
 
 export interface ZombieData {
   id: number;
   type: ZombieTypeId;
+  sizeVariant?: ZombieSizeVariant;
   x: number;
   y: number;
   z: number;
@@ -113,9 +188,11 @@ export interface ZombieData {
   headHitFlashTimer: number;
   lungeTimer: number;
   deathTimer: number;
-  burnTimer: number;
-  burnTickTimer: number;
-  slowTimer: number;
+  shockTimer: number;
+  shockCooldown: number;
+  freezeTimer: number;
+  toxicTimer: number;
+  toxicTickTimer: number;
   stopDist: number;
   burstRemaining: number;
   burstTimer: number;
@@ -151,10 +228,17 @@ export interface GameState {
   upgrades: UpgradeLevels;
   standardAmmo: number;
   specialAmmo: Record<SpecialAmmoId, number>;
-  specialAmmoSlots: [SpecialAmmoId | null, SpecialAmmoId | null];
+  shelfSlots: Array<ShelfSlotItem | null>;
   desktopAmmoType: AmmoTypeId;
+  throwableReserve: Record<ThrowableId, number>;
+  heldThrowables: Record<HandSide, ThrowableId | null>;
+  beltThrowables: Record<BeltMagSlot, ThrowableId | null>;
+  desktopThrowable: ThrowableId | null;
+  activeThrowables: ActiveThrowableState[];
+  nextThrowableId: number;
   heldDeployables: Record<HandSide, DeployableId | null>;
-  pedestals: Record<PedestalId, { hasSpotlight: boolean }>;
+  pedestals: Record<PedestalId, PedestalState>;
+  turretCashRemainder: number;
   cartArmor: Record<CartDefenseSide, ArmorPlateState>;
   cartSpikes: Record<CartDefenseSide, SpikesState>;
   guns: GunData[];
@@ -164,6 +248,9 @@ export interface GameState {
   nextMagId: number;
   shopOffers: ShopOffer[];
   soldOffers: boolean[];
+  stationStalls: boolean[][];
+  unarmedWarningTimer: number;
+  stationDeparting: boolean;
   truckSide: Exclude<ZombieSide, 'front'>;
   truckDispatched: boolean;
   zombies: ZombieData[];
@@ -171,8 +258,12 @@ export interface GameState {
   waveTotalZombies: number;
   waveSpawnedZombies: number;
   waveSpawnTimer: number;
+  waveSpawnQueue: ZombieSpawnEntry[];
   driveTimer: number;
   driveSpeed: number;
+  driveDeltaZ: number;
+  driveDistanceTraveled: number;
+  odometerM: number;
   overdriveCooldownWaves: number;
   overdriveActiveDrive: boolean;
   cartHitFlashTimer: number;
@@ -217,6 +308,13 @@ export interface HudSnapshot {
   pointerLocked: boolean;
   driveProgress: number;
   overdriveReady: boolean;
+  hasGun: boolean;
+  usesInternalCylinder: boolean;
+  unarmedWarning: boolean;
+  stationDeparting: boolean;
+  desktopThrowable: ThrowableId | null;
+  desktopThrowableCount: number;
+  totalThrowables: number;
 }
 
 export function createInitialLoadout(): {
@@ -226,56 +324,21 @@ export function createInitialLoadout(): {
   magazines: MagazineData[];
   nextMagId: number;
 } {
-  const clipSize: MagCapacity = 10;
+  // Players start empty-handed at the train station and buy starter gear with cash
   return {
-    guns: [
-      {
-        id: 1,
-        weaponId: 'pistol',
-        location: 'hand-right',
-        loadedMagId: 1,
-        hasLaser: false,
-        hasReflex: false,
-        hasExtendedBarrel: false,
-        hasFlashlight: false,
-        hasBayonet: false,
-        hasQuickMag: false,
-        cooldownTimer: 0,
-        burstRemaining: 0,
-        burstTimer: 0,
-        meleeCooldown: 0,
-      },
-    ],
-    nextGunId: 2,
-    activeGunId: 1,
-    magazines: [
-      {
-        id: 1,
-        ammo: clipSize,
-        maxAmmo: clipSize,
-        ammoType: 'standard',
-        location: 'gun',
-        refillAccum: 0,
-      },
-      {
-        id: 2,
-        ammo: clipSize,
-        maxAmmo: clipSize,
-        ammoType: 'standard',
-        location: 'belt-0',
-        refillAccum: 0,
-      },
-      {
-        id: 3,
-        ammo: clipSize,
-        maxAmmo: clipSize,
-        ammoType: 'standard',
-        location: 'belt-1',
-        refillAccum: 0,
-      },
-    ],
-    nextMagId: 4,
+    guns: [],
+    nextGunId: 1,
+    activeGunId: 0,
+    magazines: [],
+    nextMagId: 1,
   };
+}
+
+export function createInitialStationStalls(playerCount: 1 | 2 | 3 | 4): boolean[][] {
+  const stallCount = playerCount >= 3 ? 2 : 1;
+  return Array.from({ length: stallCount }, () =>
+    STATION_STALL_ITEMS.map(() => false),
+  );
 }
 
 export function createInitialState(): GameState {
@@ -284,15 +347,15 @@ export function createInitialState(): GameState {
     phase: 'title',
     playerCount: 1,
     wave: 1,
-    cash: 0,
+    cash: STARTING_CASH,
     kills: 0,
     headshots: 0,
     cartHp: CART_CONFIG.maxCartHp,
     maxCartHp: CART_CONFIG.maxCartHp,
     playerHp: CART_CONFIG.maxPlayerHp,
     maxPlayerHp: CART_CONFIG.maxPlayerHp,
-    ammo: WEAPONS.pistol.magSize,
-    magSize: WEAPONS.pistol.magSize,
+    ammo: 0,
+    magSize: 0,
     isReloading: false,
     reloadTimer: 0,
     reloadDuration: WEAPONS.pistol.reloadTime,
@@ -307,21 +370,76 @@ export function createInitialState(): GameState {
     },
     standardAmmo: 500,
     specialAmmo: {
-      incendiary: 0,
-      ap: 0,
       shock: 0,
+      freeze: 0,
+      explosive: 0,
+      toxic: 0,
+      ap: 0,
     },
-    specialAmmoSlots: [null, null],
+    shelfSlots: [null, null, null, null],
     desktopAmmoType: 'standard',
+    throwableReserve: {
+      frag: 0,
+      shock: 0,
+      freeze: 0,
+      toxic: 0,
+      flare: 0,
+    },
+    heldThrowables: {
+      'hand-left': null,
+      'hand-right': null,
+    },
+    beltThrowables: {
+      'belt-0': null,
+      'belt-1': null,
+      'belt-2': null,
+    },
+    desktopThrowable: null,
+    activeThrowables: [],
+    nextThrowableId: 1,
     heldDeployables: {
       'hand-left': null,
       'hand-right': null,
     },
     pedestals: {
-      front: { hasSpotlight: false },
-      left: { hasSpotlight: false },
-      right: { hasSpotlight: false },
+      front: {
+        hasSpotlight: false,
+        hasTurret: false,
+        turretGunId: null,
+        turretYaw: TURRET_CONFIG.baseYaw.front,
+        turretPitch: 0,
+        turretTargetZombieId: null,
+        turretCooldown: 0,
+        turretBurstRemaining: 0,
+        turretBurstTimer: 0,
+        turretScanPhase: 0,
+      },
+      left: {
+        hasSpotlight: false,
+        hasTurret: false,
+        turretGunId: null,
+        turretYaw: TURRET_CONFIG.baseYaw.left,
+        turretPitch: 0,
+        turretTargetZombieId: null,
+        turretCooldown: 0,
+        turretBurstRemaining: 0,
+        turretBurstTimer: 0,
+        turretScanPhase: 1.1,
+      },
+      right: {
+        hasSpotlight: false,
+        hasTurret: false,
+        turretGunId: null,
+        turretYaw: TURRET_CONFIG.baseYaw.right,
+        turretPitch: 0,
+        turretTargetZombieId: null,
+        turretCooldown: 0,
+        turretBurstRemaining: 0,
+        turretBurstTimer: 0,
+        turretScanPhase: 2.4,
+      },
     },
+    turretCashRemainder: 0,
     cartArmor: {
       left: { tier: 'none', hp: 0, maxHp: 0 },
       right: { tier: 'none', hp: 0, maxHp: 0 },
@@ -338,7 +456,10 @@ export function createInitialState(): GameState {
     magazines: loadout.magazines,
     nextMagId: loadout.nextMagId,
     shopOffers: [],
-    soldOffers: [false, false, false, false],
+    soldOffers: [],
+    stationStalls: createInitialStationStalls(1),
+    unarmedWarningTimer: 0,
+    stationDeparting: false,
     truckSide: 'right',
     truckDispatched: false,
     zombies: [],
@@ -346,8 +467,12 @@ export function createInitialState(): GameState {
     waveTotalZombies: 0,
     waveSpawnedZombies: 0,
     waveSpawnTimer: 0,
+    waveSpawnQueue: [],
     driveTimer: 0,
     driveSpeed: 0,
+    driveDeltaZ: 0,
+    driveDistanceTraveled: 0,
+    odometerM: 0,
     overdriveCooldownWaves: 0,
     overdriveActiveDrive: false,
     cartHitFlashTimer: 0,
@@ -374,10 +499,28 @@ export function resetGameState(state: GameState): void {
   state.pointerLocked = preservePointerLocked;
 }
 
+export function getTurretLocationForPedestal(pid: PedestalId): TurretLocation {
+  return `turret-${pid}`;
+}
+
+export function isTurretLocation(loc: GunLocation): loc is TurretLocation {
+  return loc === 'turret-front' || loc === 'turret-left' || loc === 'turret-right';
+}
+
+export function awardTurretKillCash(state: GameState, fullAmount: number): number {
+  // Multiplayer-fair split: divide equally across all players, keeping exact remainder
+  const pool = fullAmount + state.turretCashRemainder;
+  const share = Math.floor(pool / state.playerCount);
+  state.turretCashRemainder = pool - share * state.playerCount;
+  state.cash += share;
+  return share;
+}
+
 export function getPrimaryGun(state: GameState): GunData | undefined {
+  const unmounted = state.guns.filter((g) => !isTurretLocation(g.location));
   return (
-    state.guns.find((g) => g.id === state.activeGunId) ??
-    state.guns[0]
+    unmounted.find((g) => g.id === state.activeGunId) ??
+    unmounted[0]
   );
 }
 
@@ -423,7 +566,8 @@ export function isHandEmpty(state: GameState, hand: HandSide): boolean {
   return (
     !getGunInHand(state, hand) &&
     !getMagInHand(state, hand) &&
-    !state.heldDeployables[hand]
+    !state.heldDeployables[hand] &&
+    !state.heldThrowables[hand]
   );
 }
 
@@ -443,19 +587,40 @@ export function hasAnyFreeHand(state: GameState): boolean {
 }
 
 export function getFirstFreeMagSlot(state: GameState): BeltMagSlot | 'ammobox' | null {
-  for (const slot of ['belt-0', 'belt-1', 'belt-2', 'ammobox'] as const) {
-    if (!getMagAtLocation(state, slot)) {
+  for (const slot of ['belt-0', 'belt-1', 'belt-2'] as const) {
+    if (!getMagAtLocation(state, slot) && !state.beltThrowables[slot]) {
       return slot;
     }
   }
+  if (!getMagAtLocation(state, 'ammobox')) return 'ammobox';
   return null;
 }
 
 export function getFirstFreeRackSlot(state: GameState): RackSlot | null {
-  for (const slot of ['rack-0', 'rack-1', 'rack-2'] as const) {
+  for (const slot of RACK_SLOTS) {
     if (!getGunAtLocation(state, slot)) return slot;
   }
   return null;
+}
+
+export function findShelfSlotForAmmo(state: GameState, id: SpecialAmmoId): number {
+  return state.shelfSlots.findIndex((s) => s?.kind === 'ammo' && s.id === id);
+}
+
+export function findShelfSlotForThrowable(state: GameState, id: ThrowableId): number {
+  return state.shelfSlots.findIndex((s) => s?.kind === 'throwable' && s.id === id);
+}
+
+export function hasAmmoOnShelf(state: GameState, id: AmmoTypeId): boolean {
+  return id === 'standard' || findShelfSlotForAmmo(state, id) !== -1;
+}
+
+export function hasThrowableOnShelf(state: GameState, id: ThrowableId): boolean {
+  return findShelfSlotForThrowable(state, id) !== -1;
+}
+
+export function isSharedShelfFull(state: GameState): boolean {
+  return state.shelfSlots.every(Boolean);
 }
 
 export function getEffectiveDamageForGun(gun: GunData | undefined): number {
@@ -498,13 +663,9 @@ export function getRepairCost(state: GameState): number {
 
 export function getUpgradeCost(state: GameState, id: UpgradeId): number {
   if (id === 'repair') return getRepairCost(state);
-  const cfg = UPGRADES[id];
-  if (cfg.costMultiplier === 1.0) return cfg.baseCost;
   const lvl = state.upgrades[id];
-  return Math.max(
-    1,
-    Math.round((cfg.baseCost * Math.pow(cfg.costMultiplier, lvl)) / 5) * 5,
-  );
+  if (id === 'playerHp') return 100 + lvl * 50;
+  return lvl === 0 ? 150 : 250;
 }
 
 export function getOfferCost(state: GameState, offer: ShopOffer): number {
@@ -513,6 +674,7 @@ export function getOfferCost(state: GameState, offer: ShopOffer): number {
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].price;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].price;
   if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].price;
+  if (offer.kind === 'throwableCrate') return THROWABLES[offer.throwableType].price;
   if (offer.kind === 'deployable') return DEPLOYABLES[offer.deployableId].price;
   return MAG_TIERS[offer.capacity].price;
 }
@@ -523,12 +685,15 @@ export function getOfferRarity(offer: ShopOffer): Rarity {
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].rarity;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].rarity;
   if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].rarity;
+  if (offer.kind === 'throwableCrate') return THROWABLES[offer.throwableType].rarity;
   if (offer.kind === 'deployable') return DEPLOYABLES[offer.deployableId].rarity;
   return MAG_TIERS[offer.capacity].rarity;
 }
 
 export function gunNeedsAttachment(gun: GunData, id: AttachmentId): boolean {
-  if (WEAPONS[gun.weaponId].isMelee) return false;
+  const cfg = WEAPONS[gun.weaponId];
+  if (cfg.isMelee) return false;
+  if (cfg.onlySightAttachment && id !== 'reflex') return false;
   if (id === 'laser') return !gun.hasLaser;
   if (id === 'reflex') return !gun.hasReflex;
   if (id === 'barrel') return !gun.hasExtendedBarrel;
@@ -544,12 +709,30 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     offers.push({ kind: 'repair' });
   }
 
+  // Value-based progression: early waves favor cheap items, later waves favor expensive items
+  const maxPossibleCash = getMaxPossibleCumulativeCash(state.wave, state.playerCount);
+  const progress = Math.max(0, Math.min(1, (state.wave - 1) / 14));
+  const targetVal = 0.04 + progress * 0.88;
+  const valSpread = 0.36;
+  const getValueWeight = (cost: number): number => {
+    const v = Math.max(0, Math.min(1, (cost - 45) / (340 - 45)));
+    return Math.exp(-Math.pow((v - targetVal) / valSpread, 2)) + 0.025;
+  };
+
   interface WeightedCandidate {
     offer: ShopOffer;
     weight: number;
   }
 
   const candidates: WeightedCandidate[] = [];
+  const pushIfAffordable = (offer: ShopOffer, weightMult = 1) => {
+    const cost = getOfferCost(state, offer);
+    if (cost > maxPossibleCash) return;
+    candidates.push({
+      offer,
+      weight: getValueWeight(cost) * weightMult,
+    });
+  };
 
   const upgradeKeys: Array<Exclude<UpgradeId, 'repair'>> = [
     'playerHp',
@@ -557,19 +740,13 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   ];
   for (const id of upgradeKeys) {
     if (state.upgrades[id] < UPGRADES[id].maxLevel) {
-      candidates.push({
-        offer: { kind: 'upgrade', upgradeId: id },
-        weight: RARITY_WEIGHTS[UPGRADES[id].rarity],
-      });
+      pushIfAffordable({ kind: 'upgrade', upgradeId: id });
     }
   }
 
   // Holdable deployables (floodlight, lightArmor, heavyArmor, spikes)
   for (const depId of DEPLOYABLE_ORDER) {
-    candidates.push({
-      offer: { kind: 'deployable', deployableId: depId },
-      weight: RARITY_WEIGHTS[DEPLOYABLES[depId].rarity],
-    });
+    pushIfAffordable({ kind: 'deployable', deployableId: depId });
   }
 
   for (const attId of [
@@ -581,45 +758,39 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     'quickMag',
   ] as const) {
     if (state.guns.some((g) => gunNeedsAttachment(g, attId))) {
-      candidates.push({
-        offer: { kind: 'attachment', attachmentId: attId },
-        weight: RARITY_WEIGHTS[ATTACHMENTS[attId].rarity],
-      });
+      pushIfAffordable({ kind: 'attachment', attachmentId: attId });
     }
   }
 
   // Standard 500-round ammo box is always eligible to appear in the trader
-  candidates.push({
-    offer: { kind: 'ammoCrate', ammoType: 'standard' },
-    weight: RARITY_WEIGHTS[AMMO_TYPES.standard.rarity],
-  });
+  pushIfAffordable({ kind: 'ammoCrate', ammoType: 'standard' });
 
-  const activeSpecialSlots = state.specialAmmoSlots.filter(Boolean).length;
+  // 4 shared shelf slots hold either special ammo crates OR throwable boxes
+  const shelfFull = isSharedShelfFull(state);
   for (const ammoType of SPECIAL_AMMO_ORDER) {
-    // Only offer ammo types already on shelf OR if one of the 2 special slots is open
-    if (activeSpecialSlots < 2 || state.specialAmmoSlots.includes(ammoType)) {
-      candidates.push({
-        offer: { kind: 'ammoCrate', ammoType },
-        weight: RARITY_WEIGHTS[AMMO_TYPES[ammoType].rarity],
-      });
+    if (!shelfFull || findShelfSlotForAmmo(state, ammoType) !== -1) {
+      pushIfAffordable({ kind: 'ammoCrate', ammoType });
     }
   }
 
-  // Include all weapons; owned weapons spawn significantly less often (0.2x weight)
+  for (const throwableType of THROWABLE_ORDER) {
+    if (!shelfFull || findShelfSlotForThrowable(state, throwableType) !== -1) {
+      pushIfAffordable({ kind: 'throwableCrate', throwableType });
+    }
+  }
+
+  // Include non-station-only weapons; owned weapons spawn significantly less often (0.2x weight)
   const ownedWeapons = new Set(state.guns.map((g) => g.weaponId));
   for (const weaponId of WEAPON_ORDER) {
-    const baseWeight = RARITY_WEIGHTS[WEAPONS[weaponId].rarity];
-    candidates.push({
-      offer: { kind: 'weapon', weaponId },
-      weight: ownedWeapons.has(weaponId) ? baseWeight * 0.2 : baseWeight,
-    });
+    if (WEAPONS[weaponId].stationOnly) continue;
+    pushIfAffordable(
+      { kind: 'weapon', weaponId },
+      ownedWeapons.has(weaponId) ? 0.2 : 1.0,
+    );
   }
 
   for (const cap of MAG_CAPACITIES) {
-    candidates.push({
-      offer: { kind: 'magazine', capacity: cap },
-      weight: MAG_TIERS[cap].spawnWeight,
-    });
+    pushIfAffordable({ kind: 'magazine', capacity: cap });
   }
 
   const pickWeighted = (list: WeightedCandidate[]): WeightedCandidate => {
@@ -635,8 +806,11 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     return list[list.length - 1];
   };
 
+  const maxOffers = getTraderOfferCount();
+  const maxMagsPerStop = Math.max(2, Math.floor(maxOffers / 3));
+
   // Guarantee an unowned weapon offer whenever the player still only has 1 gun
-  if (state.guns.length === 1 && offers.length < 4) {
+  if (state.guns.length === 1 && offers.length < maxOffers) {
     const unownedWeapons = candidates.filter(
       (c) => c.offer.kind === 'weapon' && !ownedWeapons.has(c.offer.weaponId),
     );
@@ -651,9 +825,9 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   }
 
   let magCount = 0;
-  while (offers.length < 4 && candidates.length > 0) {
+  while (offers.length < maxOffers && candidates.length > 0) {
     const eligible = candidates.filter(
-      (c) => !(c.offer.kind === 'magazine' && magCount >= 2),
+      (c) => !(c.offer.kind === 'magazine' && magCount >= maxMagsPerStop),
     );
     if (eligible.length === 0) break;
 
@@ -675,12 +849,28 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
   const remainingAlive = state.zombies.filter((z) => z.state !== 'dying').length;
   const unspawned = Math.max(0, state.waveTotalZombies - state.waveSpawnedZombies);
   const primaryGun = getPrimaryGun(state);
+  const primaryCfg = primaryGun ? WEAPONS[primaryGun.weaponId] : null;
+  const usesCylinder = Boolean(primaryCfg?.usesInternalCylinder);
   const loadedMag = primaryGun ? getLoadedMagForGun(state, primaryGun) : undefined;
-  const activeAmmoType: AmmoTypeId = state.inVR
-    ? (loadedMag?.ammoType ?? 'standard')
-    : state.desktopAmmoType;
-  const currentAmmo = state.inVR ? (loadedMag?.ammo ?? 0) : state.magSize;
-  const currentMax = state.inVR ? (loadedMag?.maxAmmo ?? state.magSize) : state.magSize;
+  const activeAmmoType: AmmoTypeId = usesCylinder
+    ? (primaryGun?.internalAmmoType ?? state.desktopAmmoType)
+    : state.inVR
+      ? (loadedMag?.ammoType ?? 'standard')
+      : state.desktopAmmoType;
+  const currentAmmo = !primaryGun
+    ? 0
+    : usesCylinder
+      ? (primaryGun.internalAmmo ?? 0)
+      : state.inVR
+        ? (loadedMag?.ammo ?? 0)
+        : state.magSize;
+  const currentMax = !primaryGun
+    ? 0
+    : usesCylinder
+      ? (primaryCfg?.magSize ?? 6)
+      : state.inVR
+        ? (loadedMag?.maxAmmo ?? state.magSize)
+        : state.magSize;
   const specialReserve =
     activeAmmoType === 'standard'
       ? state.standardAmmo
@@ -705,8 +895,8 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     isReloading: state.isReloading,
     reloadProgress: 0,
     upgrades: { ...state.upgrades },
-    weaponName: WEAPONS[primaryGun?.weaponId ?? 'pistol'].name,
-    damagePerShot: getEffectiveDamage(state),
+    weaponName: primaryCfg ? primaryCfg.name : 'Unarmed',
+    damagePerShot: primaryGun ? getEffectiveDamage(state) : 0,
     hasLaser: Boolean(primaryGun?.hasLaser),
     hasReflex: Boolean(primaryGun?.hasReflex),
     hasExtendedBarrel: Boolean(primaryGun?.hasExtendedBarrel),
@@ -722,5 +912,17 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
         ? Math.min(1, state.driveTimer / CART_CONFIG.driveDuration)
         : 0,
     overdriveReady: state.phase === 'wave' && state.overdriveCooldownWaves === 0,
+    hasGun: Boolean(primaryGun),
+    usesInternalCylinder: usesCylinder,
+    unarmedWarning: state.unarmedWarningTimer > 0,
+    stationDeparting: state.stationDeparting,
+    desktopThrowable: state.desktopThrowable,
+    desktopThrowableCount: state.desktopThrowable
+      ? state.throwableReserve[state.desktopThrowable]
+      : 0,
+    totalThrowables: THROWABLE_ORDER.reduce(
+      (sum, t) => sum + state.throwableReserve[t],
+      0,
+    ),
   };
 }

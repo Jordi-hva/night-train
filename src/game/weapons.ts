@@ -1,13 +1,26 @@
 import * as THREE from 'three';
-import { AMMO_TYPES, BELT_CONFIG, COLORS, DeployableId, MagCapacity, WeaponId } from './config';
+import {
+  AMMO_TYPES,
+  AmmoTypeId,
+  BELT_CONFIG,
+  COLORS,
+  DeployableId,
+  MagCapacity,
+  THROWABLES,
+  ThrowableId,
+  WeaponId,
+} from './config';
 import {
   BeltMagSlot,
   GameState,
   GunData,
   HandSide,
   HolsterSlot,
+  PedestalId,
   RackSlot,
   getPrimaryGun,
+  isRackLocation,
+  isTurretLocation,
 } from './state';
 import {
   WeaponRig,
@@ -90,6 +103,16 @@ export interface WeaponSystem {
     outOrigin: THREE.Vector3,
     outDir: THREE.Vector3,
   ) => boolean;
+  getActiveScopeTarget: (
+    state: GameState,
+    camera: THREE.Camera,
+    outOrigin: THREE.Vector3,
+    outQuat: THREE.Quaternion,
+  ) => {
+    gunId: number;
+    lensMat: THREE.MeshBasicMaterial;
+    setVisible: (v: boolean) => void;
+  } | null;
   setLaserDistance: (
     gunId: number | null,
     dist: number | null,
@@ -111,10 +134,16 @@ export interface WeaponSystem {
     dt: number,
     state: GameState,
     camera: THREE.Camera,
-    ammoAnchors: Record<'standard' | 'incendiary' | 'ap' | 'shock', THREE.Object3D>,
+    ammoAnchors: Record<AmmoTypeId, THREE.Object3D>,
     scrapAnchor: THREE.Object3D,
     rackAnchors: Record<RackSlot, THREE.Object3D>,
+    turretMounts: Record<PedestalId, THREE.Object3D>,
   ) => void;
+  getThrowableHandRay: (
+    hand: HandSide,
+    outOrigin: THREE.Vector3,
+    outDir: THREE.Vector3,
+  ) => boolean;
   update: (dt: number, isReloading: boolean, reloadProgress: number) => void;
   dispose: () => void;
 }
@@ -243,7 +272,26 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       sp.add(spBar);
       sp.visible = false;
 
-      return { spotlight: spLight, lightArmor: la, heavyArmor: ha, spikes: sp };
+      const tu = new THREE.Group();
+      const tuBase = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.11, 0.13, 0.055, 8)),
+        heavyMat,
+      );
+      const tuCollar = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.1, 0.1, 0.018, 8)),
+        heavyTrimMat,
+      );
+      tuCollar.position.y = 0.032;
+      const tuArmL = new THREE.Mesh(track(new THREE.BoxGeometry(0.028, 0.14, 0.045)), lightMat);
+      tuArmL.position.set(-0.085, 0.1, 0);
+      const tuArmR = new THREE.Mesh(track(new THREE.BoxGeometry(0.028, 0.14, 0.045)), lightMat);
+      tuArmR.position.set(0.085, 0.1, 0);
+      const tuRadar = new THREE.Mesh(track(new THREE.BoxGeometry(0.16, 0.03, 0.02)), spikeMat);
+      tuRadar.position.set(0, 0.17, 0.07);
+      tu.add(tuBase, tuCollar, tuArmL, tuArmR, tuRadar);
+      tu.visible = false;
+
+      return { spotlight: spLight, turret: tu, lightArmor: la, heavyArmor: ha, spikes: sp };
     };
 
     const leftSet = makeSet();
@@ -254,7 +302,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     rightRoot.position.set(0, -0.015, -0.08);
     leftRoot.rotation.copy(_vrRestEuler);
     rightRoot.rotation.copy(_vrRestEuler);
-    for (const k of ['spotlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+    for (const k of ['spotlight', 'turret', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
       leftRoot.add(leftSet[k]);
       rightRoot.add(rightSet[k]);
     }
@@ -264,6 +312,34 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     };
   };
   const heldDeployVisuals = buildHeldDeployableVisuals();
+
+  // Held low-poly grenade / flare canister visuals per VR hand
+  const throwBodyGeo = track(new THREE.CylinderGeometry(0.036, 0.036, 0.115, 8));
+  const throwBandGeo = track(new THREE.CylinderGeometry(0.039, 0.039, 0.036, 8));
+  const throwCapGeo = track(new THREE.CylinderGeometry(0.024, 0.034, 0.024, 8));
+  const buildThrowableMeshGroup = () => {
+    const g = new THREE.Group();
+    const bMat = track(
+      new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true }),
+    );
+    const bandMat = track(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    const body = new THREE.Mesh(throwBodyGeo, bMat);
+    const band = new THREE.Mesh(throwBandGeo, bandMat);
+    const cap = new THREE.Mesh(throwCapGeo, bMat);
+    cap.position.y = 0.068;
+    g.add(body, band, cap);
+    g.visible = false;
+    return { group: g, bodyMat: bMat, bandMat };
+  };
+  const heldThrowableVisuals: Record<
+    HandSide,
+    { group: THREE.Group; bodyMat: THREE.MeshLambertMaterial; bandMat: THREE.MeshBasicMaterial }
+  > = {
+    'hand-left': buildThrowableMeshGroup(),
+    'hand-right': buildThrowableMeshGroup(),
+  };
+  heldThrowableVisuals['hand-left'].group.position.set(0, -0.02, -0.04);
+  heldThrowableVisuals['hand-right'].group.position.set(0, -0.02, -0.04);
 
   // Per-hand yellow shop pointer rays (stay active even when weapons are holstered!)
   const handPointerGeo = track(new THREE.BoxGeometry(0.0036, 0.0036, 1));
@@ -371,6 +447,21 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     slotGroup.add(ring);
 
     beltSlots.push({ slot: fp.slot, anchor, ring, ringMat });
+  }
+
+  // Grenade visuals perched directly in each belt slot when occupied by a throwable
+  const beltThrowableVisuals: Record<
+    BeltMagSlot,
+    { group: THREE.Group; bodyMat: THREE.MeshLambertMaterial; bandMat: THREE.MeshBasicMaterial }
+  > = {
+    'belt-0': buildThrowableMeshGroup(),
+    'belt-1': buildThrowableMeshGroup(),
+    'belt-2': buildThrowableMeshGroup(),
+  };
+  for (const bs of beltSlots) {
+    const bt = beltThrowableVisuals[bs.slot];
+    bt.group.position.set(0, 0.032, 0);
+    bs.anchor.add(bt.group);
   }
 
   const holsterSlots: HolsterSlotRefs[] = [];
@@ -643,12 +734,14 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         leftCtrl.add(leftHandGlove);
         leftCtrl.add(leftHandMagAnchor);
         leftCtrl.add(heldDeployVisuals['hand-left'].root);
+        leftCtrl.add(heldThrowableVisuals['hand-left'].group);
         leftCtrl.add(handPointers['hand-left'].pivot);
       }
       if (rightCtrl) {
         rightCtrl.add(rightHandGlove);
         rightCtrl.add(rightHandMagAnchor);
         rightCtrl.add(heldDeployVisuals['hand-right'].root);
+        rightCtrl.add(heldThrowableVisuals['hand-right'].group);
         rightCtrl.add(handPointers['hand-right'].pivot);
       }
     },
@@ -757,6 +850,62 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       return true;
     },
 
+    getThrowableHandRay(
+      hand: HandSide,
+      outOrigin: THREE.Vector3,
+      outDir: THREE.Vector3,
+    ): boolean {
+      const ctrl = hand === 'hand-left' ? leftControllerRef : rightControllerRef;
+      if (!ctrl) return false;
+      ctrl.updateWorldMatrix(true, false);
+      outOrigin.setFromMatrixPosition(ctrl.matrixWorld);
+      _rotMat.extractRotation(ctrl.matrixWorld);
+      outDir.set(0, 0, -1).applyEuler(_vrRestEuler).applyMatrix4(_rotMat).normalize();
+      return true;
+    },
+
+    getActiveScopeTarget(state, camera, outOrigin, outQuat) {
+      let bestGunId = -1;
+      let bestRig: WeaponRig | null = null;
+      let bestDist = Infinity;
+      camera.getWorldPosition(_headPos);
+
+      for (const gun of state.guns) {
+        if (gun.weaponId !== 'sniper' || !gun.hasReflex) continue;
+        const held = state.inVR
+          ? gun.location === 'hand-left' || gun.location === 'hand-right'
+          : gun.id === state.activeGunId;
+        if (!held) continue;
+        const rig = gunRigs.get(gun.id);
+        if (!rig || !rig.scopeObjective || !rig.scopeLensMat || !rig.root.visible) {
+          continue;
+        }
+        rig.scopeObjective.getWorldPosition(_mid);
+        const dist = _mid.distanceTo(_headPos);
+        if (state.inVR && dist > 0.92) continue;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestGunId = gun.id;
+          bestRig = rig;
+        }
+      }
+
+      if (!bestRig || !bestRig.scopeObjective || !bestRig.scopeLensMat) {
+        return null;
+      }
+      bestRig.scopeObjective.getWorldPosition(outOrigin);
+      bestRig.scopeObjective.getWorldQuaternion(outQuat);
+      const targetRig = bestRig;
+      const targetLensMat = bestRig.scopeLensMat;
+      return {
+        gunId: bestGunId,
+        lensMat: targetLensMat,
+        setVisible(v: boolean) {
+          targetRig.root.visible = v;
+        },
+      };
+    },
+
     setLaserDistance(
       gunId: number | null,
       dist: number | null,
@@ -822,6 +971,9 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       rig.slideKick = 0.045;
       rig.flashGroup.visible = true;
       rig.flashGroup.rotation.z = Math.random() * Math.PI * 2;
+      if (rig.cylinderGroup) {
+        rig.cylinderGroup.rotation.z += Math.PI / 3;
+      }
       const s = 0.85 + Math.random() * 0.45;
       rig.flashGroup.scale.set(s, s, s);
     },
@@ -897,9 +1049,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       dt: number,
       state: GameState,
       camera: THREE.Camera,
-      ammoAnchors: Record<'standard' | 'incendiary' | 'ap' | 'shock', THREE.Object3D>,
+      ammoAnchors: Record<AmmoTypeId, THREE.Object3D>,
       scrapAnchor: THREE.Object3D,
       rackAnchors: Record<RackSlot, THREE.Object3D>,
+      turretMounts: Record<PedestalId, THREE.Object3D>,
     ) {
       desktopCameraRef = camera;
 
@@ -922,21 +1075,24 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       // Sync attachments on every owned gun
       for (const gun of state.guns) {
         const rig = getOrCreateGunRig(gun);
+        const sightOnly = gun.weaponId === 'revolver';
         rig.reflexGroup.visible = gun.hasReflex;
         if (rig.hideOnSightGroup) {
           rig.hideOnSightGroup.visible = !gun.hasReflex;
         }
-        rig.laserModule.visible = gun.hasLaser;
-        rig.flashlightGroup.visible = gun.hasFlashlight;
-        rig.bayonetGroup.visible = gun.hasBayonet;
-        rig.bayonetGroup.position.z = gun.hasExtendedBarrel
-          ? rig.bayonetBaseZ - 0.08
-          : rig.bayonetBaseZ;
-        rig.quickMagGroup.visible = gun.hasQuickMag;
-        rig.extBarrelGroup.visible = gun.hasExtendedBarrel;
-        const muzzleZ = gun.hasExtendedBarrel
-          ? rig.extBarrelMuzzleZ
-          : rig.baseMuzzleZ;
+        rig.laserModule.visible = !sightOnly && gun.hasLaser;
+        rig.flashlightGroup.visible = !sightOnly && gun.hasFlashlight;
+        rig.bayonetGroup.visible = !sightOnly && gun.hasBayonet;
+        rig.bayonetGroup.position.z =
+          !sightOnly && gun.hasExtendedBarrel
+            ? rig.bayonetBaseZ - 0.08
+            : rig.bayonetBaseZ;
+        rig.quickMagGroup.visible = !sightOnly && gun.hasQuickMag;
+        rig.extBarrelGroup.visible = !sightOnly && gun.hasExtendedBarrel;
+        const muzzleZ =
+          !sightOnly && gun.hasExtendedBarrel
+            ? rig.extBarrelMuzzleZ
+            : rig.baseMuzzleZ;
         rig.muzzlePoint.position.z = muzzleZ;
         rig.flashGroup.position.z = muzzleZ;
       }
@@ -952,6 +1108,45 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
 
         for (const gun of state.guns) {
           const rig = getOrCreateGunRig(gun);
+          if (isTurretLocation(gun.location)) {
+            const pid = gun.location.slice(7) as PedestalId;
+            const mount = turretMounts[pid];
+            rig.root.visible = true;
+            if (rig.root.parent !== mount) {
+              mount.add(rig.root);
+              rig.root.position.set(0, 0, 0);
+              rig.root.rotation.set(0, 0, 0);
+            }
+            if (gun.loadedMagId !== null) {
+              const loaded = state.magazines.find((m) => m.id === gun.loadedMagId);
+              if (loaded) {
+                const mv = getOrCreateMagVisual(loaded.id, loaded.maxAmmo);
+                if (mv.group.parent !== rig.magAnchor) {
+                  rig.magAnchor.add(mv.group);
+                  mv.group.position.set(0, 0, 0);
+                  mv.group.rotation.set(0, 0, 0);
+                }
+                mv.group.visible = true;
+                const ratio = Math.max(0, Math.min(1, loaded.ammo / Math.max(1, loaded.maxAmmo)));
+                const ammoColor = AMMO_TYPES[loaded.ammoType].bulletColor;
+                mv.topBullet.visible = loaded.ammo > 0;
+                mv.topBulletMat.color.setHex(ammoColor);
+                const bottomAnchorY = mv.fillTopY - mv.fillFullHeight;
+                if (loaded.ammo <= 0) {
+                  mv.fillBar.scale.y = 0.08;
+                  mv.fillBar.position.y = bottomAnchorY + mv.fillFullHeight * 0.04;
+                  mv.fillMat.color.setHex(0x334155);
+                } else {
+                  const sy = Math.max(0.08, ratio);
+                  mv.fillBar.scale.y = sy;
+                  mv.fillBar.position.y = bottomAnchorY + mv.fillFullHeight * sy * 0.5;
+                  mv.fillMat.color.setHex(ammoColor);
+                }
+              }
+            }
+            continue;
+          }
+
           const isCurrent = activeGun?.id === gun.id;
           rig.root.visible = isCurrent;
           if (isCurrent && rig.root.parent !== camera) {
@@ -1028,12 +1223,11 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           targetParent = holsterSlots[1].anchor;
         } else if (gun.location === 'scrap') {
           targetParent = scrapAnchor;
-        } else if (
-          gun.location === 'rack-0' ||
-          gun.location === 'rack-1' ||
-          gun.location === 'rack-2'
-        ) {
+        } else if (isRackLocation(gun.location)) {
           targetParent = rackAnchors[gun.location];
+        } else if (isTurretLocation(gun.location)) {
+          const pid = gun.location.slice(7) as PedestalId;
+          targetParent = turretMounts[pid];
         }
 
         if (targetParent && rig.root.parent !== targetParent) {
@@ -1044,14 +1238,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           } else if (gun.location === 'scrap') {
             rig.root.position.set(0, 0.0, 0.02);
             rig.root.rotation.set(0, 0, Math.PI / 2);
-          } else if (
-            gun.location === 'rack-0' ||
-            gun.location === 'rack-1' ||
-            gun.location === 'rack-2'
-          ) {
-            // Upright angled display on the rear weapon rack
-            rig.root.position.set(0, 0.08, 0);
-            rig.root.rotation.set(Math.PI / 2 - 0.16, Math.PI, 0);
+          } else if (isRackLocation(gun.location)) {
+            // Barrel points UP leaning slightly back against the rack rail; mag well faces forward (-Z) for direct VR removal
+            rig.root.position.set(0, 0.02, 0.01);
+            rig.root.rotation.set(Math.PI / 2 + 0.12, 0, 0);
           } else {
             rig.root.position.set(0, 0, 0);
             rig.root.rotation.set(0, 0, 0);
@@ -1063,19 +1253,45 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       for (const h of ['hand-left', 'hand-right'] as const) {
         const heldDep = state.heldDeployables[h];
         const v = heldDeployVisuals[h];
-        for (const k of ['spotlight', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+        for (const k of ['spotlight', 'turret', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
           v.meshes[k].visible = heldDep === k;
+        }
+      }
+
+      // Sync held throwable grenade visuals per hand
+      for (const h of ['hand-left', 'hand-right'] as const) {
+        const heldTh: ThrowableId | null = state.heldThrowables[h];
+        const tv = heldThrowableVisuals[h];
+        tv.group.visible = Boolean(heldTh);
+        if (heldTh) {
+          const cfg = THROWABLES[heldTh];
+          tv.bodyMat.color.setHex(cfg.crateColor);
+          tv.bandMat.color.setHex(cfg.color);
+        }
+      }
+
+      // Sync belt throwable grenade visuals
+      for (const bs of beltSlots) {
+        const btType = state.beltThrowables[bs.slot];
+        const bv = beltThrowableVisuals[bs.slot];
+        bv.group.visible = Boolean(btType);
+        if (btType) {
+          const cfg = THROWABLES[btType];
+          bv.bodyMat.color.setHex(cfg.crateColor);
+          bv.bandMat.color.setHex(cfg.color);
         }
       }
 
       leftHandGlove.visible =
         Boolean(leftControllerRef) &&
         !leftHasGun &&
-        !state.heldDeployables['hand-left'];
+        !state.heldDeployables['hand-left'] &&
+        !state.heldThrowables['hand-left'];
       rightHandGlove.visible =
         Boolean(rightControllerRef) &&
         !rightHasGun &&
-        !state.heldDeployables['hand-right'];
+        !state.heldDeployables['hand-right'] &&
+        !state.heldThrowables['hand-right'];
 
       // Sync each magazine's parent & ammo bar
       for (const mag of state.magazines) {
@@ -1096,12 +1312,16 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           magParent = beltSlots[2].anchor;
         } else if (mag.location === 'ammobox') {
           magParent = ammoAnchors.standard;
-        } else if (mag.location === 'ammobox-incendiary') {
-          magParent = ammoAnchors.incendiary;
-        } else if (mag.location === 'ammobox-ap') {
-          magParent = ammoAnchors.ap;
         } else if (mag.location === 'ammobox-shock') {
           magParent = ammoAnchors.shock;
+        } else if (mag.location === 'ammobox-freeze') {
+          magParent = ammoAnchors.freeze;
+        } else if (mag.location === 'ammobox-explosive') {
+          magParent = ammoAnchors.explosive;
+        } else if (mag.location === 'ammobox-toxic') {
+          magParent = ammoAnchors.toxic;
+        } else if (mag.location === 'ammobox-ap') {
+          magParent = ammoAnchors.ap;
         } else if (mag.location === 'scrap') {
           magParent = scrapAnchor;
         }
@@ -1188,7 +1408,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           );
           rig.root.rotation.set(-0.22 + rig.recoilKick * 0.2, 0, 0);
         } else {
-          rig.root.position.set(0, 0, 0);
+          rig.root.position.set(0, 0, rig.recoilKick * 0.026);
           rig.root.rotation.set(0, 0, 0);
         }
       }

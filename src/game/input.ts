@@ -13,11 +13,26 @@ export interface GameActions {
   ) => void;
   onVRGripToggle: (hand: HandSide) => void;
   reload: () => void;
-  interactWithObject: (obj: THREE.Object3D, vrHand?: HandSide) => boolean;
+  interactWithObject: (
+    obj: THREE.Object3D,
+    vrHand?: HandSide,
+    secondary?: boolean,
+  ) => boolean;
   startNextWave: () => void;
   triggerOverdrive: () => void;
   selectWeaponByIndex: (idx: number) => void;
   cycleAmmoType: () => void;
+  cycleThrowable: () => void;
+  setThrowPreview: (
+    origin: THREE.Vector3 | null,
+    direction: THREE.Vector3 | null,
+    vrHand?: HandSide,
+  ) => void;
+  releaseThrowable: (
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    vrHand?: HandSide,
+  ) => boolean;
   jabBayonet: () => void;
   toggleMute: () => void;
   getInteractables: () => THREE.Object3D[];
@@ -62,6 +77,11 @@ export function createInputManager(
     'hand-left': false,
     'hand-right': false,
   };
+  const vrThrowAiming: Record<HandSide, boolean> = {
+    'hand-left': false,
+    'hand-right': false,
+  };
+  let pcThrowAiming = false;
   let lastMouseX = 0;
   let lastMouseY = 0;
   let hoveredShopObj: THREE.Object3D | null = null;
@@ -111,7 +131,7 @@ export function createInputManager(
     _raycaster.far = 12;
     const hits = _raycaster.intersectObjects(interactables, false);
     if (hits.length > 0) {
-      return actions.interactWithObject(hits[0].object, vrHand);
+      return actions.interactWithObject(hits[0].object, vrHand, false);
     }
     return false;
   };
@@ -127,6 +147,18 @@ export function createInputManager(
     } else if (e.code === 'Tab' && !state.inVR) {
       e.preventDefault();
       actions.cycleAmmoType();
+    } else if (!e.repeat && e.code === 'KeyT' && !state.inVR) {
+      actions.cycleThrowable();
+    } else if (
+      !e.repeat &&
+      e.code === 'KeyG' &&
+      !state.inVR &&
+      state.phase !== 'title' &&
+      state.phase !== 'gameover'
+    ) {
+      if (state.desktopThrowable && state.throwableReserve[state.desktopThrowable] > 0) {
+        pcThrowAiming = true;
+      }
     } else if (!e.repeat && e.code === 'KeyV' && !state.inVR) {
       actions.jabBayonet();
     } else if (!e.repeat && e.code === 'KeyO' && !state.inVR) {
@@ -139,18 +171,27 @@ export function createInputManager(
       }
     } else if (
       !e.repeat &&
-      state.phase === 'shop' &&
+      state.phase !== 'title' &&
+      state.phase !== 'gameover' &&
       (e.code === 'KeyE' || e.code === 'KeyF')
     ) {
       const target = hoveredShopObj ?? cursorHoveredObj;
       if (target) {
-        actions.interactWithObject(target);
+        actions.interactWithObject(target, undefined, e.code === 'KeyF');
       }
     }
   };
 
   const onKeyUp = (e: KeyboardEvent) => {
     keys.delete(e.code);
+    if (e.code === 'KeyG' && pcThrowAiming) {
+      pcThrowAiming = false;
+      actions.setThrowPreview(null, null);
+      if (!state.inVR && state.phase !== 'title' && state.phase !== 'gameover') {
+        getCenterRay();
+        actions.releaseThrowable(_origin, _dir);
+      }
+    }
   };
 
   const onMouseDown = (e: MouseEvent) => {
@@ -166,7 +207,12 @@ export function createInputManager(
     }
 
     if (e.button === 0) {
-      if (state.phase === 'shop') {
+      if (
+        state.phase === 'shop' ||
+        state.phase === 'station' ||
+        state.phase === 'wave' ||
+        state.phase === 'driving'
+      ) {
         if (state.pointerLocked) {
           getCenterRay();
           if (tryInteractFromRay(_origin, _dir)) return;
@@ -183,7 +229,8 @@ export function createInputManager(
       if (
         state.phase === 'wave' ||
         state.phase === 'driving' ||
-        state.phase === 'shop'
+        state.phase === 'shop' ||
+        state.phase === 'station'
       ) {
         getCenterRay();
         actions.shootFromRay(_origin, _dir);
@@ -224,13 +271,22 @@ export function createInputManager(
         1.15,
       );
       cursorHoveredObj = null;
-    } else if (state.phase === 'shop') {
+    } else if (
+      state.phase === 'shop' ||
+      state.phase === 'station' ||
+      state.phase === 'wave' ||
+      state.phase === 'driving'
+    ) {
       getCursorRay(e.clientX, e.clientY);
       const interactables = actions.getInteractables();
-      _raycaster.set(_origin, _dir);
-      _raycaster.far = 12;
-      const hits = _raycaster.intersectObjects(interactables, false);
-      cursorHoveredObj = hits.length > 0 ? hits[0].object : null;
+      if (interactables.length > 0) {
+        _raycaster.set(_origin, _dir);
+        _raycaster.far = 12;
+        const hits = _raycaster.intersectObjects(interactables, false);
+        cursorHoveredObj = hits.length > 0 ? hits[0].object : null;
+      } else {
+        cursorHoveredObj = null;
+      }
     } else {
       cursorHoveredObj = null;
     }
@@ -250,6 +306,8 @@ export function createInputManager(
     keys.clear();
     isRightDragging = false;
     isLeftMouseDown = false;
+    pcThrowAiming = false;
+    actions.setThrowPreview(null, null);
   };
 
   window.addEventListener('keydown', onKeyDown);
@@ -295,7 +353,11 @@ export function createInputManager(
     if (!state.inVR) return;
     const hand = getHandForController(controller);
 
-    if (state.phase === 'shop' || state.phase === 'gameover') {
+    if (
+      state.phase === 'shop' ||
+      state.phase === 'station' ||
+      state.phase === 'gameover'
+    ) {
       // Match the exact hand-attached yellow pointing line
       getControllerHandRay(controller, _origin, _dir);
       if (tryInteractFromRay(_origin, _dir, hand)) {
@@ -308,9 +370,12 @@ export function createInputManager(
     if (
       state.phase === 'wave' ||
       state.phase === 'driving' ||
-      state.phase === 'shop'
+      state.phase === 'shop' ||
+      state.phase === 'station'
     ) {
-      if (getGunInHand(state, hand)) {
+      if (state.heldThrowables[hand]) {
+        vrThrowAiming[hand] = true;
+      } else if (getGunInHand(state, hand)) {
         actions.shootFromRay(_origin, _dir, hand);
       }
     }
@@ -319,6 +384,14 @@ export function createInputManager(
   const handleVRSelectEnd = (controller: THREE.XRTargetRaySpace) => {
     const hand = getHandForController(controller);
     vrTriggerHeld[hand] = false;
+    if (vrThrowAiming[hand]) {
+      vrThrowAiming[hand] = false;
+      actions.setThrowPreview(null, null, hand);
+      if (state.inVR && state.heldThrowables[hand]) {
+        getControllerHandRay(controller, _origin, _dir);
+        actions.releaseThrowable(_origin, _dir, hand);
+      }
+    }
   };
 
   const handleVRSqueezeStart = (controller: THREE.XRTargetRaySpace) => {
@@ -398,8 +471,12 @@ export function createInputManager(
     onEnterVRSession() {
       state.inVR = true;
       isLeftMouseDown = false;
+      pcThrowAiming = false;
       vrTriggerHeld['hand-left'] = false;
       vrTriggerHeld['hand-right'] = false;
+      vrThrowAiming['hand-left'] = false;
+      vrThrowAiming['hand-right'] = false;
+      actions.setThrowPreview(null, null);
       if (document.pointerLockElement === canvas) {
         document.exitPointerLock();
       }
@@ -414,6 +491,10 @@ export function createInputManager(
       state.inVR = false;
       vrTriggerHeld['hand-left'] = false;
       vrTriggerHeld['hand-right'] = false;
+      vrThrowAiming['hand-left'] = false;
+      vrThrowAiming['hand-right'] = false;
+      pcThrowAiming = false;
+      actions.setThrowPreview(null, null);
       weapons.attachToDesktopCamera(camera);
       weapons.setLaserDistance(null, null);
       weapons.setHandPointer('hand-left', null);
@@ -440,14 +521,31 @@ export function createInputManager(
 
     update(dt: number) {
       if (state.inVR) {
+        // Live arc preview while holding Trigger with a throwable in hand
+        let showedPreview = false;
+        for (const hand of ['hand-right', 'hand-left'] as const) {
+          if (!vrThrowAiming[hand] || !state.heldThrowables[hand]) continue;
+          const ctrl = hand === 'hand-left' ? leftController : rightController;
+          if (ctrl) {
+            getControllerHandRay(ctrl, _origin, _dir);
+            actions.setThrowPreview(_origin, _dir, hand);
+            showedPreview = true;
+            break;
+          }
+        }
+        if (!showedPreview) {
+          actions.setThrowPreview(null, null);
+        }
+
         // Full-auto firing for any held VR trigger holding an automatic gun
         if (
           state.phase === 'wave' ||
           state.phase === 'driving' ||
-          state.phase === 'shop'
+          state.phase === 'shop' ||
+          state.phase === 'station'
         ) {
           for (const hand of ['hand-left', 'hand-right'] as const) {
-            if (!vrTriggerHeld[hand]) continue;
+            if (!vrTriggerHeld[hand] || vrThrowAiming[hand]) continue;
             const ctrl = hand === 'hand-left' ? leftController : rightController;
             const gun = getGunInHand(state, hand);
             if (ctrl && gun && WEAPONS[gun.weaponId].auto) {
@@ -457,8 +555,12 @@ export function createInputManager(
           }
         }
 
-        // Yellow pointing lines stay attached directly to hands in shop & gameover (works even when weapons are holstered!)
-        if (state.phase === 'shop' || state.phase === 'gameover') {
+        // Yellow pointing lines stay attached directly to hands in shop, station & gameover (works even when weapons are holstered!)
+        if (
+          state.phase === 'shop' ||
+          state.phase === 'station' ||
+          state.phase === 'gameover'
+        ) {
           let hovered: THREE.Object3D | null = null;
           for (const hand of ['hand-left', 'hand-right'] as const) {
             const ctrl = hand === 'hand-left' ? leftController : rightController;
@@ -504,6 +606,18 @@ export function createInputManager(
       if (state.phase !== 'title' && state.phase !== 'gameover') {
         const activeGun = getPrimaryGun(state);
 
+        // Live throw arc preview on Desktop while holding G
+        if (
+          pcThrowAiming &&
+          state.desktopThrowable &&
+          state.throwableReserve[state.desktopThrowable] > 0
+        ) {
+          getCenterRay();
+          actions.setThrowPreview(_origin, _dir);
+        } else {
+          actions.setThrowPreview(null, null);
+        }
+
         // Full-auto firing on PC when holding left mouse button
         if (isLeftMouseDown && activeGun && WEAPONS[activeGun.weaponId].auto) {
           getCenterRay();
@@ -518,14 +632,23 @@ export function createInputManager(
           weapons.setLaserDistance(activeGun.id, laser.distance, 'combat');
         }
 
-        // Center-crosshair hover check during shop so player can walk around & press E / Click
-        if (state.phase === 'shop') {
+        // Center-crosshair hover check for shop/station panels and placed turret bases
+        if (
+          state.phase === 'shop' ||
+          state.phase === 'station' ||
+          state.phase === 'wave' ||
+          state.phase === 'driving'
+        ) {
           getCenterRay();
           const interactables = actions.getInteractables();
-          _raycaster.set(_origin, _dir);
-          _raycaster.far = 12;
-          const hits = _raycaster.intersectObjects(interactables, false);
-          hoveredShopObj = hits.length > 0 ? hits[0].object : null;
+          if (interactables.length > 0) {
+            _raycaster.set(_origin, _dir);
+            _raycaster.far = 12;
+            const hits = _raycaster.intersectObjects(interactables, false);
+            hoveredShopObj = hits.length > 0 ? hits[0].object : null;
+          } else {
+            hoveredShopObj = null;
+          }
           actions.onHoverInteractable(hoveredShopObj ?? cursorHoveredObj);
         } else {
           hoveredShopObj = null;
@@ -533,10 +656,10 @@ export function createInputManager(
           actions.onHoverInteractable(null);
         }
 
-        // Desktop look via Q / E keys (E interacts instead of turning when hovering a shop button)
+        // Desktop look via Q / E keys (E interacts instead of turning when hovering an interactable)
         const turnSpeed = 2.05;
         if (keys.has('KeyQ')) state.playerYaw += turnSpeed * dt;
-        if (keys.has('KeyE') && !(state.phase === 'shop' && (hoveredShopObj || cursorHoveredObj))) {
+        if (keys.has('KeyE') && !(hoveredShopObj || cursorHoveredObj)) {
           state.playerYaw -= turnSpeed * dt;
         }
 

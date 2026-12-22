@@ -9,6 +9,7 @@ export interface WeaponMaterials {
   olive: THREE.MeshLambertMaterial;
   sightCyan: THREE.MeshBasicMaterial;
   lensGlass: THREE.MeshBasicMaterial;
+  reflexHoloMat: THREE.ShaderMaterial;
   scopeHollow: THREE.MeshLambertMaterial;
   laserLens: THREE.MeshBasicMaterial;
   flashLens: THREE.MeshBasicMaterial;
@@ -22,6 +23,7 @@ export interface WeaponRig {
   weaponId: WeaponId;
   root: THREE.Group;
   slideGroup: THREE.Group;
+  cylinderGroup: THREE.Group | null;
   slideBaseZ: number;
   muzzlePoint: THREE.Object3D;
   baseMuzzleZ: number;
@@ -33,6 +35,8 @@ export interface WeaponRig {
   magWellMat: THREE.MeshBasicMaterial;
   reflexGroup: THREE.Group;
   hideOnSightGroup: THREE.Group | null;
+  scopeObjective: THREE.Object3D | null;
+  scopeLensMat: THREE.MeshBasicMaterial | null;
   laserModule: THREE.Group;
   flashlightGroup: THREE.Group;
   bayonetGroup: THREE.Group;
@@ -63,6 +67,57 @@ export function createWeaponMaterials(
     olive: track(new THREE.MeshLambertMaterial({ color: 0x3c4a3e, flatShading: true })),
     sightCyan: track(new THREE.MeshBasicMaterial({ color: 0x38bdf8 })),
     lensGlass: track(new THREE.MeshBasicMaterial({ color: 0x7dd3fc })),
+    // True collimated (parallax-correct) holographic red-dot sight shader.
+    // Uses Three.js per-eye cameraPosition automatically, so stereo VR aligns cleanly on Quest 3.
+    reflexHoloMat: track(
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.FrontSide,
+        vertexShader: `
+          varying vec3 vWorldPos;
+          varying vec3 vAxisX;
+          varying vec3 vAxisY;
+          varying vec3 vAxisFwd;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            mat3 rot = mat3(modelMatrix);
+            vAxisX = normalize(rot * vec3(1.0, 0.0, 0.0));
+            vAxisY = normalize(rot * vec3(0.0, 1.0, 0.0));
+            // Gun barrel points along local -Z
+            vAxisFwd = normalize(rot * vec3(0.0, 0.0, -1.0));
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vWorldPos;
+          varying vec3 vAxisX;
+          varying vec3 vAxisY;
+          varying vec3 vAxisFwd;
+          void main() {
+            vec3 viewDir = normalize(vWorldPos - cameraPosition);
+            float rz = dot(viewDir, vAxisFwd);
+            if (rz <= 0.15) discard;
+            vec2 p = vec2(dot(viewDir, vAxisX), dot(viewDir, vAxisY)) / rz;
+            float r = length(p);
+            // Razor-sharp center red dot locked at infinity to barrel direction
+            float dotAlpha = 1.0 - smoothstep(0.0045, 0.0085, r);
+            // Subtle holo outer ring with 4 fine ticks
+            float ringAlpha = (1.0 - smoothstep(0.0014, 0.0032, abs(r - 0.029))) * 0.62;
+            float onAxisX = (1.0 - smoothstep(0.0012, 0.0026, abs(p.y))) * step(0.017, abs(p.x)) * step(abs(p.x), 0.036);
+            float onAxisY = (1.0 - smoothstep(0.0012, 0.0026, abs(p.x))) * step(0.017, abs(p.y)) * step(abs(p.y), 0.036);
+            float tickAlpha = max(onAxisX, onAxisY) * 0.55;
+            float reticle = max(dotAlpha, max(ringAlpha, tickAlpha));
+            vec3 glassTint = vec3(0.04, 0.12, 0.16) * 0.25;
+            vec3 redGlow = vec3(1.0, 0.16, 0.14) * reticle * 1.45;
+            gl_FragColor = vec4(glassTint + redGlow, max(0.06, reticle));
+          }
+        `,
+      }),
+    ),
     scopeHollow: track(
       new THREE.MeshLambertMaterial({
         color: 0x1e2430,
@@ -129,8 +184,15 @@ function buildReflexSight(
   addBox(g, 0.0055, 0.044, 0.036, mats.darkFrame, -0.0255, 0.026, 0, track);
   addBox(g, 0.0055, 0.044, 0.036, mats.darkFrame, 0.0255, 0.026, 0, track);
   addBox(g, 0.056, 0.0055, 0.036, mats.darkFrame, 0, 0.048, 0, track);
-  const dot = addBox(g, 0.0056, 0.0056, 0.0056, mats.sightCyan, 0, 0.026, 0, track);
-  dot.name = 'reflexDot';
+  // Collimated parallax-correct holographic red-dot glass window facing shooter (+Z)
+  const holoGlass = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(0.046, 0.041)),
+    mats.reflexHoloMat,
+  );
+  holoGlass.position.set(0, 0.026, 0.008);
+  holoGlass.name = 'reflexHoloGlass';
+  holoGlass.renderOrder = 4;
+  g.add(holoGlass);
   parent.add(g);
   return g;
 }
@@ -328,6 +390,9 @@ export function buildWeaponRig(
   let flashScale = 1.0;
   let reflexGroup: THREE.Group;
   let hideOnSightGroup: THREE.Group | null = null;
+  let scopeObjective: THREE.Object3D | null = null;
+  let scopeLensMat: THREE.MeshBasicMaterial | null = null;
+  let cylinderGroup: THREE.Group | null = null;
   let laserModule: THREE.Group;
   let magRingRotX = Math.PI / 2;
 
@@ -484,6 +549,7 @@ export function buildWeaponRig(
       weaponId,
       root,
       slideGroup,
+      cylinderGroup: null,
       slideBaseZ: 0,
       muzzlePoint: dummyMuzzle,
       baseMuzzleZ: meleeTip.position.z,
@@ -495,6 +561,8 @@ export function buildWeaponRig(
       magWellMat: dummyMagWellMat,
       reflexGroup: emptyGroup(),
       hideOnSightGroup: null,
+      scopeObjective: null,
+      scopeLensMat: null,
       laserModule: emptyGroup(),
       flashlightGroup: emptyGroup(),
       bayonetGroup: emptyGroup(),
@@ -551,6 +619,81 @@ export function buildWeaponRig(
     magAnchor.rotation.x = 0.22;
     magWellPoint.position.set(0, -0.102, 0.048);
     magRingRotX = Math.PI / 2 + 0.22;
+  } else if (weaponId === 'revolver') {
+    // Classic 6-shot heavy Revolver: curved wood grip, exposed rotating cylinder, long ribbed barrel, sight-only
+    addBox(root, 0.03, 0.108, 0.046, mats.wood, 0, -0.048, 0.044, track, 0.3);
+    addBox(root, 0.026, 0.018, 0.042, mats.wood, 0, -0.095, 0.056, track, 0.3); // flared butt
+    // Frame window enclosing the cylinder
+    addBox(root, 0.032, 0.022, 0.125, mats.darkFrame, 0, -0.008, -0.028, track); // lower frame
+    addBox(root, 0.028, 0.014, 0.115, mats.darkFrame, 0, 0.06, -0.026, track); // top strap
+    addBox(root, 0.032, 0.056, 0.032, mats.darkFrame, 0, 0.026, 0.024, track); // breech shield
+    addBox(root, 0.032, 0.056, 0.022, mats.darkFrame, 0, 0.026, -0.082, track); // barrel lug
+    addBox(root, 0.016, 0.026, 0.044, mats.darkFrame, 0, -0.024, -0.016, track); // trigger guard
+
+    // Exposed rotating 6-chamber cylinder drum
+    cylinderGroup = new THREE.Group();
+    cylinderGroup.position.set(0, 0.026, -0.031);
+    const drum = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.025, 0.025, 0.052, 6)),
+      mats.steel,
+    );
+    drum.rotation.x = Math.PI / 2;
+    cylinderGroup.add(drum);
+    const rim = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.0265, 0.0265, 0.008, 6)),
+      mats.darkFrame,
+    );
+    rim.rotation.x = Math.PI / 2;
+    rim.position.z = 0.022;
+    cylinderGroup.add(rim);
+    // Brass cartridge rims visible from behind for quick diegetic read
+    const brassCapGeo = track(new THREE.CylinderGeometry(0.0052, 0.0052, 0.006, 6));
+    for (let ci = 0; ci < 6; ci++) {
+      const a = (ci / 6) * Math.PI * 2;
+      const cap = new THREE.Mesh(brassCapGeo, mats.quickMagTrim);
+      cap.rotation.x = Math.PI / 2;
+      cap.position.set(Math.cos(a) * 0.013, Math.sin(a) * 0.013, 0.026);
+      cylinderGroup.add(cap);
+    }
+    root.add(cylinderGroup);
+
+    // Long heavy steel barrel + under-barrel ejector rod + top vent rib
+    const revBarrel = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.0135, 0.0145, 0.165, 8)),
+      mats.steel,
+    );
+    revBarrel.rotation.x = Math.PI / 2;
+    revBarrel.position.set(0, 0.044, -0.17);
+    root.add(revBarrel);
+    const ejectorRod = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.007, 0.007, 0.11, 6)),
+      mats.gunmetal,
+    );
+    ejectorRod.rotation.x = Math.PI / 2;
+    ejectorRod.position.set(0, 0.022, -0.142);
+    root.add(ejectorRod);
+    addBox(root, 0.014, 0.01, 0.16, mats.darkFrame, 0, 0.059, -0.168, track); // top rib
+    addBox(root, 0.007, 0.014, 0.016, mats.sightCyan, 0, 0.07, -0.238, track); // front sight blade
+
+    // Cocking hammer pivoting via slideGroup for crisp visual kick
+    slideBaseZ = 0.036;
+    slideGroup.position.set(0, 0.056, slideBaseZ);
+    root.add(slideGroup);
+    addBox(slideGroup, 0.012, 0.024, 0.018, mats.steel, 0, 0.006, 0.008, track, -0.5);
+
+    // Reflex Sight only (other attachments disabled in config/weapons)
+    reflexGroup = buildReflexSight(root, mats, 0, 0.068, -0.02, track);
+    laserModule = new THREE.Group();
+    laserModule.visible = false;
+    root.add(laserModule);
+
+    muzzleY = 0.044;
+    baseMuzzleZ = -0.258;
+    extBarrelMuzzleZ = -0.258;
+    flashScale = 1.25;
+
+    magAnchor.position.set(0, 0, 0);
+    magWellPoint.position.set(0, 0, 0);
   } else if (weaponId === 'smg') {
     // Compact stamped SMG with vertical forward magwell
     addBox(root, 0.032, 0.095, 0.042, mats.darkFrame, 0, -0.048, 0.04, track, 0.2);
@@ -793,7 +936,7 @@ export function buildWeaponRig(
     hideOnSightGroup.add(rearCap);
     root.add(hideOnSightGroup);
 
-    // Opened hollow scope with crosshair & glowing center dot (shown once Sight is bought!)
+    // Opened PiP zoomed sniper scope with live rear lens & fine crosshair (shown once Sight is bought!)
     reflexGroup = new THREE.Group();
     reflexGroup.visible = false;
     const openTube = new THREE.Mesh(
@@ -803,16 +946,42 @@ export function buildWeaponRig(
     openTube.rotation.x = Math.PI / 2;
     openTube.position.set(0, 0.098, -0.045);
     reflexGroup.add(openTube);
-    const ringGeo = track(new THREE.RingGeometry(0.032, 0.038, 16));
+    const ringGeo = track(new THREE.RingGeometry(0.031, 0.039, 18));
     const frontBezel = new THREE.Mesh(ringGeo, mats.scopeHollow);
     frontBezel.position.set(0, 0.098, -0.165);
     const rearBezel = new THREE.Mesh(ringGeo, mats.scopeHollow);
     rearBezel.position.set(0, 0.098, 0.075);
     reflexGroup.add(frontBezel, rearBezel);
-    // Crisp glowing crosshair inside the open tube
-    addBox(reflexGroup, 0.056, 0.0018, 0.0018, mats.sightCyan, 0, 0.098, -0.08, track);
-    addBox(reflexGroup, 0.0018, 0.056, 0.0018, mats.sightCyan, 0, 0.098, -0.08, track);
-    addBox(reflexGroup, 0.005, 0.005, 0.005, mats.sightCyan, 0, 0.098, -0.08, track);
+
+    // Objective camera anchor at front of scope pointing down barrel (-Z)
+    scopeObjective = new THREE.Object3D();
+    scopeObjective.position.set(0, 0.098, -0.176);
+    reflexGroup.add(scopeObjective);
+
+    // Rear circular PiP lens (receives shared 320x320 render target when holding/aiming sniper)
+    scopeLensMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0x0b1620,
+        fog: false,
+      }),
+    );
+    const rearLens = new THREE.Mesh(
+      track(new THREE.CircleGeometry(0.0315, 22)),
+      scopeLensMat,
+    );
+    rearLens.position.set(0, 0.098, 0.0715);
+    reflexGroup.add(rearLens);
+
+    // Fine mil-dot crosshair + tiny glowing red center dot on top of rear lens
+    const scopeCrossMat = track(
+      new THREE.MeshBasicMaterial({ color: 0x090d14, fog: false }),
+    );
+    const scopeDotMat = track(
+      new THREE.MeshBasicMaterial({ color: 0xff2e2e, fog: false }),
+    );
+    addBox(reflexGroup, 0.06, 0.0009, 0.0008, scopeCrossMat, 0, 0.098, 0.0732, track);
+    addBox(reflexGroup, 0.0009, 0.06, 0.0008, scopeCrossMat, 0, 0.098, 0.0732, track);
+    addBox(reflexGroup, 0.0028, 0.0028, 0.001, scopeDotMat, 0, 0.098, 0.0736, track);
     root.add(reflexGroup);
 
     // Reciprocating bolt handle on right side
@@ -982,6 +1151,7 @@ export function buildWeaponRig(
     weaponId,
     root,
     slideGroup,
+    cylinderGroup,
     slideBaseZ,
     muzzlePoint,
     baseMuzzleZ,
@@ -993,6 +1163,8 @@ export function buildWeaponRig(
     magWellMat,
     reflexGroup,
     hideOnSightGroup,
+    scopeObjective,
+    scopeLensMat,
     laserModule,
     flashlightGroup,
     bayonetGroup,

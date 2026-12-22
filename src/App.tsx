@@ -79,7 +79,10 @@ export default function App() {
   );
 
   const showCrosshair =
-    hud.phase === 'wave' || hud.phase === 'driving' || hud.phase === 'shop';
+    hud.phase === 'station' ||
+    hud.phase === 'wave' ||
+    hud.phase === 'driving' ||
+    hud.phase === 'shop';
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#060913] text-slate-100">
@@ -162,11 +165,29 @@ export default function App() {
             </div>
           </div>
 
-          {/* Top-Center Driving or Shop Status Banner */}
+          {/* Top-Center Station, Driving or Shop Status Banner */}
+          {hud.phase === 'station' && (
+            <div
+              className={`pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-10 rounded-lg px-4 py-2 text-xs font-medium whitespace-nowrap border ${
+                hud.unarmedWarning
+                  ? 'bg-red-950/95 border-red-400 text-amber-200'
+                  : 'bg-[#0b1120]/90 border-amber-500/40 text-amber-200'
+              }`}
+            >
+              {hud.unarmedWarning
+                ? 'WARNING: No weapon equipped! Pull the red lever again to depart anyway.'
+                : 'Starting Station · Buy Starter Gear on the Right Stall · Pull Red Lever to Depart'}
+            </div>
+          )}
+
           {hud.phase === 'driving' && (
             <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-10 bg-[#0b1120]/90 border border-amber-500/40 rounded-lg px-5 py-2.5 min-w-[240px]">
               <div className="flex items-center justify-between text-xs text-amber-300 font-medium mb-1.5">
-                <span>Rolling to Wave {hud.wave + 1}</span>
+                <span>
+                  {hud.stationDeparting
+                    ? 'Departing Station · Wave 1'
+                    : `Rolling to Wave ${hud.wave + 1}`}
+                </span>
                 <span className="font-mono-num">
                   {Math.round(hud.driveProgress * 100)}%
                 </span>
@@ -264,20 +285,34 @@ export default function App() {
             <div className="text-right">
               <div className="text-[11px] text-slate-400">
                 {hud.weaponName}
-                {hud.ammoType !== 'standard' && (
-                  <span className="ml-1.5 font-mono-num font-semibold text-amber-300 uppercase">
+                {hud.hasGun && hud.ammoType !== 'standard' && (
+                  <span
+                    className={`ml-1.5 font-mono-num font-semibold uppercase ${
+                      hud.ammoType === 'shock'
+                        ? 'text-yellow-300'
+                        : hud.ammoType === 'freeze'
+                          ? 'text-sky-300'
+                          : hud.ammoType === 'explosive'
+                            ? 'text-red-400'
+                            : hud.ammoType === 'toxic'
+                              ? 'text-purple-300'
+                              : 'text-slate-100'
+                    }`}
+                  >
                     · {hud.ammoType} ({hud.specialAmmoReserve})
                   </span>
                 )}
               </div>
               <div className="font-display font-bold text-2xl font-mono-num text-slate-100">
-                {hud.infiniteAmmo ? (
+                {!hud.hasGun ? (
+                  <span className="text-slate-500 text-lg">—</span>
+                ) : hud.infiniteAmmo ? (
                   <span className="text-emerald-300">∞</span>
                 ) : hud.isReloading ? (
                   <span className="text-amber-400 text-lg">Reloading...</span>
-                ) : hud.inVR ? (
+                ) : hud.inVR || hud.usesInternalCylinder ? (
                   <>
-                    <span className={hud.ammo <= 3 ? 'text-red-400' : 'text-slate-100'}>
+                    <span className={hud.ammo <= 2 ? 'text-red-400' : 'text-slate-100'}>
                       {hud.ammo}
                     </span>
                     <span className="text-slate-500 text-base"> / {hud.magSize}</span>
@@ -287,9 +322,22 @@ export default function App() {
                 )}
               </div>
             </div>
-            {!hud.inVR ? (
+            {hud.usesInternalCylinder && !hud.inVR ? (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.reload()}
+                disabled={hud.ammo >= hud.magSize && hud.specialAmmoReserve <= 0}
+                className="px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-45 text-xs font-medium text-slate-200 border border-slate-600 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Reload [R]
+              </button>
+            ) : !hud.inVR ? (
               <div className="px-2.5 py-1.5 rounded-md bg-slate-800/80 text-[11px] font-medium text-slate-300 border border-slate-700 whitespace-nowrap">
-                {hud.ammoType === 'standard' ? 'STD (Tab Ammo)' : 'Tab Ammo'}
+                {!hud.hasGun
+                  ? 'Buy Gear'
+                  : hud.ammoType === 'standard'
+                    ? 'STD (Tab Ammo)'
+                    : 'Tab Ammo'}
               </div>
             ) : (
               <button
@@ -301,18 +349,44 @@ export default function App() {
                 Reload [R]
               </button>
             )}
+            {!hud.inVR && hud.totalThrowables > 0 && hud.desktopThrowable && (
+              <div className="pl-3 border-l border-slate-700/80 text-right">
+                <div
+                  className={`text-[11px] font-semibold uppercase ${
+                    hud.desktopThrowable === 'frag'
+                      ? 'text-red-400'
+                      : hud.desktopThrowable === 'shock'
+                        ? 'text-yellow-300'
+                        : hud.desktopThrowable === 'freeze'
+                          ? 'text-sky-300'
+                          : hud.desktopThrowable === 'toxic'
+                            ? 'text-purple-300'
+                            : 'text-slate-100'
+                  }`}
+                >
+                  {hud.desktopThrowable}
+                </div>
+                <div className="font-mono-num text-sm font-bold text-slate-100">
+                  x{hud.desktopThrowableCount}{' '}
+                  <span className="text-[10px] font-normal text-slate-400">[G/T]</span>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Subtle Bottom-Center Controls Hint */}
-          {!hud.inVR && (hud.phase === 'wave' || hud.phase === 'shop') && (
-            <div className="pointer-events-none hidden md:block absolute bottom-4 left-1/2 -translate-x-1/2 z-10 text-xs text-slate-400 bg-[#0b1120]/80 border border-slate-800 rounded-md px-3 py-1.5 whitespace-nowrap">
-              {hud.phase === 'shop'
-                ? 'WASD Walk · Aim at 3D Shop Board or Red Lever · Press E or Left-Click'
-                : hud.overdriveReady
-                  ? 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · O Overdrive'
-                  : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · Overdrive Cooling'}
-            </div>
-          )}
+          {!hud.inVR &&
+            (hud.phase === 'station' || hud.phase === 'wave' || hud.phase === 'shop') && (
+              <div className="pointer-events-none hidden md:block absolute bottom-4 left-1/2 -translate-x-1/2 z-10 text-xs text-slate-400 bg-[#0b1120]/80 border border-slate-800 rounded-md px-3 py-1.5 whitespace-nowrap">
+                {hud.phase === 'station'
+                  ? 'WASD Walk · Aim at Market Stall or Red Lever · Press E or Left-Click'
+                  : hud.phase === 'shop'
+                    ? 'WASD Walk · Aim at 3D Shop Board or Red Lever · Press E or Left-Click'
+                    : hud.overdriveReady
+                      ? 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · O Overdrive'
+                      : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · Overdrive Cooling'}
+              </div>
+            )}
         </>
       )}
 

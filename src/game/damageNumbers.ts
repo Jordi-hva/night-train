@@ -2,8 +2,10 @@ import * as THREE from 'three';
 
 export type DamageNumberKind =
   | 'normal'
-  | 'incendiary'
   | 'shock'
+  | 'freeze'
+  | 'explosive'
+  | 'toxic'
   | 'ap'
   | 'melee';
 
@@ -41,25 +43,37 @@ const KIND_STYLE: Record<
   { fill: string; stroke: string; scale: number; life: number }
 > = {
   normal: {
-    fill: '#facc15',
+    fill: '#e2d7b4',
     stroke: '#090d16',
     scale: 0.42,
     life: 0.72,
   },
-  incendiary: {
-    fill: '#ff3b30',
-    stroke: '#1a0605',
-    scale: 0.4,
-    life: 0.68,
-  },
   shock: {
-    fill: '#00d9ff',
-    stroke: '#081b2e',
-    scale: 0.43,
+    fill: '#fde047',
+    stroke: '#271a03',
+    scale: 0.44,
     life: 0.74,
   },
+  freeze: {
+    fill: '#38bdf8',
+    stroke: '#081b2e',
+    scale: 0.44,
+    life: 0.76,
+  },
+  explosive: {
+    fill: '#ff4d3d',
+    stroke: '#1a0605',
+    scale: 0.46,
+    life: 0.74,
+  },
+  toxic: {
+    fill: '#c084fc',
+    stroke: '#1a0b2e',
+    scale: 0.42,
+    life: 0.7,
+  },
   ap: {
-    fill: '#f1f5f9',
+    fill: '#f8fafc',
     stroke: '#0f172a',
     scale: 0.44,
     life: 0.74,
