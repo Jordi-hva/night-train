@@ -3021,6 +3021,28 @@ export function createGameEngine(
               audio.playTruckArrive();
             }
           }
+
+          // Straggler failsafe: never allow a lost/stuck zombie to prevent the wave from ending
+          if (totalAlive > 0 && totalAlive <= 3) {
+            for (let i = gameState.zombies.length - 1; i >= 0; i--) {
+              const z = gameState.zombies[i];
+              if (z.state !== 'walking' || z.freezeTimer > 0 || z.shockTimer > 0) continue;
+              const stalled = z.noProgressTimer ?? 0;
+              const distFromCart = Math.hypot(z.x, z.z);
+              if (stalled >= 18 || distFromCart > 72) {
+                zombies.forceRemove(gameState, z.id);
+                dirtyHud = true;
+              } else if (stalled >= 9 && distFromCart > 14) {
+                // Gently bring stalled straggler back onto a clear approach line inside fog edge
+                const angle = Math.atan2(z.z - z.targetZ, z.x - z.targetX);
+                z.x = z.targetX + Math.cos(angle) * 12.5;
+                z.z = z.targetZ + Math.sin(angle) * 12.5;
+                z.bestDist = 12.5;
+                z.bypassObstacles = true;
+                z.noProgressTimer = 0;
+              }
+            }
+          }
         }
 
         if (gameState.zombies.length === 0) {

@@ -70,6 +70,7 @@ export interface ZombieManager {
     onToxicTick?: (zombie: ZombieData, damage: number) => void,
     onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
   ) => void;
+  forceRemove: (state: GameState, zombieId: number) => void;
   setThermalMode: (enabled: boolean) => void;
   clearAll: (state: GameState) => void;
   dispose: () => void;
@@ -540,7 +541,17 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       for (let i = state.zombies.length - 1; i >= 0; i--) {
         const z = state.zombies[i];
         const rig = rigs.get(z.id);
-        if (!rig) continue;
+        if (!rig) {
+          // Guard against orphaned zombie state ever blocking wave completion
+          state.zombies.splice(i, 1);
+          continue;
+        }
+        if (!Number.isFinite(z.x) || !Number.isFinite(z.z)) {
+          z.x = z.side === 'front' ? 0 : z.side === 'left' ? -14 : 14;
+          z.z = z.side === 'front' ? -14 : 0;
+          z.bypassObstacles = true;
+          z.noProgressTimer = 0;
+        }
 
         if (z.state !== 'dying') {
           if (z.shockTimer > 0) {
@@ -693,53 +704,67 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             let moveX = dx / dist;
             let moveZ = dz / dist;
 
+            // Track genuine forward progress toward target so concave pockets can never stall a zombie
+            if (z.bestDist === undefined || dist < z.bestDist - 0.25) {
+              z.bestDist = dist;
+              z.noProgressTimer = 0;
+              z.avoidFlipped = false;
+            } else {
+              z.noProgressTimer = (z.noProgressTimer ?? 0) + dt;
+              if (z.noProgressTimer > 2.5 && !z.avoidFlipped) {
+                z.avoidSign = (z.avoidSign ?? (z.id % 2 === 0 ? 1 : -1)) > 0 ? -1 : 1;
+                z.avoidFlipped = true;
+              }
+              if (z.noProgressTimer > 5.5) {
+                z.bypassObstacles = true;
+              }
+            }
+
             // Lightweight circle repulsion + tangent steering around trees, shrubs & car wrecks
             const obstacles = state.obstacles;
-            if (obstacles.length > 0) {
+            if (obstacles.length > 0 && !z.bypassObstacles) {
               const zRad = 0.42 * rig.scale;
               let steerX = moveX;
               let steerZ = moveZ;
               let blocked = false;
-              const prefSign: 1 | -1 = z.avoidSign ?? (z.id % 2 === 0 ? 1 : -1);
 
               for (let k = 0; k < obstacles.length; k++) {
                 const o = obstacles[k];
                 const ox = z.x - o.x;
                 const oz = z.z - o.z;
                 const minSep = o.radius + zRad;
-                const lookAhead = minSep + 1.05;
+                const lookAhead = minSep + 1.1;
                 const dSq = ox * ox + oz * oz;
                 if (dSq >= lookAhead * lookAhead) continue;
+                // Ignore obstacles behind the zombie relative to the cart
                 const od = Math.sqrt(dSq);
                 const nx = od > 0.001 ? ox / od : 1;
                 const nz = od > 0.001 ? oz / od : 0;
-
-                // Only steer around obstacles that lie ahead or overlap
                 const intoDot = -(moveX * nx + moveZ * nz);
-                if (intoDot > 0.08 || od < minSep + 0.18) {
-                  blocked = true;
-                  const t1x = -nz;
-                  const t1z = nx;
-                  const t2x = nz;
-                  const t2z = -nx;
-                  // Choose tangent direction: prefer cart-facing side, or committed avoidSign when stuck
+                if (intoDot <= 0.06 && od >= minSep + 0.16) continue;
+
+                blocked = true;
+                const t1x = -nz;
+                const t1z = nx;
+                const t2x = nz;
+                const t2z = -nx;
+                // Pick and lock tangent side on first contact to prevent dead-center jitter
+                if (z.avoidSign === undefined) {
                   const dot1 = t1x * moveX + t1z * moveZ;
                   const dot2 = t2x * moveX + t2z * moveZ;
-                  const useT1 =
-                    (z.stuckTimer ?? 0) > 0.45
-                      ? prefSign > 0
-                      : dot1 >= dot2;
-                  const tx = useT1 ? t1x : t2x;
-                  const tz = useT1 ? t1z : t2z;
-
-                  const closeness = Math.max(
-                    0,
-                    Math.min(1, 1 - (od - minSep) / Math.max(0.01, lookAhead - minSep)),
-                  );
-                  const w = Math.max(0.35, closeness) * 1.45;
-                  steerX += tx * w + nx * closeness * 0.85;
-                  steerZ += tz * w + nz * closeness * 0.85;
+                  z.avoidSign = dot1 >= dot2 ? 1 : -1;
                 }
+                const useT1 = z.avoidSign > 0;
+                const tx = useT1 ? t1x : t2x;
+                const tz = useT1 ? t1z : t2z;
+
+                const closeness = Math.max(
+                  0,
+                  Math.min(1, 1 - (od - minSep) / Math.max(0.01, lookAhead - minSep)),
+                );
+                const w = Math.max(0.45, closeness) * 1.55;
+                steerX += tx * w + nx * closeness * 0.9;
+                steerZ += tz * w + nz * closeness * 0.9;
               }
 
               const steerLen = Math.hypot(steerX, steerZ);
@@ -748,11 +773,10 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 moveZ = steerZ / steerLen;
               }
 
-              const prevDist = dist;
               z.x += moveX * step;
               z.z += moveZ * step;
 
-              // Hard depenetration so zombies never clip through solid obstacles
+              // Hard depenetration while steering normally so zombies never clip through solid props
               for (let k = 0; k < obstacles.length; k++) {
                 const o = obstacles[k];
                 const ox = z.x - o.x;
@@ -768,19 +792,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 }
               }
 
-              // Anti-stuck timer: flip committed tangent side if progress stalls against a cluster
-              const newDist = Math.hypot(z.targetX - z.x, z.targetZ - z.z);
-              const progress = prevDist - newDist;
-              if (blocked && progress < step * 0.28) {
-                const nextStuck = (z.stuckTimer ?? 0) + dt;
-                if (nextStuck > 1.15) {
-                  z.avoidSign = prefSign > 0 ? -1 : 1;
-                  z.stuckTimer = 0.5;
-                } else {
-                  z.stuckTimer = nextStuck;
-                }
-              } else {
-                z.stuckTimer = Math.max(0, (z.stuckTimer ?? 0) - dt * 0.8);
+              if (!blocked && (z.stuckTimer ?? 0) > 0) {
+                z.stuckTimer = Math.max(0, (z.stuckTimer ?? 0) - dt);
               }
             } else {
               z.x += moveX * step;
@@ -912,6 +925,14 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         }
         thermalSavedMats.length = 0;
       }
+    },
+
+    forceRemove(state: GameState, zombieId: number) {
+      const idx = state.zombies.findIndex((item) => item.id === zombieId);
+      if (idx >= 0) {
+        state.zombies.splice(idx, 1);
+      }
+      removeRig(zombieId);
     },
 
     clearAll(state: GameState) {

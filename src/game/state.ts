@@ -202,6 +202,10 @@ export interface ZombieData {
   muzzleFlashTimer: number;
   stuckTimer?: number;
   avoidSign?: 1 | -1;
+  avoidFlipped?: boolean;
+  bestDist?: number;
+  noProgressTimer?: number;
+  bypassObstacles?: boolean;
 }
 
 export interface WorldObstacle {
