@@ -6,7 +6,9 @@ import {
   CART_CONFIG,
   DEPLOYABLE_ORDER,
   DEPLOYABLES,
+  DIFFICULTIES,
   DeployableId,
+  DifficultyId,
   LANTERN_FOG_SCALES,
   MAG_CAPACITIES,
   MAG_TIERS,
@@ -115,6 +117,8 @@ export interface GunData {
   internalAmmo?: number;
   internalAmmoType?: AmmoTypeId;
   internalRefillAccum?: number;
+  // Used by spin-up rotary weapons like the Minigun (0..1)
+  spinCharge?: number;
 }
 
 export interface ArmorPlateState {
@@ -129,7 +133,6 @@ export interface SpikesState {
 }
 
 export interface PedestalState {
-  hasSpotlight: boolean;
   hasTurret: boolean;
   turretGunId: number | null;
   turretYaw: number;
@@ -197,6 +200,14 @@ export interface ZombieData {
   burstRemaining: number;
   burstTimer: number;
   muzzleFlashTimer: number;
+  stuckTimer?: number;
+  avoidSign?: 1 | -1;
+}
+
+export interface WorldObstacle {
+  x: number;
+  z: number;
+  radius: number;
 }
 
 export interface UpgradeLevels {
@@ -207,9 +218,11 @@ export interface UpgradeLevels {
 
 export interface GameState {
   phase: GamePhase;
+  difficulty: DifficultyId;
   playerCount: 1 | 2 | 3 | 4;
   wave: number;
   cash: number;
+  cashRemainder: number;
   kills: number;
   headshots: number;
   cartHp: number;
@@ -253,6 +266,7 @@ export interface GameState {
   stationDeparting: boolean;
   truckSide: Exclude<ZombieSide, 'front'>;
   truckDispatched: boolean;
+  obstacles: WorldObstacle[];
   zombies: ZombieData[];
   nextZombieId: number;
   waveTotalZombies: number;
@@ -278,6 +292,7 @@ export interface GameState {
 
 export interface HudSnapshot {
   phase: GamePhase;
+  difficulty: DifficultyId;
   wave: number;
   zombiesRemaining: number;
   cash: number;
@@ -345,9 +360,11 @@ export function createInitialState(): GameState {
   const loadout = createInitialLoadout();
   return {
     phase: 'title',
+    difficulty: 'normal',
     playerCount: 1,
     wave: 1,
     cash: STARTING_CASH,
+    cashRemainder: 0,
     kills: 0,
     headshots: 0,
     cartHp: CART_CONFIG.maxCartHp,
@@ -403,7 +420,6 @@ export function createInitialState(): GameState {
     },
     pedestals: {
       front: {
-        hasSpotlight: false,
         hasTurret: false,
         turretGunId: null,
         turretYaw: TURRET_CONFIG.baseYaw.front,
@@ -415,7 +431,6 @@ export function createInitialState(): GameState {
         turretScanPhase: 0,
       },
       left: {
-        hasSpotlight: false,
         hasTurret: false,
         turretGunId: null,
         turretYaw: TURRET_CONFIG.baseYaw.left,
@@ -427,7 +442,6 @@ export function createInitialState(): GameState {
         turretScanPhase: 1.1,
       },
       right: {
-        hasSpotlight: false,
         hasTurret: false,
         turretGunId: null,
         turretYaw: TURRET_CONFIG.baseYaw.right,
@@ -462,6 +476,7 @@ export function createInitialState(): GameState {
     stationDeparting: false,
     truckSide: 'right',
     truckDispatched: false,
+    obstacles: [],
     zombies: [],
     nextZombieId: 1,
     waveTotalZombies: 0,
@@ -492,11 +507,13 @@ export function resetGameState(state: GameState): void {
   const preserveMuted = state.muted;
   const preserveInVR = state.inVR;
   const preservePointerLocked = state.pointerLocked;
+  const preserveDifficulty = state.difficulty;
   const fresh = createInitialState();
   Object.assign(state, fresh);
   state.muted = preserveMuted;
   state.inVR = preserveInVR;
   state.pointerLocked = preservePointerLocked;
+  state.difficulty = preserveDifficulty;
 }
 
 export function getTurretLocationForPedestal(pid: PedestalId): TurretLocation {
@@ -507,11 +524,20 @@ export function isTurretLocation(loc: GunLocation): loc is TurretLocation {
   return loc === 'turret-front' || loc === 'turret-left' || loc === 'turret-right';
 }
 
+export function addCashWithMultiplier(state: GameState, rawAmount: number): number {
+  const scaled = rawAmount * DIFFICULTIES[state.difficulty].cashMultiplier + state.cashRemainder;
+  const gained = Math.floor(scaled + 1e-6);
+  state.cashRemainder = Math.max(0, scaled - gained);
+  state.cash += gained;
+  return gained;
+}
+
 export function awardTurretKillCash(state: GameState, fullAmount: number): number {
-  // Multiplayer-fair split: divide equally across all players, keeping exact remainder
-  const pool = fullAmount + state.turretCashRemainder;
-  const share = Math.floor(pool / state.playerCount);
-  state.turretCashRemainder = pool - share * state.playerCount;
+  // Multiplayer-fair split with difficulty multiplier, keeping exact fractional remainder
+  const scaled = fullAmount * DIFFICULTIES[state.difficulty].cashMultiplier;
+  const pool = scaled + state.turretCashRemainder;
+  const share = Math.floor((pool / state.playerCount) + 1e-6);
+  state.turretCashRemainder = Math.max(0, pool - share * state.playerCount);
   state.cash += share;
   return share;
 }
@@ -694,6 +720,7 @@ export function gunNeedsAttachment(gun: GunData, id: AttachmentId): boolean {
   const cfg = WEAPONS[gun.weaponId];
   if (cfg.isMelee) return false;
   if (cfg.onlySightAttachment && id !== 'reflex') return false;
+  if (cfg.noBayonet && id === 'bayonet') return false;
   if (id === 'laser') return !gun.hasLaser;
   if (id === 'reflex') return !gun.hasReflex;
   if (id === 'barrel') return !gun.hasExtendedBarrel;
@@ -709,13 +736,17 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     offers.push({ kind: 'repair' });
   }
 
-  // Value-based progression: early waves favor cheap items, later waves favor expensive items
-  const maxPossibleCash = getMaxPossibleCumulativeCash(state.wave, state.playerCount);
+  // Value-based progression for tiered gear (weapons, mags, upgrades, deployables)
+  const maxPossibleCash = getMaxPossibleCumulativeCash(
+    state.wave,
+    state.playerCount,
+    state.difficulty,
+  );
   const progress = Math.max(0, Math.min(1, (state.wave - 1) / 14));
   const targetVal = 0.04 + progress * 0.88;
   const valSpread = 0.36;
   const getValueWeight = (cost: number): number => {
-    const v = Math.max(0, Math.min(1, (cost - 45) / (340 - 45)));
+    const v = Math.max(0, Math.min(1, (cost - 45) / (680 - 45)));
     return Math.exp(-Math.pow((v - targetVal) / valSpread, 2)) + 0.025;
   };
 
@@ -725,12 +756,17 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   }
 
   const candidates: WeightedCandidate[] = [];
-  const pushIfAffordable = (offer: ShopOffer, weightMult = 1) => {
+  const pushIfAffordable = (
+    offer: ShopOffer,
+    weightMult = 1,
+    ignoreValueCurve = false,
+  ) => {
     const cost = getOfferCost(state, offer);
     if (cost > maxPossibleCash) return;
+    const baseWeight = ignoreValueCurve ? 1.0 : getValueWeight(cost);
     candidates.push({
       offer,
-      weight: getValueWeight(cost) * weightMult,
+      weight: baseWeight * weightMult,
     });
   };
 
@@ -744,11 +780,37 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     }
   }
 
-  // Holdable deployables (floodlight, lightArmor, heavyArmor, spikes)
+  // Smart cart-space filtering for deployables
+  const hasFreePedestal = (['front', 'left', 'right'] as const).some(
+    (pid) => !state.pedestals[pid].hasTurret,
+  );
+  const hasEmptyArmorSide = (['front', 'left', 'right'] as const).some(
+    (s) => state.cartArmor[s].tier === 'none' || state.cartArmor[s].hp <= 0,
+  );
+  const hasUpgradableArmorSide = (['front', 'left', 'right'] as const).some(
+    (s) => !(state.cartArmor[s].tier === 'heavy' && state.cartArmor[s].hp > 0),
+  );
+  const hasEmptySpikesSide = (['front', 'left', 'right'] as const).some(
+    (s) => state.cartSpikes[s].hp <= 0,
+  );
+
   for (const depId of DEPLOYABLE_ORDER) {
-    pushIfAffordable({ kind: 'deployable', deployableId: depId });
+    if (depId === 'turret') {
+      if (!hasFreePedestal) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.3);
+    } else if (depId === 'lightArmor') {
+      if (!hasEmptyArmorSide) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.0);
+    } else if (depId === 'heavyArmor') {
+      if (!hasUpgradableArmorSide) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.0);
+    } else if (depId === 'spikes') {
+      if (!hasEmptySpikesSide) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.0);
+    }
   }
 
+  // Attachments appear frequently throughout the entire game (value-independent)
   for (const attId of [
     'laser',
     'reflex',
@@ -758,39 +820,51 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     'quickMag',
   ] as const) {
     if (state.guns.some((g) => gunNeedsAttachment(g, attId))) {
-      pushIfAffordable({ kind: 'attachment', attachmentId: attId });
+      pushIfAffordable({ kind: 'attachment', attachmentId: attId }, 1.15, true);
     }
   }
 
-  // Standard 500-round ammo box is always eligible to appear in the trader
-  pushIfAffordable({ kind: 'ammoCrate', ammoType: 'standard' });
+  // Standard 500-round ammo box is very common throughout all waves (value-independent)
+  pushIfAffordable({ kind: 'ammoCrate', ammoType: 'standard' }, 2.6, true);
 
-  // 4 shared shelf slots hold either special ammo crates OR throwable boxes
+  // Special ammo boxes & grenades are common throughout all waves (value-independent)
   const shelfFull = isSharedShelfFull(state);
   for (const ammoType of SPECIAL_AMMO_ORDER) {
     if (!shelfFull || findShelfSlotForAmmo(state, ammoType) !== -1) {
-      pushIfAffordable({ kind: 'ammoCrate', ammoType });
+      pushIfAffordable({ kind: 'ammoCrate', ammoType }, 1.65, true);
     }
   }
 
   for (const throwableType of THROWABLE_ORDER) {
     if (!shelfFull || findShelfSlotForThrowable(state, throwableType) !== -1) {
-      pushIfAffordable({ kind: 'throwableCrate', throwableType });
+      pushIfAffordable({ kind: 'throwableCrate', throwableType }, 0.9, true);
     }
   }
 
-  // Include non-station-only weapons; owned weapons spawn significantly less often (0.2x weight)
+  // Weapons are more rare; owned weapons appear even less often
   const ownedWeapons = new Set(state.guns.map((g) => g.weaponId));
   for (const weaponId of WEAPON_ORDER) {
     if (WEAPONS[weaponId].stationOnly) continue;
     pushIfAffordable(
       { kind: 'weapon', weaponId },
-      ownedWeapons.has(weaponId) ? 0.2 : 1.0,
+      ownedWeapons.has(weaponId) ? 0.1 : 0.36,
     );
   }
 
   for (const cap of MAG_CAPACITIES) {
-    pushIfAffordable({ kind: 'magazine', capacity: cap });
+    const tier = MAG_TIERS[cap];
+    const earlyMagBoost =
+      state.wave <= 5 && (cap === 20 || cap === 30) ? 1.15 : 1.0;
+    const rarityMult =
+      tier.rarity === 'veryRare'
+        ? cap === 200
+          ? 0.28
+          : 0.5
+        : 1.0;
+    pushIfAffordable(
+      { kind: 'magazine', capacity: cap },
+      earlyMagBoost * rarityMult,
+    );
   }
 
   const pickWeighted = (list: WeightedCandidate[]): WeightedCandidate => {
@@ -806,39 +880,51 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     return list[list.length - 1];
   };
 
-  const maxOffers = getTraderOfferCount();
-  const maxMagsPerStop = Math.max(2, Math.floor(maxOffers / 3));
+  const maxOffers = getTraderOfferCount(state.playerCount);
+
+  // Split pools so exact per-slot chances scale cleanly with multiplayer & allow duplicate mags/ammo boxes
+  const magCandidates = candidates.filter((c) => c.offer.kind === 'magazine');
+  const ammoCandidates = candidates.filter((c) => c.offer.kind === 'ammoCrate');
+  const otherCandidates = candidates.filter(
+    (c) => c.offer.kind !== 'magazine' && c.offer.kind !== 'ammoCrate',
+  );
 
   // Guarantee an unowned weapon offer whenever the player still only has 1 gun
   if (state.guns.length === 1 && offers.length < maxOffers) {
-    const unownedWeapons = candidates.filter(
+    const unownedWeapons = otherCandidates.filter(
       (c) => c.offer.kind === 'weapon' && !ownedWeapons.has(c.offer.weaponId),
     );
     if (unownedWeapons.length > 0) {
       const chosen = pickWeighted(unownedWeapons);
       offers.push(chosen.offer);
-      const removeIdx = candidates.indexOf(chosen);
-      if (removeIdx >= 0) {
-        candidates.splice(removeIdx, 1);
-      }
+      const removeIdx = otherCandidates.indexOf(chosen);
+      if (removeIdx >= 0) otherCandidates.splice(removeIdx, 1);
     }
   }
 
-  let magCount = 0;
-  while (offers.length < maxOffers && candidates.length > 0) {
-    const eligible = candidates.filter(
-      (c) => !(c.offer.kind === 'magazine' && magCount >= maxMagsPerStop),
-    );
-    if (eligible.length === 0) break;
+  // Per-slot probabilities (no forced guarantees, no hard caps):
+  // - Ammo clips: 0.25 per slot (~1.0 avg in 4-slot single player)
+  // - Ammo boxes: 0.15 per slot at wave 1 (~0.6 avg in SP), scaling up gently as waves demand more bullets
+  const magSlotChance = 0.25;
+  const ammoBoxSlotChance = Math.min(0.45, 0.15 + Math.max(0, state.wave - 1) * 0.015);
 
-    const chosen = pickWeighted(eligible);
-    offers.push(chosen.offer);
-    if (chosen.offer.kind === 'magazine') {
-      magCount += 1;
-    }
-    const removeIdx = candidates.indexOf(chosen);
-    if (removeIdx >= 0) {
-      candidates.splice(removeIdx, 1);
+  while (offers.length < maxOffers) {
+    const roll = Math.random();
+    if (roll < magSlotChance && magCandidates.length > 0) {
+      offers.push(pickWeighted(magCandidates).offer);
+    } else if (roll < magSlotChance + ammoBoxSlotChance && ammoCandidates.length > 0) {
+      offers.push(pickWeighted(ammoCandidates).offer);
+    } else if (otherCandidates.length > 0) {
+      const chosen = pickWeighted(otherCandidates);
+      offers.push(chosen.offer);
+      const removeIdx = otherCandidates.indexOf(chosen);
+      if (removeIdx >= 0) otherCandidates.splice(removeIdx, 1);
+    } else if (ammoCandidates.length > 0) {
+      offers.push(pickWeighted(ammoCandidates).offer);
+    } else if (magCandidates.length > 0) {
+      offers.push(pickWeighted(magCandidates).offer);
+    } else {
+      break;
     }
   }
 
@@ -878,6 +964,7 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
 
   return {
     phase: state.phase,
+    difficulty: state.difficulty,
     wave: state.wave,
     zombiesRemaining: remainingAlive + unspawned,
     cash: state.cash,

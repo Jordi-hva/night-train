@@ -4,6 +4,16 @@ class NightTrainAudio {
   private noiseBuffer: AudioBuffer | null = null;
   private windSource: AudioBufferSourceNode | null = null;
   private windGain: GainNode | null = null;
+  private minigunOsc: OscillatorNode | null = null;
+  private minigunFilter: BiquadFilterNode | null = null;
+  private minigunGain: GainNode | null = null;
+  private truckOsc: OscillatorNode | null = null;
+  private truckLfo: OscillatorNode | null = null;
+  private truckLfoGain: GainNode | null = null;
+  private truckGain: GainNode | null = null;
+  private truckFilter: BiquadFilterNode | null = null;
+  private lastZombieStepTime = 0;
+  private lastZombieGroanTime = 0;
   private muted = false;
 
   public unlock(): void {
@@ -37,6 +47,12 @@ class NightTrainAudio {
         this.ctx.currentTime,
         0.02,
       );
+    }
+    if (muted && this.minigunGain && this.ctx) {
+      this.minigunGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    }
+    if (muted && this.truckGain && this.ctx) {
+      this.truckGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
     }
   }
 
@@ -197,6 +213,12 @@ class NightTrainAudio {
       return;
     }
 
+    if (weaponId === 'minigun') {
+      addCrack(1550, 320, 0.068, 0.56, 0.72);
+      addThump(145, 42, 0.062, 0.44);
+      return;
+    }
+
     if (weaponId === 'sniper') {
       // Heavy thunder crack + deep boom
       addCrack(2600, 220, 0.28, 0.72, 0.55);
@@ -348,24 +370,109 @@ class NightTrainAudio {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
 
-    // Gentle diesel rumble fading in and braking down over ~2.2s
-    const eng = this.ctx.createOscillator();
-    eng.type = 'sawtooth';
-    eng.frequency.setValueAtTime(92, now);
-    eng.frequency.exponentialRampToValueAtTime(48, now + 2.2);
-    const lp = this.ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(220, now);
-    lp.frequency.exponentialRampToValueAtTime(120, now + 2.2);
-    const engG = this.ctx.createGain();
-    engG.gain.setValueAtTime(0.01, now);
-    engG.gain.linearRampToValueAtTime(0.11, now + 0.5);
-    engG.gain.exponentialRampToValueAtTime(0.001, now + 2.4);
-    eng.connect(lp);
-    lp.connect(engG);
-    engG.connect(this.masterGain);
-    eng.start(now);
-    eng.stop(now + 2.45);
+    // Subtle gravel tire roll fading in as the utility truck slows down
+    if (this.noiseBuffer) {
+      const tire = this.ctx.createBufferSource();
+      tire.buffer = this.noiseBuffer;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'bandpass';
+      lp.frequency.setValueAtTime(360, now);
+      lp.frequency.exponentialRampToValueAtTime(140, now + 1.9);
+      lp.Q.value = 0.7;
+      const tg = this.ctx.createGain();
+      tg.gain.setValueAtTime(0.01, now);
+      tg.gain.linearRampToValueAtTime(0.085, now + 0.6);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 2.1);
+      tire.connect(lp);
+      lp.connect(tg);
+      tg.connect(this.masterGain);
+      tire.start(now, Math.random() * 0.4, 2.2);
+
+      // Crisp pneumatic air-brake hiss as the truck comes to a halt
+      const brk = this.ctx.createBufferSource();
+      brk.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(2200, now + 1.75);
+      hp.Q.value = 1.4;
+      const bg = this.ctx.createGain();
+      bg.gain.setValueAtTime(0.001, now + 1.75);
+      bg.gain.linearRampToValueAtTime(0.11, now + 1.82);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + 2.25);
+      brk.connect(hp);
+      hp.connect(bg);
+      bg.connect(this.masterGain);
+      brk.start(now + 1.75, 0.25, 0.52);
+    }
+
+    // Gentle low suspension clunk on stop
+    const clunk = this.ctx.createOscillator();
+    clunk.type = 'triangle';
+    clunk.frequency.setValueAtTime(88, now + 1.85);
+    clunk.frequency.exponentialRampToValueAtTime(36, now + 2.02);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.001, now + 1.85);
+    cg.gain.linearRampToValueAtTime(0.14, now + 1.87);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 2.06);
+    clunk.connect(cg);
+    cg.connect(this.masterGain);
+    clunk.start(now + 1.85);
+    clunk.stop(now + 2.08);
+  }
+
+  public setTruckEngineLevel(level: number): void {
+    const clamped = Math.max(0, Math.min(1, level));
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (clamped <= 0.01 || this.muted) {
+      if (this.truckGain) {
+        this.truckGain.gain.setTargetAtTime(0, now, 0.14);
+      }
+      return;
+    }
+    if (!this.truckOsc || !this.truckLfo || !this.truckLfoGain || !this.truckFilter || !this.truckGain) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 39;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 135;
+      filter.Q.value = 1.6;
+
+      // Subtle rhythmic diesel cylinder chug
+      const lfo = this.ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 6.2;
+      const lfoGain = this.ctx.createGain();
+      lfoGain.gain.value = 0.018;
+
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+
+      osc.connect(filter);
+      filter.connect(gain);
+      lfo.connect(lfoGain);
+      lfoGain.connect(gain.gain);
+      gain.connect(this.masterGain);
+      osc.start();
+      lfo.start();
+
+      this.truckOsc = osc;
+      this.truckLfo = lfo;
+      this.truckLfoGain = lfoGain;
+      this.truckFilter = filter;
+      this.truckGain = gain;
+    }
+    const targetFreq = 37 + clamped * 16;
+    const targetCutoff = 115 + clamped * 95;
+    const targetChugRate = 5.4 + clamped * 3.8;
+    const targetVol = 0.032 + clamped * 0.055;
+    this.truckOsc.frequency.setTargetAtTime(targetFreq, now, 0.15);
+    this.truckFilter.frequency.setTargetAtTime(targetCutoff, now, 0.15);
+    this.truckLfo.frequency.setTargetAtTime(targetChugRate, now, 0.15);
+    this.truckLfoGain.gain.setTargetAtTime(targetVol * 0.34, now, 0.15);
+    this.truckGain.gain.setTargetAtTime(targetVol, now, 0.15);
   }
 
   public playTruckOpen(): void {
@@ -909,6 +1016,150 @@ class NightTrainAudio {
     hp.connect(g);
     g.connect(this.masterGain);
     n.start(now, 0.1, 0.75);
+  }
+
+  public setMinigunSpinLevel(level: number): void {
+    const clamped = Math.max(0, Math.min(1, level));
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (clamped <= 0.01 || this.muted) {
+      if (this.minigunGain) {
+        this.minigunGain.gain.setTargetAtTime(0, now, 0.05);
+      }
+      return;
+    }
+    if (!this.minigunOsc || !this.minigunFilter || !this.minigunGain) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 65;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 240;
+      filter.Q.value = 2.4;
+
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start();
+
+      this.minigunOsc = osc;
+      this.minigunFilter = filter;
+      this.minigunGain = gain;
+    }
+    // Electric rotary barrel whine rising with spinCharge
+    const targetFreq = 58 + clamped * 168;
+    const targetCutoff = 190 + clamped * 680;
+    const targetVol = 0.03 + clamped * 0.11;
+    this.minigunOsc.frequency.setTargetAtTime(targetFreq, now, 0.04);
+    this.minigunFilter.frequency.setTargetAtTime(targetCutoff, now, 0.04);
+    this.minigunGain.gain.setTargetAtTime(targetVol, now, 0.04);
+  }
+
+  public playZombieStep(pan = 0, distFactor = 1): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastZombieStepTime < 0.24) return;
+    this.lastZombieStepTime = now;
+
+    const vol = Math.max(0.008, Math.min(1, distFactor)) * 0.048;
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(250 + Math.random() * 190, now);
+    bp.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(vol, now + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+
+    n.connect(bp);
+    bp.connect(g);
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      g.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      g.connect(this.masterGain);
+    }
+    n.start(now, Math.random() * 0.8, 0.11);
+  }
+
+  public playZombieGroan(
+    pan = 0,
+    distFactor = 1,
+    kind: 'normal' | 'runner' | 'giant' = 'normal',
+  ): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastZombieGroanTime < 1.9) return;
+    this.lastZombieGroanTime = now;
+
+    const dur = kind === 'giant' ? 1.18 : kind === 'runner' ? 0.58 : 0.88;
+    const startFreq =
+      kind === 'giant'
+        ? 82 + Math.random() * 14
+        : kind === 'runner'
+          ? 172 + Math.random() * 34
+          : 124 + Math.random() * 24;
+    const endFreq = startFreq * (0.64 + Math.random() * 0.1);
+    const vol = Math.max(0.01, Math.min(1, distFactor)) * (kind === 'giant' ? 0.088 : 0.062);
+
+    const out =
+      typeof this.ctx.createStereoPanner === 'function'
+        ? this.ctx.createStereoPanner()
+        : null;
+    if (out) {
+      out.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      out.connect(this.masterGain);
+    }
+    const dest = out ?? this.masterGain;
+
+    // Soft vocal formant groan
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+
+    const formant = this.ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(kind === 'giant' ? 280 : 410 + Math.random() * 90, now);
+    formant.frequency.exponentialRampToValueAtTime(kind === 'giant' ? 190 : 280, now + dur);
+    formant.Q.value = 3.1;
+
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(vol, now + 0.12);
+    og.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    osc.connect(formant);
+    formant.connect(og);
+    og.connect(dest);
+    osc.start(now);
+    osc.stop(now + dur + 0.04);
+
+    // Subtle breathy sigh layer
+    if (this.noiseBuffer) {
+      const br = this.ctx.createBufferSource();
+      br.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(kind === 'giant' ? 360 : 540, now);
+      bp.Q.value = 1.8;
+      const bg = this.ctx.createGain();
+      bg.gain.setValueAtTime(0.001, now);
+      bg.gain.linearRampToValueAtTime(vol * 0.55, now + 0.1);
+      bg.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.9);
+      br.connect(bp);
+      bp.connect(bg);
+      bg.connect(dest);
+      br.start(now, Math.random() * 0.6, dur + 0.02);
+    }
   }
 }
 

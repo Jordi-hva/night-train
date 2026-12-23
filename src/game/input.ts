@@ -46,6 +46,7 @@ export interface GameActions {
 
 export interface InputManager {
   update: (dt: number) => void;
+  isTriggerHeld: (vrHand?: HandSide) => boolean;
   togglePointerLock: () => void;
   exitPointerLock: () => void;
   setupVRControllers: (cameraRig: THREE.Group, renderer: THREE.WebGLRenderer) => void;
@@ -517,6 +518,19 @@ export function createInputManager(
       if (document.pointerLockElement === canvas) {
         document.exitPointerLock();
       }
+    },
+
+    isTriggerHeld(vrHand?: HandSide) {
+      if (state.inVR) {
+        if (vrHand) {
+          return Boolean(vrTriggerHeld[vrHand] && !vrThrowAiming[vrHand]);
+        }
+        return Boolean(
+          (vrTriggerHeld['hand-left'] && !vrThrowAiming['hand-left']) ||
+            (vrTriggerHeld['hand-right'] && !vrThrowAiming['hand-right']),
+        );
+      }
+      return isLeftMouseDown;
     },
 
     update(dt: number) {

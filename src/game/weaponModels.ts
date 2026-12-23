@@ -24,6 +24,7 @@ export interface WeaponRig {
   root: THREE.Group;
   slideGroup: THREE.Group;
   cylinderGroup: THREE.Group | null;
+  barrelSpinGroup: THREE.Group | null;
   slideBaseZ: number;
   muzzlePoint: THREE.Object3D;
   baseMuzzleZ: number;
@@ -53,6 +54,7 @@ export interface WeaponRig {
   recoilKick: number;
   slideKick: number;
   jabKick: number;
+  spinSpeed: number;
   flashTimer: number;
 }
 
@@ -393,6 +395,7 @@ export function buildWeaponRig(
   let scopeObjective: THREE.Object3D | null = null;
   let scopeLensMat: THREE.MeshBasicMaterial | null = null;
   let cylinderGroup: THREE.Group | null = null;
+  let barrelSpinGroup: THREE.Group | null = null;
   let laserModule: THREE.Group;
   let magRingRotX = Math.PI / 2;
 
@@ -550,6 +553,7 @@ export function buildWeaponRig(
       root,
       slideGroup,
       cylinderGroup: null,
+      barrelSpinGroup: null,
       slideBaseZ: 0,
       muzzlePoint: dummyMuzzle,
       baseMuzzleZ: meleeTip.position.z,
@@ -579,6 +583,7 @@ export function buildWeaponRig(
       recoilKick: 0,
       slideKick: 0,
       jabKick: 0,
+      spinSpeed: 0,
       flashTimer: 0,
     };
   }
@@ -889,6 +894,96 @@ export function buildWeaponRig(
 
     magAnchor.position.set(0, -0.068, -0.088);
     magWellPoint.position.set(0, -0.118, -0.088);
+  } else if (weaponId === 'minigun') {
+    // Rotary 6-Barrel Minigun: heavy drive housing, carry handle, side feed chute, spinning barrels
+    addBox(root, 0.038, 0.098, 0.048, mats.darkFrame, 0, -0.052, 0.052, track, 0.16);
+    // Heavy rotary breech housing & rear spade bumper
+    addBox(root, 0.105, 0.11, 0.24, mats.darkFrame, 0, 0.025, -0.02, track);
+    addBox(root, 0.082, 0.09, 0.065, mats.gunmetal, 0, 0.025, 0.125, track);
+    // Side electric drive motor cylinder
+    const motor = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.032, 0.032, 0.15, 8)),
+      mats.olive,
+    );
+    motor.rotation.x = Math.PI / 2;
+    motor.position.set(-0.066, 0.064, -0.01);
+    root.add(motor);
+    // Ammo feed chute collar on underside
+    addBox(root, 0.062, 0.042, 0.092, mats.olive, 0, -0.04, -0.085, track);
+    // Top carry handle / rail loop
+    addBox(root, 0.022, 0.038, 0.018, mats.steel, 0, 0.098, 0.035, track);
+    addBox(root, 0.022, 0.038, 0.018, mats.steel, 0, 0.098, -0.115, track);
+    addBox(root, 0.028, 0.018, 0.17, mats.darkFrame, 0, 0.118, -0.04, track);
+    // Front barrel shroud collar
+    const shroud = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.056, 0.058, 0.06, 10)),
+      mats.gunmetal,
+    );
+    shroud.rotation.x = Math.PI / 2;
+    shroud.position.set(0, 0.025, -0.16);
+    root.add(shroud);
+
+    // Spinning 6-barrel cluster (aligned along -Z axis at y = 0.025)
+    barrelSpinGroup = new THREE.Group();
+    barrelSpinGroup.position.set(0, 0.025, 0);
+    root.add(barrelSpinGroup);
+
+    const barrelCount = 6;
+    const barrelRingR = 0.032;
+    const barrelGeo = track(new THREE.CylinderGeometry(0.0085, 0.0085, 0.42, 6));
+    const extTubeGeo = track(new THREE.CylinderGeometry(0.01, 0.0095, 0.145, 6));
+    for (let i = 0; i < barrelCount; i++) {
+      const a = (i / barrelCount) * Math.PI * 2;
+      const bx = Math.cos(a) * barrelRingR;
+      const by = Math.sin(a) * barrelRingR;
+      const b = new THREE.Mesh(barrelGeo, mats.steel);
+      b.rotation.x = Math.PI / 2;
+      b.position.set(bx, by, -0.36);
+      barrelSpinGroup.add(b);
+
+      // Extended barrel attachment lengthens ALL 6 minigun barrels & spins with them!
+      const extB = new THREE.Mesh(extTubeGeo, mats.darkFrame);
+      extB.rotation.x = Math.PI / 2;
+      extB.position.set(bx, by, -0.642);
+      extBarrelGroup.add(extB);
+    }
+    // Two perforated barrel spacer rings + center spindle
+    const spacerGeo = track(new THREE.CylinderGeometry(0.048, 0.048, 0.018, 10));
+    const midSpacer = new THREE.Mesh(spacerGeo, mats.darkFrame);
+    midSpacer.rotation.x = Math.PI / 2;
+    midSpacer.position.set(0, 0, -0.34);
+    const tipSpacer = new THREE.Mesh(spacerGeo, mats.darkFrame);
+    tipSpacer.rotation.x = Math.PI / 2;
+    tipSpacer.position.set(0, 0, -0.545);
+    const extTipSpacer = new THREE.Mesh(spacerGeo, mats.gunmetal);
+    extTipSpacer.rotation.x = Math.PI / 2;
+    extTipSpacer.position.set(0, 0, -0.695);
+    extBarrelGroup.add(extTipSpacer);
+    const spindle = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.014, 0.014, 0.42, 6)),
+      mats.darkFrame,
+    );
+    spindle.rotation.x = Math.PI / 2;
+    spindle.position.set(0, 0, -0.36);
+    barrelSpinGroup.add(midSpacer, tipSpacer, spindle);
+    barrelSpinGroup.add(extBarrelGroup);
+
+    slideBaseZ = -0.02;
+    slideGroup.position.set(0, 0.025, slideBaseZ);
+    root.add(slideGroup);
+
+    reflexGroup = buildReflexSight(root, mats, 0, 0.132, -0.04, track);
+    laserModule = buildLaserModule(root, mats, 0.062, 0.045, -0.145, track);
+    laserOriginY = 0.045;
+    laserOriginZ = -0.175;
+
+    muzzleY = 0.025;
+    baseMuzzleZ = -0.58;
+    extBarrelMuzzleZ = -0.725;
+    flashScale = 1.6;
+
+    magAnchor.position.set(0, -0.088, -0.085);
+    magWellPoint.position.set(0, -0.138, -0.085);
   } else if (weaponId === 'sniper') {
     // Precision Bolt-Action Sniper Rifle with long barrel & tube scope
     addBox(root, 0.032, 0.092, 0.044, mats.wood, 0, -0.045, 0.045, track, 0.2);
@@ -911,42 +1006,65 @@ export function buildWeaponRig(
     addBox(root, 0.03, 0.026, 0.018, mats.darkFrame, 0, 0.058, 0.02, track);
     addBox(root, 0.03, 0.026, 0.018, mats.darkFrame, 0, 0.058, -0.11, track);
 
-    // Closed scope tube (visible before buying the Sight attachment)
+    // Default hollow scope-shaped tube with front & rear alignment reticles (no render target!)
     hideOnSightGroup = new THREE.Group();
-    const closedTube = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.028, 0.028, 0.24, 12)),
-      mats.darkFrame,
+    const defaultTube = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.031, 0.031, 0.24, 16, 1, true)),
+      mats.scopeHollow,
     );
-    closedTube.rotation.x = Math.PI / 2;
-    closedTube.position.set(0, 0.095, -0.045);
-    hideOnSightGroup.add(closedTube);
-    const scopeLens = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.024, 0.024, 0.01, 12)),
-      mats.lensGlass,
+    defaultTube.rotation.x = Math.PI / 2;
+    defaultTube.position.set(0, 0.098, -0.045);
+    hideOnSightGroup.add(defaultTube);
+    const defaultRingGeo = track(new THREE.RingGeometry(0.0285, 0.0365, 18));
+    const defFrontBezel = new THREE.Mesh(defaultRingGeo, mats.scopeHollow);
+    defFrontBezel.position.set(0, 0.098, -0.165);
+    const defRearBezel = new THREE.Mesh(defaultRingGeo, mats.scopeHollow);
+    defRearBezel.position.set(0, 0.098, 0.075);
+    hideOnSightGroup.add(defFrontBezel, defRearBezel);
+
+    // Front reticle (small bright inner ring + fine crosshair + center tip dot)
+    const frontRetMat = track(
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, fog: false, side: THREE.DoubleSide }),
     );
-    scopeLens.rotation.x = Math.PI / 2;
-    scopeLens.position.set(0, 0.095, -0.166);
-    hideOnSightGroup.add(scopeLens);
-    const rearCap = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.026, 0.026, 0.012, 12)),
-      mats.gunmetal,
+    const frontRetRing = new THREE.Mesh(
+      track(new THREE.RingGeometry(0.0085, 0.0108, 16)),
+      frontRetMat,
     );
-    rearCap.rotation.x = Math.PI / 2;
-    rearCap.position.set(0, 0.095, 0.077);
-    hideOnSightGroup.add(rearCap);
+    frontRetRing.position.set(0, 0.098, -0.158);
+    hideOnSightGroup.add(frontRetRing);
+    addBox(hideOnSightGroup, 0.016, 0.0014, 0.0012, frontRetMat, -0.018, 0.098, -0.158, track);
+    addBox(hideOnSightGroup, 0.016, 0.0014, 0.0012, frontRetMat, 0.018, 0.098, -0.158, track);
+    addBox(hideOnSightGroup, 0.0014, 0.016, 0.0012, frontRetMat, 0, 0.116, -0.158, track);
+    addBox(hideOnSightGroup, 0.0014, 0.016, 0.0012, frontRetMat, 0, 0.08, -0.158, track);
+    addBox(hideOnSightGroup, 0.0028, 0.0028, 0.0014, mats.sightCyan, 0, 0.098, -0.158, track);
+
+    // Rear reticle (larger outer alignment ring + dark notches + crisp amber dot)
+    const rearRetMat = track(
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, fog: false, side: THREE.DoubleSide }),
+    );
+    const rearRetRing = new THREE.Mesh(
+      track(new THREE.RingGeometry(0.0175, 0.0205, 18)),
+      rearRetMat,
+    );
+    rearRetRing.position.set(0, 0.098, 0.068);
+    hideOnSightGroup.add(rearRetRing);
+    addBox(hideOnSightGroup, 0.009, 0.0018, 0.0014, rearRetMat, -0.024, 0.098, 0.068, track);
+    addBox(hideOnSightGroup, 0.009, 0.0018, 0.0014, rearRetMat, 0.024, 0.098, 0.068, track);
+    addBox(hideOnSightGroup, 0.0018, 0.009, 0.0014, rearRetMat, 0, 0.122, 0.068, track);
+    addBox(hideOnSightGroup, 0.0018, 0.009, 0.0014, rearRetMat, 0, 0.074, 0.068, track);
     root.add(hideOnSightGroup);
 
-    // Opened PiP zoomed sniper scope with live rear lens & fine crosshair (shown once Sight is bought!)
+    // Upgraded 4x Black-&-White Thermal IR Monitor Scope (shown once Sight Upgrade is bought!)
     reflexGroup = new THREE.Group();
     reflexGroup.visible = false;
     const openTube = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.034, 0.034, 0.24, 16, 1, true)),
+      track(new THREE.CylinderGeometry(0.036, 0.036, 0.24, 16, 1, true)),
       mats.scopeHollow,
     );
     openTube.rotation.x = Math.PI / 2;
     openTube.position.set(0, 0.098, -0.045);
     reflexGroup.add(openTube);
-    const ringGeo = track(new THREE.RingGeometry(0.031, 0.039, 18));
+    const ringGeo = track(new THREE.RingGeometry(0.033, 0.0415, 18));
     const frontBezel = new THREE.Mesh(ringGeo, mats.scopeHollow);
     frontBezel.position.set(0, 0.098, -0.165);
     const rearBezel = new THREE.Mesh(ringGeo, mats.scopeHollow);
@@ -958,29 +1076,29 @@ export function buildWeaponRig(
     scopeObjective.position.set(0, 0.098, -0.176);
     reflexGroup.add(scopeObjective);
 
-    // Rear circular PiP lens (receives shared 320x320 render target when holding/aiming sniper)
+    // Rear circular B&W thermal IR lens (receives shared 192x192 IR render target)
     scopeLensMat = track(
       new THREE.MeshBasicMaterial({
-        color: 0x0b1620,
+        color: 0x11151b,
         fog: false,
       }),
     );
     const rearLens = new THREE.Mesh(
-      track(new THREE.CircleGeometry(0.0315, 22)),
+      track(new THREE.CircleGeometry(0.0335, 22)),
       scopeLensMat,
     );
     rearLens.position.set(0, 0.098, 0.0715);
     reflexGroup.add(rearLens);
 
-    // Fine mil-dot crosshair + tiny glowing red center dot on top of rear lens
+    // Crisp thermal crosshair + tiny red center dot on top of rear IR monitor
     const scopeCrossMat = track(
-      new THREE.MeshBasicMaterial({ color: 0x090d14, fog: false }),
+      new THREE.MeshBasicMaterial({ color: 0x1f2937, fog: false }),
     );
     const scopeDotMat = track(
       new THREE.MeshBasicMaterial({ color: 0xff2e2e, fog: false }),
     );
-    addBox(reflexGroup, 0.06, 0.0009, 0.0008, scopeCrossMat, 0, 0.098, 0.0732, track);
-    addBox(reflexGroup, 0.0009, 0.06, 0.0008, scopeCrossMat, 0, 0.098, 0.0732, track);
+    addBox(reflexGroup, 0.064, 0.0009, 0.0008, scopeCrossMat, 0, 0.098, 0.0732, track);
+    addBox(reflexGroup, 0.0009, 0.064, 0.0008, scopeCrossMat, 0, 0.098, 0.0732, track);
     addBox(reflexGroup, 0.0028, 0.0028, 0.001, scopeDotMat, 0, 0.098, 0.0736, track);
     root.add(reflexGroup);
 
@@ -1152,6 +1270,7 @@ export function buildWeaponRig(
     root,
     slideGroup,
     cylinderGroup,
+    barrelSpinGroup,
     slideBaseZ,
     muzzlePoint,
     baseMuzzleZ,
@@ -1181,6 +1300,7 @@ export function buildWeaponRig(
     recoilKick: 0,
     slideKick: 0,
     jabKick: 0,
+    spinSpeed: 0,
     flashTimer: 0,
   };
 }

@@ -9,6 +9,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { DIFFICULTIES, DIFFICULTY_ORDER } from './game/config';
 import { createGameEngine, GameEngine } from './game/engine';
 import { buildHudSnapshot, createInitialState, HudSnapshot } from './game/state';
 
@@ -394,19 +395,49 @@ export default function App() {
       {hud.phase === 'title' && (
         <div className="absolute inset-0 z-20 flex items-center justify-center p-6 bg-[#060913]/45">
           <div className="w-full max-w-md bg-[#0b1120]/95 border border-slate-700/90 rounded-xl p-7 shadow-2xl">
-            <div className="text-xs font-medium text-amber-400 tracking-wide">
-              WebXR &amp; Desktop Survival Shooter
-            </div>
-            <h1 className="font-display text-4xl font-bold tracking-tight text-white mt-1">
+            <h1 className="font-display text-4xl font-bold tracking-tight text-white">
               NIGHT TRAIN
             </h1>
             <p className="text-sm text-slate-300 mt-2.5 leading-relaxed">
-              Defend the stalled rail cart from both sides of the dark tracks. Land 2x
-              headshots, upgrade weapons &amp; side lanterns on the 3D board, and pull
-              the throttle lever to roll into the next wave.
+              Defend your rail cart as the undead close in from the dark tracks.
+              Upgrade your gear at each stop and push toward the safe zone.
             </p>
 
-            <div className="mt-6 space-y-2.5">
+            <div className="mt-5">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-2">
+                Difficulty
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {DIFFICULTY_ORDER.map((id) => {
+                  const cfg = DIFFICULTIES[id];
+                  const selected = hud.difficulty === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => engineRef.current?.setDifficulty(id)}
+                      className={`px-2 py-2.5 rounded-lg border text-center transition-colors cursor-pointer ${
+                        selected
+                          ? id === 'nightmare'
+                            ? 'bg-red-500/20 border-red-400 text-red-100'
+                            : id === 'hard'
+                              ? 'bg-orange-500/20 border-orange-400 text-orange-100'
+                              : id === 'easy'
+                                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                                : 'bg-amber-500/20 border-amber-400 text-amber-100'
+                          : 'bg-slate-900/70 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="font-display font-bold text-sm leading-tight">
+                        {cfg.label}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-2.5">
               <button
                 type="button"
                 onClick={() => engineRef.current?.startDesktopPlay()}
@@ -428,7 +459,7 @@ export default function App() {
               >
                 <Headset className="w-4 h-4" />
                 <span>
-                  {vrSupported ? 'Enter VR (Quest 3)' : 'Enter VR (WebXR Unavailable)'}
+                  {vrSupported ? 'Enter VR (Quest 3)' : 'Enter VR (Unavailable)'}
                 </span>
               </button>
 
@@ -437,13 +468,9 @@ export default function App() {
               )}
             </div>
 
-            <div className="mt-5 pt-4 border-t border-slate-800 text-xs text-slate-400 space-y-1">
-              <div className="flex items-center gap-1.5 text-slate-300 font-medium">
-                <Crosshair className="w-3.5 h-3.5 text-amber-400" />
-                <span>Desktop Controls</span>
-              </div>
-              <div>WASD / Arrows to walk · Right-Drag, Q/E, or FPS Look to aim</div>
-              <div>Left-Click to shoot (infinite PC ammo) · E or Click on 3D Shop</div>
+            <div className="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center gap-1.5">
+              <Crosshair className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>WASD move · Click shoot · R reload · G/T throw · E shop</span>
             </div>
           </div>
         </div>

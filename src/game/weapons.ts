@@ -8,6 +8,7 @@ import {
   MagCapacity,
   THROWABLES,
   ThrowableId,
+  WEAPONS,
   WeaponId,
 } from './config';
 import {
@@ -98,11 +99,6 @@ export interface WeaponSystem {
   ) => boolean;
   getMuzzleWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
   getBayonetTipWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
-  getSpotlightHandRay: (
-    hand: HandSide,
-    outOrigin: THREE.Vector3,
-    outDir: THREE.Vector3,
-  ) => boolean;
   getActiveScopeTarget: (
     state: GameState,
     camera: THREE.Camera,
@@ -144,6 +140,7 @@ export interface WeaponSystem {
     outOrigin: THREE.Vector3,
     outDir: THREE.Vector3,
   ) => boolean;
+  setBarrelSpinLevel: (gunId: number, charge: number) => void;
   update: (dt: number, isReloading: boolean, reloadProgress: number) => void;
   dispose: () => void;
 }
@@ -202,54 +199,14 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
   rightHandMagAnchor.position.set(0, -0.008, -0.032);
   rightHandMagAnchor.rotation.set(-0.35, 0, 0);
 
-  // Held deployable visuals per VR hand (Floodlight, Light/Heavy Armor, Spikes)
+  // Held deployable visuals per VR hand (Turret, Light/Heavy Armor, Spikes)
   const buildHeldDeployableVisuals = () => {
-    const floodMat = track(new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true }));
-    const floodLensMat = track(new THREE.MeshBasicMaterial({ color: 0xfff8dc }));
-    const floodBeamMat = track(
-      new THREE.MeshBasicMaterial({
-        color: 0xfff5d6,
-        transparent: true,
-        opacity: 0.06,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
     const lightMat = track(new THREE.MeshLambertMaterial({ color: 0x64748b, flatShading: true }));
     const heavyMat = track(new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true }));
     const heavyTrimMat = track(new THREE.MeshLambertMaterial({ color: 0xf59e0b, flatShading: true }));
     const spikeMat = track(new THREE.MeshLambertMaterial({ color: 0xcbd5e1, flatShading: true }));
 
     const makeSet = (): Record<DeployableId, THREE.Group> => {
-      const spLight = new THREE.Group();
-      const body = new THREE.Mesh(
-        track(new THREE.CylinderGeometry(0.068, 0.056, 0.22, 10)),
-        floodMat,
-      );
-      body.rotation.x = Math.PI / 2;
-      const bezel = new THREE.Mesh(
-        track(new THREE.CylinderGeometry(0.078, 0.068, 0.036, 10)),
-        heavyTrimMat,
-      );
-      bezel.rotation.x = Math.PI / 2;
-      bezel.position.set(0, 0, -0.11);
-      const lens = new THREE.Mesh(
-        track(new THREE.CylinderGeometry(0.062, 0.062, 0.012, 10)),
-        floodLensMat,
-      );
-      lens.rotation.x = Math.PI / 2;
-      lens.position.set(0, 0, -0.128);
-      // Narrow tactical beam cone matched to flashlight attachment (~13.5 deg half-angle)
-      const coneLen = 10.0;
-      const cone = new THREE.Mesh(
-        track(new THREE.ConeGeometry(2.35, coneLen, 12, 1, true)),
-        floodBeamMat,
-      );
-      cone.rotation.x = Math.PI / 2;
-      cone.position.set(0, 0, -0.13 - coneLen * 0.5);
-      spLight.add(body, bezel, lens, cone);
-      spLight.visible = false;
-
       const la = new THREE.Group();
       const laPlate = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 0.18, 0.035)), lightMat);
       la.add(laPlate);
@@ -291,7 +248,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       tu.add(tuBase, tuCollar, tuArmL, tuArmR, tuRadar);
       tu.visible = false;
 
-      return { spotlight: spLight, turret: tu, lightArmor: la, heavyArmor: ha, spikes: sp };
+      return { turret: tu, lightArmor: la, heavyArmor: ha, spikes: sp };
     };
 
     const leftSet = makeSet();
@@ -302,7 +259,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     rightRoot.position.set(0, -0.015, -0.08);
     leftRoot.rotation.copy(_vrRestEuler);
     rightRoot.rotation.copy(_vrRestEuler);
-    for (const k of ['spotlight', 'turret', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+    for (const k of ['turret', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
       leftRoot.add(leftSet[k]);
       rightRoot.add(rightSet[k]);
     }
@@ -518,6 +475,22 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
   const magBaseMat = track(
     new THREE.MeshLambertMaterial({ color: 0x1b202b, flatShading: true }),
   );
+  const magBoxOliveMat = track(
+    new THREE.MeshLambertMaterial({ color: 0x4b593c, flatShading: true }),
+  );
+  const magBoxTrimMat = track(
+    new THREE.MeshLambertMaterial({ color: 0x2f3827, flatShading: true }),
+  );
+  const magBrassLinkMat = track(
+    new THREE.MeshLambertMaterial({ color: 0xd4a443, flatShading: true }),
+  );
+  const magLinkDarkMat = track(
+    new THREE.MeshLambertMaterial({ color: 0x1e242c, flatShading: true }),
+  );
+  const magBeltRoundGeo = track(new THREE.CylinderGeometry(0.0046, 0.0046, 0.028, 6));
+
+  const rackGunIds = new Set<number>();
+  const scrapGunIds = new Set<number>();
 
   const getOrCreateMagVisual = (id: number, capacity: MagCapacity): MagVisual => {
     const existing = magVisuals.get(id);
@@ -544,7 +517,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       bodyH = 0.216;
       bodyW = 0.026;
       bodyD = 0.038;
-    } else if (capacity === 50 || capacity === 100) {
+    } else if (capacity === 50 || capacity === 100 || capacity === 200) {
       bodyH = 0.082;
       bodyW = 0.026;
       bodyD = 0.036;
@@ -553,7 +526,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     const bodyCenterY = 0.044 - bodyH * 0.5;
     const body = new THREE.Mesh(
       track(new THREE.BoxGeometry(bodyW, bodyH, bodyD)),
-      magMetalMat,
+      capacity === 200 ? magBoxTrimMat : magMetalMat,
     );
     body.position.y = bodyCenterY;
     group.add(body, topBullet);
@@ -581,7 +554,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       fillTopY = 0.034;
       fillFullHeight = 0.125;
       fillZ = 0.026;
-    } else {
+    } else if (capacity === 100) {
       // 100-rd double saddle drum mag
       for (const dx of [-0.035, 0.035]) {
         const drum = new THREE.Mesh(magDoubleDrumGeo, magDrumMat);
@@ -598,6 +571,52 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       fillTopY = 0.034;
       fillFullHeight = 0.12;
       fillZ = 0.024;
+    } else {
+      // 200-rd LMG belt-fed ammo box/pouch with linked brass belt strip
+      const pouch = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.112, 0.098, 0.082)),
+        magBoxOliveMat,
+      );
+      pouch.position.set(0, -0.082, 0);
+      const pouchBottom = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.12, 0.018, 0.09)),
+        magBoxTrimMat,
+      );
+      pouchBottom.position.set(0, -0.132, 0);
+      const lidLip = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.118, 0.016, 0.088)),
+        magBoxTrimMat,
+      );
+      lidLip.position.set(0, -0.033, 0);
+      const latchFront = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.026, 0.034, 0.01)),
+        magBrassLinkMat,
+      );
+      latchFront.position.set(0, -0.056, 0.044);
+      const strap = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.122, 0.014, 0.02)),
+        magLinkDarkMat,
+      );
+      strap.position.set(0, -0.088, 0.036);
+      group.add(pouch, pouchBottom, lidLip, latchFront, strap);
+
+      // Visible draped linked ammo belt curving out the right side up toward the feed tray
+      for (let i = 0; i < 6; i++) {
+        const t = i / 5;
+        const round = new THREE.Mesh(magBeltRoundGeo, magBrassLinkMat);
+        round.rotation.x = Math.PI / 2;
+        round.position.set(
+          0.062 - Math.sin(t * Math.PI * 0.6) * 0.042,
+          -0.035 + t * 0.072,
+          0.008 + Math.sin(t * Math.PI) * 0.014,
+        );
+        round.rotation.z = -0.35 + t * 0.65;
+        group.add(round);
+      }
+
+      fillTopY = 0.03;
+      fillFullHeight = 0.145;
+      fillZ = 0.047;
     }
 
     const fillMat = track(new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
@@ -836,20 +855,6 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       return true;
     },
 
-    getSpotlightHandRay(
-      hand: HandSide,
-      outOrigin: THREE.Vector3,
-      outDir: THREE.Vector3,
-    ): boolean {
-      const node = heldDeployVisuals[hand].root;
-      if (!node.parent) return false;
-      node.updateWorldMatrix(true, false);
-      outOrigin.setFromMatrixPosition(node.matrixWorld);
-      _rotMat.extractRotation(node.matrixWorld);
-      outDir.set(0, 0, -1).applyMatrix4(_rotMat).normalize();
-      return true;
-    },
-
     getThrowableHandRay(
       hand: HandSide,
       outOrigin: THREE.Vector3,
@@ -1076,13 +1081,14 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       for (const gun of state.guns) {
         const rig = getOrCreateGunRig(gun);
         const sightOnly = gun.weaponId === 'revolver';
+        const noBayonet = Boolean(WEAPONS[gun.weaponId].noBayonet);
         rig.reflexGroup.visible = gun.hasReflex;
         if (rig.hideOnSightGroup) {
           rig.hideOnSightGroup.visible = !gun.hasReflex;
         }
         rig.laserModule.visible = !sightOnly && gun.hasLaser;
         rig.flashlightGroup.visible = !sightOnly && gun.hasFlashlight;
-        rig.bayonetGroup.visible = !sightOnly && gun.hasBayonet;
+        rig.bayonetGroup.visible = !sightOnly && !noBayonet && gun.hasBayonet;
         rig.bayonetGroup.position.z =
           !sightOnly && gun.hasExtendedBarrel
             ? rig.bayonetBaseZ - 0.08
@@ -1205,6 +1211,8 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       let rightHasGun = false;
       const gunMagAnchors = new Map<number, THREE.Object3D>();
 
+      rackGunIds.clear();
+      scrapGunIds.clear();
       for (const gun of state.guns) {
         const rig = getOrCreateGunRig(gun);
         rig.root.visible = true;
@@ -1223,8 +1231,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           targetParent = holsterSlots[1].anchor;
         } else if (gun.location === 'scrap') {
           targetParent = scrapAnchor;
+          scrapGunIds.add(gun.id);
         } else if (isRackLocation(gun.location)) {
           targetParent = rackAnchors[gun.location];
+          rackGunIds.add(gun.id);
         } else if (isTurretLocation(gun.location)) {
           const pid = gun.location.slice(7) as PedestalId;
           targetParent = turretMounts[pid];
@@ -1239,9 +1249,9 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
             rig.root.position.set(0, 0.0, 0.02);
             rig.root.rotation.set(0, 0, Math.PI / 2);
           } else if (isRackLocation(gun.location)) {
-            // Barrel points UP leaning slightly back against the rack rail; mag well faces forward (-Z) for direct VR removal
+            // Barrel points UP leaning slightly back against the rack rail (+Z); bottom/mag faces front (-Z)
             rig.root.position.set(0, 0.02, 0.01);
-            rig.root.rotation.set(Math.PI / 2 + 0.12, 0, 0);
+            rig.root.rotation.set(Math.PI / 2 - 0.12, 0, 0);
           } else {
             rig.root.position.set(0, 0, 0);
             rig.root.rotation.set(0, 0, 0);
@@ -1253,7 +1263,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       for (const h of ['hand-left', 'hand-right'] as const) {
         const heldDep = state.heldDeployables[h];
         const v = heldDeployVisuals[h];
-        for (const k of ['spotlight', 'turret', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
+        for (const k of ['turret', 'lightArmor', 'heavyArmor', 'spikes'] as const) {
           v.meshes[k].visible = heldDep === k;
         }
       }
@@ -1350,6 +1360,12 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       }
     },
 
+    setBarrelSpinLevel(gunId: number, charge: number) {
+      const rig = gunRigs.get(gunId);
+      if (!rig) return;
+      rig.spinSpeed = Math.max(0, Math.min(1, charge)) * 26.0;
+    },
+
     update(dt: number, isReloading: boolean, reloadProgress: number) {
       const reloadTilt = isReloading ? Math.sin(reloadProgress * Math.PI) : 0;
 
@@ -1382,6 +1398,9 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         rig.slideKick = THREE.MathUtils.damp(rig.slideKick, 0, 22, dt);
         rig.jabKick = THREE.MathUtils.damp(rig.jabKick, 0, 14, dt);
         rig.slideGroup.position.z = rig.slideBaseZ + rig.slideKick;
+        if (rig.barrelSpinGroup && rig.spinSpeed > 0.01) {
+          rig.barrelSpinGroup.rotation.z += rig.spinSpeed * dt;
+        }
 
         if (mode === 'desktop' && id === activeDesktopGunId && rig.root.parent === desktopCameraRef) {
           rig.root.position.set(
@@ -1407,6 +1426,13 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
             -0.03 + rig.recoilKick * 0.02 - rig.jabKick * 0.12,
           );
           rig.root.rotation.set(-0.22 + rig.recoilKick * 0.2, 0, 0);
+        } else if (rackGunIds.has(id)) {
+          // Keep racked guns pointing straight UP leaning slightly back (+Z); mag well faces front (-Z)
+          rig.root.position.set(0, 0.02, 0.01);
+          rig.root.rotation.set(Math.PI / 2 - 0.12, 0, 0);
+        } else if (scrapGunIds.has(id)) {
+          rig.root.position.set(0, 0.0, 0.02);
+          rig.root.rotation.set(0, 0, Math.PI / 2);
         } else {
           rig.root.position.set(0, 0, rig.recoilKick * 0.026);
           rig.root.rotation.set(0, 0, 0);

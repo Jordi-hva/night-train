@@ -8,6 +8,7 @@ import {
   CITY_SAFE_ZONE_KM,
   COLORS,
   DEPLOYABLES,
+  DISPLAY_KM_PER_WAVE,
   FOG_UNIFORMS,
   MAG_TIERS,
   STATION_STALL_ITEMS,
@@ -103,11 +104,6 @@ export interface WorldController {
     state: GameState,
     hoveredSide: CartDefenseSide | null,
   ) => void;
-  getPedestalBeamWorld: (
-    id: PedestalId,
-    outOrigin: THREE.Vector3,
-    outDir: THREE.Vector3,
-  ) => void;
   showGameOverPanel: (state: GameState, camera: THREE.Camera) => void;
   hideGameOverPanel: () => void;
   getGameOverInteractables: () => THREE.Object3D[];
@@ -126,6 +122,9 @@ export interface WorldController {
   setHoveredInteractable: (obj: THREE.Object3D | null) => void;
   getInteractPrompt: (obj: THREE.Object3D | null, state: GameState) => string | null;
   refreshShopBoard: (state: GameState) => void;
+  syncObstacles: (state: GameState) => void;
+  getTruckEngineLevel: () => number;
+  setThermalMode: (enabled: boolean) => void;
   dispose: () => void;
   fogColor: THREE.Color;
   hemiLightColor: THREE.Color;
@@ -514,6 +513,69 @@ export function createWorld(scene: THREE.Scene): WorldController {
     });
   }
 
+  // Low-poly wasteland shrubs (2 clustered puffs per shrub via shared InstancedMesh)
+  const shrubCount = 60;
+  const shrubGeo = trackDisposable(new THREE.DodecahedronGeometry(0.54, 0));
+  const shrubMat = makeLambert(0x16261d);
+  const shrubInstanced = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubCount * 2);
+  shrubInstanced.frustumCulled = false;
+  scene.add(shrubInstanced);
+
+  const shrubEntries: ScrollEntry[] = [];
+  for (let i = 0; i < shrubCount; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const x = side * (6.2 + ((i * 11) % 17));
+    const z = -HALF_SPAN + ((i + 0.72) / shrubCount) * SCROLL_SPAN;
+    const s = 0.75 + ((i * 5) % 6) * 0.12;
+    shrubEntries.push({
+      x,
+      y: 0,
+      z,
+      scaleX: s * 1.15,
+      scaleY: s * 0.72,
+      scaleZ: s,
+      rotY: (i * 1.7) % (Math.PI * 2),
+    });
+  }
+
+  // Low-poly abandoned car wrecks (3 instanced meshes = 3 draw calls total!)
+  const wreckCount = 12;
+  const wreckBodyGeo = trackDisposable(new THREE.BoxGeometry(1.72, 0.56, 3.65));
+  const wreckBodyMat = makeLambert(0x3f4650);
+  const wreckBodyInstanced = new THREE.InstancedMesh(wreckBodyGeo, wreckBodyMat, wreckCount);
+  wreckBodyInstanced.frustumCulled = false;
+  scene.add(wreckBodyInstanced);
+
+  const wreckCabinGeo = trackDisposable(new THREE.BoxGeometry(1.48, 0.46, 1.72));
+  const wreckCabinMat = makeLambert(0x252b34);
+  const wreckCabinInstanced = new THREE.InstancedMesh(wreckCabinGeo, wreckCabinMat, wreckCount);
+  wreckCabinInstanced.frustumCulled = false;
+  scene.add(wreckCabinInstanced);
+
+  const wreckAxleGeo = trackDisposable(new THREE.BoxGeometry(1.92, 0.42, 0.54));
+  const wreckAxleMat = makeLambert(0x16191f);
+  const wreckAxleInstanced = new THREE.InstancedMesh(wreckAxleGeo, wreckAxleMat, wreckCount * 2);
+  wreckAxleInstanced.frustumCulled = false;
+  scene.add(wreckAxleInstanced);
+
+  const wreckEntries: ScrollEntry[] = [];
+  for (let i = 0; i < wreckCount; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    // Keep strictly outside the track bed and trader truck lane (|x| >= 9.0)
+    const x = side * (9.2 + ((i * 13) % 15));
+    const z = -HALF_SPAN + ((i + 0.5) / wreckCount) * SCROLL_SPAN;
+    const rotY = ((i * 0.93) % 1.4) - 0.7 + (i % 3 === 0 ? Math.PI * 0.35 : 0);
+    wreckEntries.push({
+      x,
+      y: 0,
+      z,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      rotY,
+    });
+  }
+
   const syncScrollInstances = () => {
     for (let i = 0; i < tieEntries.length; i++) {
       const e = tieEntries[i];
@@ -554,6 +616,54 @@ export function createWorld(scene: THREE.Scene): WorldController {
     }
     trunkInstanced.instanceMatrix.needsUpdate = true;
     crownInstanced.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < shrubEntries.length; i++) {
+      const e = shrubEntries[i];
+      _dummy.position.set(e.x, 0.34 * e.scaleY, e.z);
+      _dummy.rotation.set(0.2, e.rotY, 0.12);
+      _dummy.scale.set(e.scaleX, e.scaleY, e.scaleZ);
+      _dummy.updateMatrix();
+      shrubInstanced.setMatrixAt(i * 2, _dummy.matrix);
+
+      const ox = Math.cos(e.rotY) * 0.38 * e.scaleZ;
+      const oz = Math.sin(e.rotY) * 0.38 * e.scaleZ;
+      _dummy.position.set(e.x + ox, 0.25 * e.scaleY, e.z + oz);
+      _dummy.rotation.set(-0.15, e.rotY + 1.1, 0.25);
+      _dummy.scale.set(e.scaleX * 0.72, e.scaleY * 0.76, e.scaleZ * 0.74);
+      _dummy.updateMatrix();
+      shrubInstanced.setMatrixAt(i * 2 + 1, _dummy.matrix);
+    }
+    shrubInstanced.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < wreckEntries.length; i++) {
+      const e = wreckEntries[i];
+      const cosR = Math.cos(e.rotY);
+      const sinR = Math.sin(e.rotY);
+
+      _dummy.position.set(e.x, 0.52, e.z);
+      _dummy.rotation.set(0, e.rotY, (i % 2 === 0 ? 1 : -1) * 0.035);
+      _dummy.scale.set(1, 1, 1);
+      _dummy.updateMatrix();
+      wreckBodyInstanced.setMatrixAt(i, _dummy.matrix);
+
+      // Cabin slightly rearward on chassis
+      _dummy.position.set(e.x - sinR * 0.18, 0.98, e.z - cosR * 0.18);
+      _dummy.rotation.set(0, e.rotY, (i % 2 === 0 ? 1 : -1) * 0.035);
+      _dummy.updateMatrix();
+      wreckCabinInstanced.setMatrixAt(i, _dummy.matrix);
+
+      // Front and rear wheel axles
+      for (let a = 0; a < 2; a++) {
+        const off = a === 0 ? 1.12 : -1.12;
+        _dummy.position.set(e.x + sinR * off, 0.21, e.z + cosR * off);
+        _dummy.rotation.set(0, e.rotY, 0);
+        _dummy.updateMatrix();
+        wreckAxleInstanced.setMatrixAt(i * 2 + a, _dummy.matrix);
+      }
+    }
+    wreckBodyInstanced.instanceMatrix.needsUpdate = true;
+    wreckCabinInstanced.instanceMatrix.needsUpdate = true;
+    wreckAxleInstanced.instanceMatrix.needsUpdate = true;
   };
   syncScrollInstances();
 
@@ -1506,27 +1616,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const equipPedHeight = CART_CONFIG.railHeight + 0.16; // slightly taller than railing
   const equipPedGeo = trackDisposable(new THREE.BoxGeometry(0.24, equipPedHeight, 0.24));
   const equipCapGeo = trackDisposable(new THREE.BoxGeometry(0.3, 0.05, 0.3));
-  const spotDrumGeo = trackDisposable(new THREE.CylinderGeometry(0.11, 0.09, 0.28, 12));
-  const spotBezelGeo = trackDisposable(new THREE.CylinderGeometry(0.13, 0.11, 0.055, 12));
-  const spotLensGeo = trackDisposable(new THREE.CylinderGeometry(0.105, 0.105, 0.014, 12));
-  const spotLensMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0xfefce8 }));
-  // Narrow spotlight cone matched to flashlight attachment (~13.5 deg half-angle)
-  const spotConeLen = 14.0;
-  const spotConeGeo = trackDisposable(
-    new THREE.ConeGeometry(3.35, spotConeLen, 14, 1, true),
-  );
-  const spotConeMat = trackDisposable(
-    new THREE.MeshBasicMaterial({
-      color: 0xfff8dc,
-      transparent: true,
-      opacity: 0.075,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
   const radarDishMat = makeLambert(0x94a3b8);
-  const radarTipMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
   const turretTipMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0xf97316 }));
   const turretAccentMat = makeLambert(0xd97706);
   const turretHitMat = trackDisposable(
@@ -1545,11 +1635,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
     anchor: THREE.Object3D;
     ring: THREE.Mesh;
     ringMat: THREE.MeshBasicMaterial;
-    turretGroup: THREE.Group;
-    yawPivot: THREE.Group;
-    pitchPivot: THREE.Group;
-    radarPivot: THREE.Group;
-    beamOrigin: THREE.Object3D;
     autoTurretGroup: THREE.Group;
     autoYawPivot: THREE.Group;
     autoPitchPivot: THREE.Group;
@@ -1557,9 +1642,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
     gunMount: THREE.Object3D;
     turretHitMesh: THREE.Mesh;
     baseYaw: number;
-    currentYaw: number;
-    currentPitch: number;
-    scanPhase: number;
   }
 
   const buildPedestal = (
@@ -1598,101 +1680,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
     ring.visible = false;
     base.add(ring);
 
-    const turretGroup = new THREE.Group();
-    turretGroup.position.set(0, equipPedHeight + 0.05, 0);
-    turretGroup.visible = false;
-    base.add(turretGroup);
-
-    // Base swivel ring
-    const baseRing = new THREE.Mesh(
-      trackDisposable(new THREE.CylinderGeometry(0.11, 0.13, 0.05, 10)),
-      trimMat,
-    );
-    baseRing.position.y = 0.025;
-    turretGroup.add(baseRing);
-
-    const yawPivot = new THREE.Group();
-    yawPivot.position.y = 0.16;
-    yawPivot.rotation.y = baseYaw;
-    turretGroup.add(yawPivot);
-
-    // Twin yoke arms holding the spotlight drum
-    const yokeArmGeo = trackDisposable(new THREE.BoxGeometry(0.035, 0.22, 0.06));
-    const yokeBase = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.28, 0.04, 0.08)),
-      railBarMat,
-    );
-    yokeBase.position.y = -0.1;
-    yawPivot.add(yokeBase);
-    for (const sx of [-0.125, 0.125]) {
-      const arm = new THREE.Mesh(yokeArmGeo, railBarMat);
-      arm.position.set(sx, 0.0, 0);
-      yawPivot.add(arm);
-    }
-
-    // Articulated pitch pivot (local forward = -Z)
-    const pitchPivot = new THREE.Group();
-    yawPivot.add(pitchPivot);
-
-    const drum = new THREE.Mesh(spotDrumGeo, trimMat);
-    drum.rotation.x = Math.PI / 2;
-    pitchPivot.add(drum);
-
-    const bezel = new THREE.Mesh(spotBezelGeo, brassMat);
-    bezel.rotation.x = Math.PI / 2;
-    bezel.position.z = -0.145;
-    pitchPivot.add(bezel);
-
-    const lens = new THREE.Mesh(spotLensGeo, spotLensMat);
-    lens.rotation.x = Math.PI / 2;
-    lens.position.z = -0.172;
-    pitchPivot.add(lens);
-
-    const beamOrigin = new THREE.Object3D();
-    beamOrigin.position.set(0, 0, -0.18);
-    pitchPivot.add(beamOrigin);
-
-    const cone = new THREE.Mesh(spotConeGeo, spotConeMat);
-    cone.rotation.x = Math.PI / 2;
-    cone.position.z = -0.18 - spotConeLen * 0.5;
-    pitchPivot.add(cone);
-
-    // Fun spinning radar dish mounted above the turret yoke
-    const radarMast = new THREE.Mesh(
-      trackDisposable(new THREE.CylinderGeometry(0.015, 0.02, 0.12, 6)),
-      railBarMat,
-    );
-    radarMast.position.set(0, 0.17, 0.06);
-    yawPivot.add(radarMast);
-
-    const radarPivot = new THREE.Group();
-    radarPivot.position.set(0, 0.24, 0.06);
-    yawPivot.add(radarPivot);
-
-    const dishBar = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.24, 0.045, 0.025)),
-      radarDishMat,
-    );
-    radarPivot.add(dishBar);
-    const dishWingL = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.05, 0.05, 0.04)),
-      radarDishMat,
-    );
-    dishWingL.position.set(-0.12, 0, -0.02);
-    dishWingL.rotation.y = 0.45;
-    const dishWingR = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.05, 0.05, 0.04)),
-      radarDishMat,
-    );
-    dishWingR.position.set(0.12, 0, -0.02);
-    dishWingR.rotation.y = -0.45;
-    const radarTip = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.025, 0.025, 0.025)),
-      radarTipMat,
-    );
-    radarTip.position.set(0, 0.04, 0);
-    radarPivot.add(dishWingL, dishWingR, radarTip);
-
     // Auto-Turret Base cradle (mounts any eligible firearm UPSIDE DOWN so its magwell sticks straight up)
     const autoTurretGroup = new THREE.Group();
     autoTurretGroup.position.set(0, equipPedHeight + 0.05, 0);
@@ -1710,7 +1697,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       trackDisposable(new THREE.CylinderGeometry(0.125, 0.125, 0.02, 10)),
       turretAccentMat,
     );
-    autoCollar.position.y = 0.065;
+    autoCollar.position.y = 0.068;
     autoTurretGroup.add(autoCollar);
 
     const autoYawPivot = new THREE.Group();
@@ -1760,7 +1747,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     gunMount.rotation.set(0, 0, Math.PI);
     autoPitchPivot.add(gunMount);
 
-    // Rear-offset spinning radar dish (clears tall 30/50/100-rd mags sticking straight up)
+    // Rear-offset spinning radar dish (clears tall 30/50/100/200-rd mags sticking straight up)
     const autoRadarMast = new THREE.Mesh(
       trackDisposable(new THREE.CylinderGeometry(0.014, 0.018, 0.18, 6)),
       railBarMat,
@@ -1797,11 +1784,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
       anchor,
       ring,
       ringMat,
-      turretGroup,
-      yawPivot,
-      pitchPivot,
-      radarPivot,
-      beamOrigin,
       autoTurretGroup,
       autoYawPivot,
       autoPitchPivot,
@@ -1809,9 +1791,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
       gunMount,
       turretHitMesh,
       baseYaw,
-      currentYaw: baseYaw,
-      currentPitch: -0.1,
-      scanPhase: side === 'left' ? 1.1 : side === 'right' ? 2.4 : 0,
     };
   };
 
@@ -3113,6 +3092,67 @@ export function createWorld(scene: THREE.Scene): WorldController {
   safeBoardFace.position.set(0, 4.1, 0.08);
   signGantry.add(safeBoardFace);
 
+  // Reusable milestone gantry sign for Stop 10 (2.1 KM) and Stop 20 (1.1 KM)
+  const milestoneGantry = new THREE.Group();
+  milestoneGantry.position.set(0, 0, -5.6);
+  milestoneGantry.visible = false;
+  scene.add(milestoneGantry);
+  for (const sx of [-2.3, 2.3]) {
+    const mp = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.18, 4.4, 0.18)),
+      concreteDarkMat,
+    );
+    mp.position.set(sx, 2.2, 0);
+    milestoneGantry.add(mp);
+  }
+  const milestoneCanvas = document.createElement('canvas');
+  milestoneCanvas.width = 768;
+  milestoneCanvas.height = 176;
+  const milestoneCtx = milestoneCanvas.getContext('2d')!;
+  const milestoneTex = trackDisposable(new THREE.CanvasTexture(milestoneCanvas));
+  milestoneTex.colorSpace = THREE.SRGBColorSpace;
+  const milestoneBack = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(4.9, 1.16, 0.14)),
+    concreteDarkMat,
+  );
+  milestoneBack.position.set(0, 4.1, 0);
+  milestoneGantry.add(milestoneBack);
+  const milestoneFace = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(4.76, 1.04)),
+    trackDisposable(new THREE.MeshBasicMaterial({ map: milestoneTex, fog: false })),
+  );
+  milestoneFace.position.set(0, 4.1, 0.08);
+  milestoneGantry.add(milestoneFace);
+  let lastMilestoneWaveShown = 0;
+
+  const drawMilestoneSign = (waveNum: number) => {
+    const remainingKm = Math.max(
+      0,
+      CITY_SAFE_ZONE_KM - waveNum * DISPLAY_KM_PER_WAVE,
+    );
+    milestoneCtx.fillStyle = '#0f2438';
+    milestoneCtx.fillRect(0, 0, 768, 176);
+    milestoneCtx.strokeStyle = '#ef4444';
+    milestoneCtx.lineWidth = 10;
+    milestoneCtx.strokeRect(5, 5, 758, 166);
+    milestoneCtx.fillStyle = '#f8fafc';
+    milestoneCtx.font = 'bold 44px sans-serif';
+    milestoneCtx.textAlign = 'center';
+    milestoneCtx.fillText(
+      `CITY SAFE ZONE · ${remainingKm.toFixed(1)} KM  ↑`,
+      384,
+      74,
+    );
+    milestoneCtx.fillStyle = '#facc15';
+    milestoneCtx.font = 'bold 26px monospace';
+    milestoneCtx.fillText(
+      'WARNING: STRONGER ZOMBIES AHEAD (+5 BASE HP)',
+      384,
+      128,
+    );
+    milestoneTex.needsUpdate = true;
+  };
+
   // Market Stalls (stall 0 on right +X always visible; stall 1 on left -X visible for 3–4 players)
   interface StationCardSlot {
     stallIdx: number;
@@ -3396,6 +3436,13 @@ export function createWorld(scene: THREE.Scene): WorldController {
         ctx.moveTo(cx - 12, cy + 4);
         ctx.lineTo(cx - 4, cy + 12);
         ctx.stroke();
+      } else if (offer.weaponId === 'minigun') {
+        // Rotary 6-barrel minigun silhouette icon
+        ctx.fillRect(cx - 17, cy - 8, 17, 16);
+        ctx.fillRect(cx - 12, cy - 13, 10, 4);
+        ctx.fillRect(cx, cy - 6, 18, 3);
+        ctx.fillRect(cx, cy - 1, 18, 3);
+        ctx.fillRect(cx, cy + 4, 18, 3);
       } else {
         // Simple rifle silhouette icon
         ctx.fillRect(cx - 16, cy - 5, 24, 7);
@@ -3449,17 +3496,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       ctx.arc(cx + 8, cy - 11, 3.5, 0, Math.PI * 2);
       ctx.stroke();
     } else if (offer.kind === 'deployable') {
-      if (offer.deployableId === 'spotlight') {
-        // Spotlight lamp + cone icon
-        ctx.fillRect(cx - 15, cy - 6, 10, 12);
-        ctx.beginPath();
-        ctx.moveTo(cx - 5, cy - 5);
-        ctx.lineTo(cx + 17, cy - 14);
-        ctx.lineTo(cx + 17, cy + 14);
-        ctx.lineTo(cx - 5, cy + 5);
-        ctx.closePath();
-        ctx.stroke();
-      } else if (offer.deployableId === 'turret') {
+      if (offer.deployableId === 'turret') {
         // Tripod turret + barrel silhouette icon
         ctx.fillRect(cx - 8, cy - 6, 16, 8);
         ctx.fillRect(cx + 6, cy - 4, 11, 3);
@@ -4154,17 +4191,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
         }
       }
     },
-    getPedestalBeamWorld(
-      id: PedestalId,
-      outOrigin: THREE.Vector3,
-      outDir: THREE.Vector3,
-    ) {
-      const pv = pedestalVisuals[id];
-      pv.pitchPivot.updateWorldMatrix(true, false);
-      pv.beamOrigin.getWorldPosition(outOrigin);
-      pv.pitchPivot.getWorldQuaternion(_beamWorldQuat);
-      outDir.set(0, 0, -1).applyQuaternion(_beamWorldQuat).normalize();
-    },
     showGameOverPanel(state: GameState, camera: THREE.Camera) {
       lastGameOverState = state;
       camera.getWorldPosition(_goCamPos);
@@ -4265,6 +4291,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
       stationGroup.position.set(0, 0, 0);
       stationGroup.visible = true;
       stationVisible = true;
+      milestoneGantry.visible = false;
+      lastMilestoneWaveShown = 0;
       currentNightT = 0;
       lastStationKey = '';
       drawStationStalls(state);
@@ -4384,73 +4412,16 @@ export function createWorld(scene: THREE.Scene): WorldController {
         }
       }
 
-      // Sync placed Spotlights on the 3 equipment pedestals + radar spin + 35m side tracking
-      const wrapAngleDiff = (target: number, current: number) => {
-        let d = target - current;
-        while (d > Math.PI) d -= Math.PI * 2;
-        while (d < -Math.PI) d += Math.PI * 2;
-        return d;
-      };
+      // Sync Auto-Turret Base visuals strictly from host-authoritative gameState.pedestals
       for (const pid of ['front', 'left', 'right'] as const) {
         const pv = pedestalVisuals[pid];
         const pedState = state.pedestals[pid];
-
-        // Sync Auto-Turret Base visuals strictly from host-authoritative gameState.pedestals
         pv.autoTurretGroup.visible = pedState.hasTurret;
         if (pedState.hasTurret) {
           pv.autoRadarPivot.rotation.y += dt * 3.1;
           pv.autoYawPivot.rotation.y = pedState.turretYaw;
           pv.autoPitchPivot.rotation.x = pedState.turretPitch;
         }
-
-        const active = pedState.hasSpotlight;
-        pv.turretGroup.visible = active;
-        if (!active) continue;
-
-        pv.radarPivot.rotation.y += dt * 3.4;
-
-        let closestZ: (typeof state.zombies)[number] | null = null;
-        let closestDist = 35.0;
-        const turretY = deckY + equipPedHeight + 0.21;
-        for (let i = 0; i < state.zombies.length; i++) {
-          const z = state.zombies[i];
-          if (z.state === 'dying' || z.side !== pid) continue;
-          const d = Math.hypot(z.x - pv.px, z.z - pv.pz);
-          if (d < closestDist) {
-            closestDist = d;
-            closestZ = z;
-          }
-        }
-
-        let targetYaw = pv.baseYaw;
-        let targetPitch = -0.1;
-        if (closestZ) {
-          const dx = closestZ.x - pv.px;
-          const dz = closestZ.z - pv.pz;
-          const zScale = ZOMBIE_TYPES[closestZ.type].scale;
-          const dy = 1.2 * zScale - turretY;
-          targetYaw = Math.atan2(-dx, -dz);
-          targetPitch = THREE.MathUtils.clamp(
-            Math.atan2(dy, Math.max(0.1, Math.hypot(dx, dz))),
-            -0.55,
-            0.42,
-          );
-        } else {
-          pv.scanPhase += dt * 0.85;
-          targetYaw = pv.baseYaw + Math.sin(pv.scanPhase) * 0.96;
-          targetPitch = -0.1;
-        }
-
-        const yawStep = Math.min(1, dt * (closestZ ? 6.5 : 3.2));
-        pv.currentYaw += wrapAngleDiff(targetYaw, pv.currentYaw) * yawStep;
-        pv.currentPitch = THREE.MathUtils.damp(
-          pv.currentPitch,
-          targetPitch,
-          closestZ ? 6.5 : 3.2,
-          dt,
-        );
-        pv.yawPivot.rotation.y = pv.currentYaw;
-        pv.pitchPivot.rotation.x = pv.currentPitch;
       }
 
       // Sync installed Armor Plating & Rail Spikes on left / right / front
@@ -4645,6 +4616,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
 
       if (inShop) {
+        if (
+          (state.wave === 10 || state.wave === 20) &&
+          lastMilestoneWaveShown !== state.wave
+        ) {
+          lastMilestoneWaveShown = state.wave;
+          drawMilestoneSign(state.wave);
+          milestoneGantry.position.set(0, 0, -5.6);
+          milestoneGantry.visible = true;
+        }
         const gunSig = state.guns
           .map(
             (g) =>
@@ -4691,6 +4671,12 @@ export function createWorld(scene: THREE.Scene): WorldController {
             stationGroup.visible = false;
           }
         }
+        if (milestoneGantry.visible) {
+          milestoneGantry.position.z += dz;
+          if (milestoneGantry.position.z > 52) {
+            milestoneGantry.visible = false;
+          }
+        }
         const wrap = (entry: ScrollEntry) => {
           entry.z += dz;
           if (entry.z > HALF_SPAN) entry.z -= SCROLL_SPAN;
@@ -4698,6 +4684,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
         for (let i = 0; i < tieEntries.length; i++) wrap(tieEntries[i]);
         for (let i = 0; i < poleEntries.length; i++) wrap(poleEntries[i]);
         for (let i = 0; i < treeEntries.length; i++) wrap(treeEntries[i]);
+        for (let i = 0; i < shrubEntries.length; i++) wrap(shrubEntries[i]);
+        for (let i = 0; i < wreckEntries.length; i++) wrap(wreckEntries[i]);
         syncScrollInstances();
 
         const dRot = -dz / 0.24;
@@ -4722,6 +4710,97 @@ export function createWorld(scene: THREE.Scene): WorldController {
       cartGroup.position.y = driveBob;
       cartGroup.rotation.z = hitJitter;
     },
+    syncObstacles(state: GameState) {
+      const list: GameState['obstacles'] = [];
+      const addIfValid = (x: number, z: number, radius: number) => {
+        if (Math.hypot(x, z) > 56) return;
+        // Never block the rail cart footprint itself
+        if (Math.abs(x) < 3.4 && Math.abs(z) < 3.8) return;
+        list.push({ x, z, radius });
+      };
+      for (let i = 0; i < treeEntries.length; i++) {
+        const e = treeEntries[i];
+        addIfValid(e.x, e.z, 0.56 * e.scaleX);
+      }
+      for (let i = 0; i < shrubEntries.length; i++) {
+        const e = shrubEntries[i];
+        addIfValid(e.x, e.z, 0.62 * e.scaleX);
+      }
+      for (let i = 0; i < wreckEntries.length; i++) {
+        const e = wreckEntries[i];
+        const sinR = Math.sin(e.rotY);
+        const cosR = Math.cos(e.rotY);
+        // Two overlapping circles approximate the rectangular car wreck length cleanly
+        addIfValid(e.x + sinR * 0.92, e.z + cosR * 0.92, 1.12);
+        addIfValid(e.x - sinR * 0.92, e.z - cosR * 0.92, 1.12);
+      }
+      state.obstacles = list;
+    },
+    getTruckEngineLevel() {
+      if (truckAnimState === 'approaching') return 0.78;
+      if (truckAnimState === 'parkedClosed' || truckAnimState === 'opening' || truckAnimState === 'open') {
+        return 0.36;
+      }
+      if (truckAnimState === 'closing') return 0.45;
+      if (truckAnimState === 'behind') {
+        const fade = Math.max(0, 1 - Math.max(0, truckGroup.position.z) / 28);
+        return fade * 0.58;
+      }
+      return 0;
+    },
+    setThermalMode: (() => {
+      const thGround = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x16191f, fog: false }));
+      const thBallast = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x22262f, fog: false }));
+      const thRail = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x454b57, fog: false }));
+      const thTie = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x2c313b, fog: false }));
+      const thPole = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x3b414c, fog: false }));
+      const thTrunk = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x30353f, fog: false }));
+      const thCrown = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x262b34, fog: false }));
+      const thShrub = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x222730, fog: false }));
+      const thWreck = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x363c46, fog: false }));
+      const thWreckDark = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x1f242c, fog: false }));
+      let prevSkyVisible = true;
+      let active = false;
+      const swapMat = (mesh: THREE.Mesh, mat: THREE.Material) => {
+        (mesh as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material = mat;
+      };
+      return (enabled: boolean) => {
+        if (enabled === active) return;
+        active = enabled;
+        if (enabled) {
+          prevSkyVisible = skyDome.visible;
+          skyDome.visible = false;
+          swapMat(ground, thGround);
+          swapMat(ballast, thBallast);
+          swapMat(leftRail, thRail);
+          swapMat(rightRail, thRail);
+          swapMat(tieInstanced, thTie);
+          swapMat(poleInstanced, thPole);
+          swapMat(crossbarInstanced, thPole);
+          swapMat(trunkInstanced, thTrunk);
+          swapMat(crownInstanced, thCrown);
+          swapMat(shrubInstanced, thShrub);
+          swapMat(wreckBodyInstanced, thWreck);
+          swapMat(wreckCabinInstanced, thWreckDark);
+          swapMat(wreckAxleInstanced, thWreckDark);
+        } else {
+          skyDome.visible = prevSkyVisible;
+          swapMat(ground, groundMat);
+          swapMat(ballast, ballastMat);
+          swapMat(leftRail, railMat);
+          swapMat(rightRail, railMat);
+          swapMat(tieInstanced, tieMat);
+          swapMat(poleInstanced, poleMat);
+          swapMat(crossbarInstanced, poleMat);
+          swapMat(trunkInstanced, trunkMat);
+          swapMat(crownInstanced, crownMat);
+          swapMat(shrubInstanced, shrubMat);
+          swapMat(wreckBodyInstanced, wreckBodyMat);
+          swapMat(wreckCabinInstanced, wreckCabinMat);
+          swapMat(wreckAxleInstanced, wreckAxleMat);
+        }
+      };
+    })(),
     dispose() {
       for (const d of disposables) {
         d.dispose();

@@ -10,7 +10,7 @@ import {
   getWaveSpeedScale,
   getZombieVariantMultipliers,
 } from './config';
-import { GameState, ZombieData, ZombieSide } from './state';
+import { GameState, ZombieData, ZombieSide, addCashWithMultiplier } from './state';
 
 interface ZombieRig {
   root: THREE.Group;
@@ -70,6 +70,7 @@ export interface ZombieManager {
     onToxicTick?: (zombie: ZombieData, damage: number) => void,
     onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
   ) => void;
+  setThermalMode: (enabled: boolean) => void;
   clearAll: (state: GameState) => void;
   dispose: () => void;
 }
@@ -108,6 +109,14 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
     depthWrite: false,
   });
   applyDirectionalFog(iceMat);
+
+  const thermalHotMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, fog: false });
+  const thermalGearMat = new THREE.MeshBasicMaterial({ color: 0xd1d5db, fog: false });
+  const thermalSavedMats: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.Material | THREE.Material[];
+  }> = [];
+  let thermalActive = false;
 
   const rebuildHitTargets = () => {
     hitTargets.length = 0;
@@ -336,7 +345,29 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         targetZ = (Math.random() - 0.5) * (CART_CONFIG.length - 0.75);
       }
 
-      const baselineHp = getBaselineZombieHp(state.playerCount);
+      // Ensure zombie never spawns overlapping a tree, shrub, or car wreck
+      if (state.obstacles.length > 0) {
+        const zRad = 0.5 * cfg.scale;
+        for (let k = 0; k < state.obstacles.length; k++) {
+          const o = state.obstacles[k];
+          const ox = x - o.x;
+          const oz = z - o.z;
+          const minD = o.radius + zRad + 0.35;
+          const od = Math.hypot(ox, oz);
+          if (od < minD) {
+            const nx = od > 0.01 ? ox / od : 1;
+            const nz = od > 0.01 ? oz / od : 0;
+            x = o.x + nx * minD;
+            z = o.z + nz * minD;
+          }
+        }
+      }
+
+      const baselineHp = getBaselineZombieHp(
+        state.playerCount,
+        state.difficulty,
+        state.wave,
+      );
       const hp = Math.round(baselineHp * cfg.hpMultiplier * variantMult.hp);
       const speed =
         cfg.speed *
@@ -428,7 +459,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         z.deathTimer = 0.22;
         const cashEarned = z.maxHp;
         if (awardCash) {
-          state.cash += cashEarned;
+          addCashWithMultiplier(state, cashEarned);
         }
         state.kills += 1;
         if (isHeadshot) state.headshots += 1;
@@ -659,9 +690,103 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             rig.root.rotation.y =
               z.side === 'front' ? 0 : z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
           } else {
-            z.x += (dx / dist) * step;
-            z.z += (dz / dist) * step;
-            rig.root.rotation.y = Math.atan2(dx, dz);
+            let moveX = dx / dist;
+            let moveZ = dz / dist;
+
+            // Lightweight circle repulsion + tangent steering around trees, shrubs & car wrecks
+            const obstacles = state.obstacles;
+            if (obstacles.length > 0) {
+              const zRad = 0.42 * rig.scale;
+              let steerX = moveX;
+              let steerZ = moveZ;
+              let blocked = false;
+              const prefSign: 1 | -1 = z.avoidSign ?? (z.id % 2 === 0 ? 1 : -1);
+
+              for (let k = 0; k < obstacles.length; k++) {
+                const o = obstacles[k];
+                const ox = z.x - o.x;
+                const oz = z.z - o.z;
+                const minSep = o.radius + zRad;
+                const lookAhead = minSep + 1.05;
+                const dSq = ox * ox + oz * oz;
+                if (dSq >= lookAhead * lookAhead) continue;
+                const od = Math.sqrt(dSq);
+                const nx = od > 0.001 ? ox / od : 1;
+                const nz = od > 0.001 ? oz / od : 0;
+
+                // Only steer around obstacles that lie ahead or overlap
+                const intoDot = -(moveX * nx + moveZ * nz);
+                if (intoDot > 0.08 || od < minSep + 0.18) {
+                  blocked = true;
+                  const t1x = -nz;
+                  const t1z = nx;
+                  const t2x = nz;
+                  const t2z = -nx;
+                  // Choose tangent direction: prefer cart-facing side, or committed avoidSign when stuck
+                  const dot1 = t1x * moveX + t1z * moveZ;
+                  const dot2 = t2x * moveX + t2z * moveZ;
+                  const useT1 =
+                    (z.stuckTimer ?? 0) > 0.45
+                      ? prefSign > 0
+                      : dot1 >= dot2;
+                  const tx = useT1 ? t1x : t2x;
+                  const tz = useT1 ? t1z : t2z;
+
+                  const closeness = Math.max(
+                    0,
+                    Math.min(1, 1 - (od - minSep) / Math.max(0.01, lookAhead - minSep)),
+                  );
+                  const w = Math.max(0.35, closeness) * 1.45;
+                  steerX += tx * w + nx * closeness * 0.85;
+                  steerZ += tz * w + nz * closeness * 0.85;
+                }
+              }
+
+              const steerLen = Math.hypot(steerX, steerZ);
+              if (steerLen > 0.001) {
+                moveX = steerX / steerLen;
+                moveZ = steerZ / steerLen;
+              }
+
+              const prevDist = dist;
+              z.x += moveX * step;
+              z.z += moveZ * step;
+
+              // Hard depenetration so zombies never clip through solid obstacles
+              for (let k = 0; k < obstacles.length; k++) {
+                const o = obstacles[k];
+                const ox = z.x - o.x;
+                const oz = z.z - o.z;
+                const minSep = o.radius + zRad;
+                const dSq = ox * ox + oz * oz;
+                if (dSq < minSep * minSep) {
+                  const od = Math.sqrt(dSq);
+                  const nx = od > 0.001 ? ox / od : 1;
+                  const nz = od > 0.001 ? oz / od : 0;
+                  z.x = o.x + nx * minSep;
+                  z.z = o.z + nz * minSep;
+                }
+              }
+
+              // Anti-stuck timer: flip committed tangent side if progress stalls against a cluster
+              const newDist = Math.hypot(z.targetX - z.x, z.targetZ - z.z);
+              const progress = prevDist - newDist;
+              if (blocked && progress < step * 0.28) {
+                const nextStuck = (z.stuckTimer ?? 0) + dt;
+                if (nextStuck > 1.15) {
+                  z.avoidSign = prefSign > 0 ? -1 : 1;
+                  z.stuckTimer = 0.5;
+                } else {
+                  z.stuckTimer = nextStuck;
+                }
+              } else {
+                z.stuckTimer = Math.max(0, (z.stuckTimer ?? 0) - dt * 0.8);
+              }
+            } else {
+              z.x += moveX * step;
+              z.z += moveZ * step;
+            }
+            rig.root.rotation.y = Math.atan2(moveX, moveZ);
           }
 
           const bob = Math.abs(Math.sin(z.walkPhase));
@@ -757,6 +882,38 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       }
     },
 
+    setThermalMode(enabled: boolean) {
+      if (enabled === thermalActive) return;
+      thermalActive = enabled;
+      if (enabled) {
+        thermalSavedMats.length = 0;
+        rigs.forEach((rig) => {
+          rig.root.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh)) return;
+            if (obj === rig.iceBlock || obj === rig.muzzleFlash) return;
+            thermalSavedMats.push({ mesh: obj, mat: obj.material });
+            // Police/soldier vest & helmet slightly softer white so silhouettes retain crisp detail
+            if (
+              obj.material === policeVestMat ||
+              obj.material === soldierVestMat ||
+              obj.material === soldierHelmetMat ||
+              obj.material === enemyGunMat
+            ) {
+              obj.material = thermalGearMat;
+            } else {
+              obj.material = thermalHotMat;
+            }
+          });
+        });
+      } else {
+        for (let i = 0; i < thermalSavedMats.length; i++) {
+          const entry = thermalSavedMats[i];
+          entry.mesh.material = entry.mat;
+        }
+        thermalSavedMats.length = 0;
+      }
+    },
+
     clearAll(state: GameState) {
       state.zombies.length = 0;
       const ids = Array.from(rigs.keys());
@@ -787,6 +944,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       SHARED_GEO.enemyFlash.dispose();
       eyeMat.dispose();
       iceMat.dispose();
+      thermalHotMat.dispose();
+      thermalGearMat.dispose();
       policeVestMat.dispose();
       policeCapMat.dispose();
       goldBadgeMat.dispose();

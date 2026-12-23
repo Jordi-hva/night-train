@@ -7,6 +7,7 @@ export type WeaponId =
   | 'carbine'
   | 'rifle'
   | 'lmg'
+  | 'minigun'
   | 'sniper'
   | 'shotgun'
   | 'knife'
@@ -69,6 +70,9 @@ export interface WeaponConfig {
   meleeCooldown?: number;
   usesInternalCylinder?: boolean;
   onlySightAttachment?: boolean;
+  noBayonet?: boolean;
+  spinUpTime?: number;
+  spinDownTime?: number;
   stationOnly?: boolean;
   turret?: TurretWeaponStats;
 }
@@ -80,6 +84,7 @@ export const WEAPON_ORDER: WeaponId[] = [
   'carbine',
   'rifle',
   'lmg',
+  'minigun',
   'sniper',
   'shotgun',
   'knife',
@@ -164,8 +169,8 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     name: 'Burst Carbine',
     shortLabel: 'CBR',
     description: '7 DMG · 3-Rd Burst · Tight',
-    price: 175,
-    scrapRefund: 35,
+    price: 240,
+    scrapRefund: 48,
     rarity: 'rare',
     baseDamage: 7,
     headshotMultiplier: 2.0,
@@ -191,8 +196,8 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     name: 'Assault Rifle',
     shortLabel: 'AR',
     description: '8 DMG · Full Auto · Balanced',
-    price: 260,
-    scrapRefund: 45,
+    price: 380,
+    scrapRefund: 75,
     rarity: 'veryRare',
     baseDamage: 8,
     headshotMultiplier: 2.0,
@@ -216,8 +221,8 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     name: 'LMG',
     shortLabel: 'LMG',
     description: '10 DMG · Full Auto · Heavy',
-    price: 340,
-    scrapRefund: 60,
+    price: 480,
+    scrapRefund: 95,
     rarity: 'veryRare',
     baseDamage: 10,
     headshotMultiplier: 2.0,
@@ -236,13 +241,41 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
       spread: 0.052,
     },
   },
+  minigun: {
+    id: 'minigun',
+    name: 'Minigun',
+    shortLabel: 'MNG',
+    description: '13 DMG · Spin-Up · Ultra ROF',
+    price: 750,
+    scrapRefund: 165,
+    rarity: 'veryRare',
+    baseDamage: 13,
+    headshotMultiplier: 2.0,
+    fireInterval: 0.068,
+    pellets: 1,
+    spread: 0.022,
+    auto: true,
+    range: 64,
+    magSize: 10,
+    reloadTime: 1.0,
+    noBayonet: true,
+    spinUpTime: 0.58,
+    spinDownTime: 0.9,
+    turret: {
+      range: 26,
+      fireInterval: 0.09,
+      hitChance: 0.64,
+      headshotChance: 0.08,
+      spread: 0.045,
+    },
+  },
   sniper: {
     id: 'sniper',
     name: 'Sniper Rifle',
     shortLabel: 'SNP',
     description: '25 DMG · Bolt · Pinpoint',
-    price: 200,
-    scrapRefund: 40,
+    price: 310,
+    scrapRefund: 62,
     rarity: 'rare',
     baseDamage: 25,
     headshotMultiplier: 2.0,
@@ -256,8 +289,8 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     turret: {
       range: 56,
       fireInterval: 1.55,
-      hitChance: 0.94,
-      headshotChance: 0.48,
+      hitChance: 0.8,
+      headshotChance: 0.4,
       spread: 0.004,
     },
   },
@@ -341,8 +374,8 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     name: 'Broad Sword',
     shortLabel: 'SWD',
     description: '9 DMG · Med Reach · High DMG',
-    price: 180,
-    scrapRefund: 40,
+    price: 240,
+    scrapRefund: 50,
     rarity: 'rare',
     baseDamage: 9,
     headshotMultiplier: 1.44,
@@ -377,8 +410,70 @@ export interface ZombieSpawnEntry {
   sizeVariant: ZombieSizeVariant;
 }
 
-export function getBaselineZombieHp(playerCount: 1 | 2 | 3 | 4 = 1): number {
-  return 10 + (playerCount - 1) * 5;
+export type DifficultyId = 'easy' | 'normal' | 'hard' | 'nightmare';
+
+export const DIFFICULTY_ORDER: DifficultyId[] = [
+  'easy',
+  'normal',
+  'hard',
+  'nightmare',
+];
+
+export interface DifficultyConfig {
+  id: DifficultyId;
+  label: string;
+  baseZombieHp: number; // Starting 1-player baseline zombie HP
+  cashMultiplier: number; // Multiplier on zombie kill rewards
+  summary: string;
+}
+
+export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
+  easy: {
+    id: 'easy',
+    label: 'Easy',
+    baseZombieHp: 5,
+    cashMultiplier: 2.0,
+    summary: '5 HP · 200% Cash',
+  },
+  normal: {
+    id: 'normal',
+    label: 'Normal',
+    baseZombieHp: 10,
+    cashMultiplier: 1.0,
+    summary: '10 HP · 100% Cash',
+  },
+  hard: {
+    id: 'hard',
+    label: 'Hard',
+    baseZombieHp: 15,
+    cashMultiplier: 0.8,
+    summary: '15 HP · 80% Cash',
+  },
+  nightmare: {
+    id: 'nightmare',
+    label: 'Nightmare',
+    baseZombieHp: 25,
+    cashMultiplier: 0.5,
+    summary: '25 HP · 50% Cash',
+  },
+};
+
+export function getWaveMilestoneHpBonus(wave: number): number {
+  if (wave > 20) return 10;
+  if (wave > 10) return 5;
+  return 0;
+}
+
+export function getBaselineZombieHp(
+  playerCount: 1 | 2 | 3 | 4 = 1,
+  difficulty: DifficultyId = 'normal',
+  wave = 1,
+): number {
+  return (
+    DIFFICULTIES[difficulty].baseZombieHp +
+    (playerCount - 1) * 5 +
+    getWaveMilestoneHpBonus(wave)
+  );
 }
 
 export interface ZombieTypeConfig {
@@ -502,7 +597,7 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
   },
 };
 
-export type MagCapacity = 10 | 20 | 30 | 50 | 100;
+export type MagCapacity = 10 | 20 | 30 | 50 | 100 | 200;
 
 export interface MagTierConfig {
   capacity: MagCapacity;
@@ -511,18 +606,20 @@ export interface MagTierConfig {
   rarity: Rarity;
   spawnWeight: number;
   scrapRefund: number;
+  fillDurationSeconds: number;
 }
 
 export const MAG_TIERS: Record<MagCapacity, MagTierConfig> = {
-  10: { capacity: 10, label: '10 round magazine', price: 30, rarity: 'common', spawnWeight: 0, scrapRefund: 5 },
-  20: { capacity: 20, label: '20 round magazine', price: 45, rarity: 'common', spawnWeight: 20, scrapRefund: 11 },
-  30: { capacity: 30, label: '30 round magazine', price: 85, rarity: 'common', spawnWeight: 8, scrapRefund: 18 },
-  50: { capacity: 50, label: '50 round magazine', price: 175, rarity: 'veryRare', spawnWeight: 2.5, scrapRefund: 32 },
-  100: { capacity: 100, label: '100 round magazine', price: 320, rarity: 'veryRare', spawnWeight: 1.5, scrapRefund: 64 },
+  10: { capacity: 10, label: '10 round magazine', price: 30, rarity: 'common', spawnWeight: 0, scrapRefund: 5, fillDurationSeconds: 2.0 },
+  20: { capacity: 20, label: '20 round magazine', price: 45, rarity: 'common', spawnWeight: 20, scrapRefund: 11, fillDurationSeconds: 3.0 },
+  30: { capacity: 30, label: '30 round magazine', price: 85, rarity: 'common', spawnWeight: 10, scrapRefund: 18, fillDurationSeconds: 3.5 },
+  50: { capacity: 50, label: '50 round magazine', price: 210, rarity: 'veryRare', spawnWeight: 2.5, scrapRefund: 42, fillDurationSeconds: 4.0 },
+  100: { capacity: 100, label: '100 round magazine', price: 420, rarity: 'veryRare', spawnWeight: 1.5, scrapRefund: 84, fillDurationSeconds: 5.0 },
+  200: { capacity: 200, label: '200 round belt box', price: 680, rarity: 'veryRare', spawnWeight: 0.7, scrapRefund: 140, fillDurationSeconds: 6.0 },
 };
 
-// Trader only sells 20, 30, 50, and 100 round magazines (10-rd is starter-only)
-export const MAG_CAPACITIES: MagCapacity[] = [20, 30, 50, 100];
+// Trader sells 20, 30, 50, 100, and very-rare 200 round magazines (10-rd is starter-only)
+export const MAG_CAPACITIES: MagCapacity[] = [20, 30, 50, 100, 200];
 
 export type AttachmentId =
   | 'laser'
@@ -550,8 +647,8 @@ export const ATTACHMENTS: Record<AttachmentId, AttachmentConfig> = {
   },
   reflex: {
     id: 'reflex',
-    label: 'Reflex Sight',
-    description: 'Bigger optic · -35% spread',
+    label: 'Sight Upgrade',
+    description: 'Better optic · Sniper 4x IR',
     price: 95,
     rarity: 'rare',
   },
@@ -622,7 +719,7 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     label: 'Standard Ammo Box',
     shortLabel: 'STD',
     description: '500 rds · Standard rounds',
-    price: 80,
+    price: 120,
     crateRounds: 500,
     rarity: 'common',
     bulletColor: 0xa89b72,
@@ -633,10 +730,10 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'shock',
     label: 'Shock Rounds Box',
     shortLabel: 'SHK',
-    description: '200 rds · Chain stun & lift',
-    price: 130,
-    crateRounds: 200,
-    rarity: 'rare',
+    description: '250 rds · Chain stun & lift',
+    price: 120,
+    crateRounds: 250,
+    rarity: 'common',
     bulletColor: 0xfde047,
     tracerColor: 0xfef08a,
     crateColor: 0x713f12,
@@ -645,10 +742,10 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'freeze',
     label: 'Freeze Rounds Box',
     shortLabel: 'FRZ',
-    description: '200 rds · Ice block +30% shatter',
+    description: '250 rds · Ice block +30% shatter',
     price: 120,
-    crateRounds: 200,
-    rarity: 'rare',
+    crateRounds: 250,
+    rarity: 'common',
     bulletColor: 0x38bdf8,
     tracerColor: 0x7dd3fc,
     crateColor: 0x0c4a6e,
@@ -657,10 +754,10 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'explosive',
     label: 'Explosive Rounds Box',
     shortLabel: 'EXP',
-    description: '150 rds · Small blast AoE',
-    price: 160,
-    crateRounds: 150,
-    rarity: 'veryRare',
+    description: '250 rds · Small blast AoE',
+    price: 120,
+    crateRounds: 250,
+    rarity: 'common',
     bulletColor: 0xff3b30,
     tracerColor: 0xff6b57,
     crateColor: 0x7f1d1d,
@@ -669,10 +766,10 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'toxic',
     label: 'Toxic Rounds Box',
     shortLabel: 'TOX',
-    description: '200 rds · Poison DoT',
-    price: 125,
-    crateRounds: 200,
-    rarity: 'rare',
+    description: '250 rds · Poison DoT',
+    price: 120,
+    crateRounds: 250,
+    rarity: 'common',
     bulletColor: 0xa855f7,
     tracerColor: 0xd8b4fe,
     crateColor: 0x4c1d95,
@@ -681,10 +778,10 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'ap',
     label: 'AP Rounds Box',
     shortLabel: 'AP',
-    description: '200 rds · Pierces 2 · +40% Brute',
-    price: 150,
-    crateRounds: 200,
-    rarity: 'veryRare',
+    description: '250 rds · Pierces 2 · +40% Brute',
+    price: 120,
+    crateRounds: 250,
+    rarity: 'common',
     bulletColor: 0xf8fafc,
     tracerColor: 0xffffff,
     crateColor: 0x334155,
@@ -740,7 +837,7 @@ export const THROWABLES: Record<ThrowableId, ThrowableConfig> = {
     description: '10x · Huge red blast AoE',
     price: 135,
     crateCount: 10,
-    rarity: 'rare',
+    rarity: 'common',
     color: 0xff3b30,
     crateColor: 0x7f1d1d,
     radius: 6.5,
@@ -754,7 +851,7 @@ export const THROWABLES: Record<ThrowableId, ThrowableConfig> = {
     description: '10x · Wide yellow stun & zap',
     price: 130,
     crateCount: 10,
-    rarity: 'rare',
+    rarity: 'common',
     color: 0xfde047,
     crateColor: 0x713f12,
     radius: 7.0,
@@ -768,7 +865,7 @@ export const THROWABLES: Record<ThrowableId, ThrowableConfig> = {
     description: '10x · Wide ice block freeze',
     price: 120,
     crateCount: 10,
-    rarity: 'rare',
+    rarity: 'common',
     color: 0x38bdf8,
     crateColor: 0x0c4a6e,
     radius: 7.0,
@@ -782,7 +879,7 @@ export const THROWABLES: Record<ThrowableId, ThrowableConfig> = {
     description: '10x · Lingering poison cloud',
     price: 125,
     crateCount: 10,
-    rarity: 'rare',
+    rarity: 'common',
     color: 0xa855f7,
     crateColor: 0x4c1d95,
     radius: 7.5,
@@ -820,7 +917,6 @@ export const SPIKES_DAMAGE = 3;
 export const SPIKES_SELF_DAMAGE = 1;
 
 export type DeployableId =
-  | 'spotlight'
   | 'turret'
   | 'lightArmor'
   | 'heavyArmor'
@@ -835,7 +931,6 @@ export interface DeployableConfig {
 }
 
 export const DEPLOYABLE_ORDER: DeployableId[] = [
-  'spotlight',
   'turret',
   'lightArmor',
   'heavyArmor',
@@ -843,39 +938,32 @@ export const DEPLOYABLE_ORDER: DeployableId[] = [
 ];
 
 export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
-  spotlight: {
-    id: 'spotlight',
-    label: 'Spotlight',
-    description: 'Narrow 65m · Auto-tracks',
-    price: 160,
-    rarity: 'rare',
-  },
   turret: {
     id: 'turret',
     label: 'Turret Base',
     description: 'Auto-aims mounted gun',
-    price: 240,
-    rarity: 'rare',
+    price: 360,
+    rarity: 'veryRare',
   },
   lightArmor: {
     id: 'lightArmor',
     label: 'Light Armor',
     description: '100 HP · Left/Right/Front',
-    price: 90,
+    price: 100,
     rarity: 'common',
   },
   heavyArmor: {
     id: 'heavyArmor',
     label: 'Heavy Armor',
     description: '300 HP · Replaces Light',
-    price: 220,
+    price: 340,
     rarity: 'rare',
   },
   spikes: {
     id: 'spikes',
     label: 'Rail Spikes',
     description: '50 HP · 3 DMG per attack',
-    price: 75,
+    price: 85,
     rarity: 'common',
   },
 };
@@ -999,7 +1087,7 @@ export const TRADER_CONFIG = {
   scrapInteractRadius: 0.3,
   baseOfferCount: 2,
   offersPerPlayer: 2,
-  testOfferCount: 6, // Testing override; set to 0 to use 2 + 2 * playerCount
+  testOfferCount: 0, // 0 = use 2 + 2 * playerCount (4 items in single player)
 } as const;
 
 export function getTraderOfferCount(playerCount?: 1 | 2 | 3 | 4): number {
@@ -1041,7 +1129,7 @@ export const COLORS = {
   vrLaser: 0x58c4dd,
 } as const;
 
-// Extreme fog: close baseline visibility (~8-10m); unified lantern caps at Lv 2 (~22m); spotlight/flashlight cuts to 65m
+// Extreme fog: close baseline visibility (~8-10m); unified lantern caps at Lv 2 (~22m); flashlight cuts to 65m
 export const FOG_DENSITY = 0.155;
 
 export const LANTERN_FOG_SCALES = [1.0, 0.72, 0.5] as const;
@@ -1180,8 +1268,9 @@ export function getWaveHpScale(wave: number): number {
 export function getMaxSingleZombieValueForWave(
   wave: number,
   playerCount: 1 | 2 | 3 | 4 = 1,
+  difficulty: DifficultyId = 'normal',
 ): number {
-  const baseHp = getBaselineZombieHp(playerCount);
+  const baseHp = getBaselineZombieHp(playerCount, difficulty, wave);
   let maxMult = ZOMBIE_TYPES.shambler.hpMultiplier;
   if (wave >= 2) maxMult = Math.max(maxMult, ZOMBIE_TYPES.runner.hpMultiplier);
   if (wave >= 3) maxMult = Math.max(maxMult, ZOMBIE_TYPES.brute.hpMultiplier);
@@ -1195,16 +1284,17 @@ export function getMaxSingleZombieValueForWave(
       getZombieVariantMultipliers('giant').hp;
     maxMult = Math.max(maxMult, jobGiantMult);
   }
-  return Math.round(baseHp * maxMult);
+  return Math.max(1, Math.round(baseHp * maxMult * DIFFICULTIES[difficulty].cashMultiplier));
 }
 
 export function getMaxPossibleCumulativeCash(
   completedWave: number,
   playerCount: 1 | 2 | 3 | 4 = 1,
+  difficulty: DifficultyId = 'normal',
 ): number {
   let total = STARTING_CASH;
   for (let w = 1; w <= completedWave; w++) {
-    total += getWaveZombieCount(w) * getMaxSingleZombieValueForWave(w, playerCount);
+    total += getWaveZombieCount(w) * getMaxSingleZombieValueForWave(w, playerCount, difficulty);
   }
   return total;
 }
