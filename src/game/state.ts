@@ -518,6 +518,7 @@ export function resetGameState(state: GameState): void {
   state.inVR = preserveInVR;
   state.pointerLocked = preservePointerLocked;
   state.difficulty = preserveDifficulty;
+  state.cash = DIFFICULTIES[preserveDifficulty].startingCash;
 }
 
 export function getTurretLocationForPedestal(pid: PedestalId): TurretLocation {
@@ -845,13 +846,15 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     }
   }
 
-  // Weapons are more rare; owned weapons appear even less often
+  // Weapons are more rare; from wave 5+ make them slightly less rare
   const ownedWeapons = new Set(state.guns.map((g) => g.weaponId));
+  const weaponUnownedWeight = state.wave >= 5 ? 0.46 : 0.36;
+  const weaponOwnedWeight = state.wave >= 5 ? 0.12 : 0.1;
   for (const weaponId of WEAPON_ORDER) {
     if (WEAPONS[weaponId].stationOnly) continue;
     pushIfAffordable(
       { kind: 'weapon', weaponId },
-      ownedWeapons.has(weaponId) ? 0.1 : 0.36,
+      ownedWeapons.has(weaponId) ? weaponOwnedWeight : weaponUnownedWeight,
     );
   }
 
@@ -907,9 +910,9 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   }
 
   // Per-slot probabilities (no forced guarantees, no hard caps):
-  // - Ammo clips: 0.25 per slot (~1.0 avg in 4-slot single player)
+  // - Ammo clips: 0.25 per slot early, gently trimmed to 0.21 from wave 5+
   // - Ammo boxes: 0.15 per slot at wave 1 (~0.6 avg in SP), scaling up gently as waves demand more bullets
-  const magSlotChance = 0.25;
+  const magSlotChance = state.wave >= 5 ? 0.21 : 0.25;
   const ammoBoxSlotChance = Math.min(0.45, 0.15 + Math.max(0, state.wave - 1) * 0.015);
 
   while (offers.length < maxOffers) {

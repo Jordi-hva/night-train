@@ -424,6 +424,7 @@ export interface DifficultyConfig {
   label: string;
   baseZombieHp: number; // Starting 1-player baseline zombie HP
   cashMultiplier: number; // Multiplier on zombie kill rewards
+  startingCash: number; // Starting money at the train station
   summary: string;
 }
 
@@ -433,6 +434,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: 'Easy',
     baseZombieHp: 5,
     cashMultiplier: 2.0,
+    startingCash: 300,
     summary: '5 HP · 200% Cash',
   },
   normal: {
@@ -440,6 +442,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: 'Normal',
     baseZombieHp: 10,
     cashMultiplier: 1.0,
+    startingCash: 250,
     summary: '10 HP · 100% Cash',
   },
   hard: {
@@ -447,6 +450,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: 'Hard',
     baseZombieHp: 15,
     cashMultiplier: 0.8,
+    startingCash: 200,
     summary: '15 HP · 80% Cash',
   },
   nightmare: {
@@ -454,6 +458,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
     label: 'Nightmare',
     baseZombieHp: 25,
     cashMultiplier: 0.5,
+    startingCash: 150,
     summary: '25 HP · 50% Cash',
   },
 };
@@ -1057,7 +1062,7 @@ export const AMMO_BOX_CONFIG = {
   interactRadius: 0.19,
 } as const;
 
-export const STARTING_CASH = 150; // Pistol ($60) + 3 x 10-round magazines ($90)
+export const STARTING_CASH = 250; // Normal default; actual value comes from DIFFICULTIES[id].startingCash
 export const TOTAL_WAVES = 30;
 export const CITY_SAFE_ZONE_KM = 3.1;
 export const DISPLAY_KM_PER_WAVE = 0.1;
@@ -1292,7 +1297,7 @@ export function getMaxPossibleCumulativeCash(
   playerCount: 1 | 2 | 3 | 4 = 1,
   difficulty: DifficultyId = 'normal',
 ): number {
-  let total = STARTING_CASH;
+  let total = DIFFICULTIES[difficulty].startingCash;
   for (let w = 1; w <= completedWave; w++) {
     total += getWaveZombieCount(w) * getMaxSingleZombieValueForWave(w, playerCount, difficulty);
   }
