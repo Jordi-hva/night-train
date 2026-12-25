@@ -176,8 +176,8 @@ export default function App() {
               }`}
             >
               {hud.unarmedWarning
-                ? 'WARNING: No weapon equipped! Pull the red lever again to depart anyway.'
-                : 'Starting Station · Buy Starter Gear on the Right Stall · Pull Red Lever to Depart'}
+                ? 'WARNING: No weapon equipped! Press the red button again to depart anyway.'
+                : 'Starting Station · Buy Starter Gear on the Right Stall · Press Red Button to Depart'}
             </div>
           )}
 
@@ -204,7 +204,9 @@ export default function App() {
 
           {hud.phase === 'shop' && (
             <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-10 bg-[#0b1120]/90 border border-emerald-500/40 rounded-lg px-4 py-2 text-xs text-emerald-300 font-medium whitespace-nowrap">
-              Wave {hud.wave} Cleared · Trader Truck Parked · Pull Front Red Lever for Next Wave
+              {hud.hasActiveTrader
+                ? `Wave ${hud.wave} Cleared · Trader Truck Parked · Press Red Button for Next Wave`
+                : `Wave ${hud.wave} Cleared · Rest Stop · Reload & Press Red Button for Next Wave`}
             </div>
           )}
 
@@ -380,12 +382,16 @@ export default function App() {
             (hud.phase === 'station' || hud.phase === 'wave' || hud.phase === 'shop') && (
               <div className="pointer-events-none hidden md:block absolute bottom-4 left-1/2 -translate-x-1/2 z-10 text-xs text-slate-400 bg-[#0b1120]/80 border border-slate-800 rounded-md px-3 py-1.5 whitespace-nowrap">
                 {hud.phase === 'station'
-                  ? 'WASD Walk · Aim at Market Stall or Red Lever · Press E or Left-Click'
+                  ? 'WASD Walk · Aim at Market Stall or Red Button · Press E or Left-Click'
                   : hud.phase === 'shop'
-                    ? 'WASD Walk · Aim at 3D Shop Board or Red Lever · Press E or Left-Click'
-                    : hud.overdriveReady
-                      ? 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · O Overdrive'
-                      : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · Overdrive Cooling'}
+                    ? hud.hasActiveTrader
+                      ? 'WASD Walk · Aim at 3D Shop Board or Red Button · Press E or Left-Click'
+                      : 'WASD Walk · Reload & Refill · Press Red Button for Next Wave'
+                    : hud.hasOverdrive
+                      ? hud.overdriveReady
+                        ? 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · O Emergency Depart'
+                        : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · Emergency Depart Cooling'
+                      : 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot'}
               </div>
             )}
         </>

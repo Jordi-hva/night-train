@@ -20,6 +20,11 @@ export interface GameActions {
   ) => boolean;
   startNextWave: () => void;
   triggerOverdrive: () => void;
+  tryPressDepartButton?: (
+    hand: HandSide,
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+  ) => boolean;
   selectWeaponByIndex: (idx: number) => void;
   cycleAmmoType: () => void;
   cycleThrowable: () => void;
@@ -362,6 +367,13 @@ export function createInputManager(
       // Match the exact hand-attached yellow pointing line
       getControllerHandRay(controller, _origin, _dir);
       if (tryInteractFromRay(_origin, _dir, hand)) {
+        return;
+      }
+    }
+
+    if (state.phase === 'wave' && state.hasOverdrive && state.overdriveCooldownWaves === 0) {
+      getControllerHandRay(controller, _origin, _dir);
+      if (actions.tryPressDepartButton?.(hand, _origin, _dir)) {
         return;
       }
     }

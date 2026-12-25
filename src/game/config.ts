@@ -1017,7 +1017,7 @@ export const THROWABLES: Record<ThrowableId, ThrowableConfig> = {
     id: 'flare',
     label: 'Flare Box',
     shortLabel: 'FLR',
-    description: '10x · Clears huge fog area',
+    description: '10x · Clears huge fog all wave',
     price: 95,
     crateCount: 10,
     rarity: 'common',
@@ -1028,6 +1028,14 @@ export const THROWABLES: Record<ThrowableId, ThrowableConfig> = {
     duration: 20.0,
   },
 };
+
+export function getAmmoCrateCap(id: AmmoTypeId, large = false): number {
+  return AMMO_TYPES[id].crateRounds * (large ? 2 : 1);
+}
+
+export function getThrowableCrateCap(id: ThrowableId, large = false): number {
+  return THROWABLES[id].crateCount * (large ? 2 : 1);
+}
 
 export const THROWABLE_PHYSICS = {
   gravity: 12.5,
@@ -1051,6 +1059,7 @@ export type DeployableId =
   | 'attachmentRemover'
   | 'spotlightCart'
   | 'railMap'
+  | 'overdrive'
   | 'teslaCart'
   | 'artilleryCart';
 
@@ -1069,6 +1078,7 @@ export const DEPLOYABLE_ORDER: DeployableId[] = [
   'spikes',
   'attachmentRemover',
   'railMap',
+  'overdrive',
   'spotlightCart',
   'teslaCart',
   'artilleryCart',
@@ -1136,6 +1146,13 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
     label: 'Rail Map',
     description: 'Shows next 3 stops on dashboard',
     price: 180,
+    rarity: 'rare',
+  },
+  overdrive: {
+    id: 'overdrive',
+    label: 'Emergency Depart',
+    description: 'Press red button to skip wave early',
+    price: 260,
     rarity: 'rare',
   },
 };
@@ -1544,7 +1561,7 @@ export const CART_CONFIG = {
   walkHalfZ: 1.48,
   railHeight: 0.82,
   eyeHeight: 1.62,
-  maxCartHp: 200,
+  maxCartHp: 400,
   maxPlayerHp: 100,
   zombieStopX: 1.34,
   zombieStopFrontZ: -2.52,
@@ -1582,6 +1599,43 @@ export const STATION_STALL_ITEMS: StationStallItem[] = [
   { kind: 'magazine', capacity: 10 },
 ];
 
+export type TraderType = 'weapons' | 'ammo' | 'train';
+
+export const TRADER_TYPES: TraderType[] = ['weapons', 'ammo', 'train'];
+
+export const TRADER_THEMES: Record<
+  TraderType,
+  {
+    label: string;
+    shortLabel: string;
+    accentHex: string;
+    accentColor: number;
+    stripColor: number;
+  }
+> = {
+  weapons: {
+    label: 'ARMORY · WEAPONS & MODS',
+    shortLabel: 'WEAPONS',
+    accentHex: '#f97316',
+    accentColor: 0xea580c,
+    stripColor: 0xfdba74,
+  },
+  ammo: {
+    label: 'MUNITIONS · AMMO & CLIPS',
+    shortLabel: 'AMMO',
+    accentHex: '#84cc16',
+    accentColor: 0x65a30d,
+    stripColor: 0xd9f99d,
+  },
+  train: {
+    label: 'ENGINEER · TRAIN & REPAIRS',
+    shortLabel: 'TRAIN',
+    accentHex: '#38bdf8',
+    accentColor: 0x0284c7,
+    stripColor: 0x7dd3fc,
+  },
+};
+
 export const TRADER_CONFIG = {
   parkX: 2.72,
   parkZ: 0.05,
@@ -1592,9 +1646,9 @@ export const TRADER_CONFIG = {
   departCloseDuration: 0.45,
   earlySpawnRemaining: 3,
   scrapInteractRadius: 0.3,
-  baseOfferCount: 2,
+  baseOfferCount: 4,
   offersPerPlayer: 2,
-  testOfferCount: 0, // 0 = use 2 + 2 * playerCount (4 items in single player)
+  testOfferCount: 0, // 0 = use 4 + 2 * playerCount (6 in SP, 8/10/12 in 2/3/4P)
 } as const;
 
 export function getTraderOfferCount(playerCount?: 1 | 2 | 3 | 4): number {

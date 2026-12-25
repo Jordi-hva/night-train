@@ -36,6 +36,8 @@ import {
   ZOMBIE_TYPES,
   buildWaveSpawnQueue,
   canMountWeaponOnTurret,
+  getAmmoCrateCap,
+  getThrowableCrateCap,
   getWaveSpawnInterval,
   isWallLocation,
   pickZombieSpawnForWave,
@@ -96,6 +98,8 @@ import {
   isRackLocation,
   isShelfMagLocation,
   isTurretLocation,
+  advanceTraderSchedule,
+  getTraderForWave,
   resetGameState,
   rollShopOffers,
   setGunAttachment,
@@ -533,30 +537,52 @@ export function createGameEngine(
       return;
     }
     const cost = getOfferCost(gameState, offer);
-    if (gameState.cash < cost) {
-      rejectBuy();
-      return;
-    }
-
     if (offer.kind === 'repair') {
       const missing = getRepairCost(gameState);
-      if (missing <= 0) {
+      if (missing <= 0 || gameState.cash < 1) {
         rejectBuy();
         return;
       }
-      gameState.cash -= cost;
-      gameState.upgrades.repair += 1;
-      gameState.cartHp = gameState.maxCartHp;
-      for (const side of ['left', 'right', 'front'] as const) {
-        const arm = gameState.cartArmor[side];
-        if (arm.tier !== 'none' && arm.hp > 0) arm.hp = arm.maxHp;
-        const spk = gameState.cartSpikes[side];
-        if (spk.maxHp > 0 && spk.hp > 0) spk.hp = spk.maxHp;
+      // $1 repairs 1 HP, prioritizing cart hull first, then armor plates, then spikes
+      let budget = Math.min(missing, Math.floor(gameState.cash));
+      const spent = budget;
+      if (budget > 0 && gameState.cartHp < gameState.maxCartHp) {
+        const take = Math.min(budget, gameState.maxCartHp - gameState.cartHp);
+        gameState.cartHp += take;
+        budget -= take;
       }
-      gameState.soldOffers[offerIndex] = true;
+      for (const side of ['left', 'right', 'front'] as const) {
+        if (budget <= 0) break;
+        const arm = gameState.cartArmor[side];
+        if (arm.tier !== 'none' && arm.hp > 0 && arm.hp < arm.maxHp) {
+          const take = Math.min(budget, arm.maxHp - arm.hp);
+          arm.hp += take;
+          budget -= take;
+        }
+      }
+      for (const side of ['left', 'right', 'front'] as const) {
+        if (budget <= 0) break;
+        const spk = gameState.cartSpikes[side];
+        if (spk.maxHp > 0 && spk.hp > 0 && spk.hp < spk.maxHp) {
+          const take = Math.min(budget, spk.maxHp - spk.hp);
+          spk.hp += take;
+          budget -= take;
+        }
+      }
+      gameState.cash = Math.max(0, gameState.cash - spent);
+      gameState.upgrades.repair += 1;
+      // Only mark SOLD once everything is fully repaired
+      if (getRepairCost(gameState) <= 0) {
+        gameState.soldOffers[offerIndex] = true;
+      }
       audio.playCashDing();
       world.refreshShopBoard(gameState);
       emitHudNow();
+      return;
+    }
+
+    if (gameState.cash < cost) {
+      rejectBuy();
       return;
     }
 
@@ -633,7 +659,8 @@ export function createGameEngine(
     }
 
     if (offer.kind === 'ammoCrate') {
-      const rounds = AMMO_TYPES[offer.ammoType].crateRounds;
+      const isLarge = Boolean(offer.large);
+      const rounds = getAmmoCrateCap(offer.ammoType, isLarge);
       if (gameState.inVR) {
         if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
           rejectBuy();
@@ -644,10 +671,17 @@ export function createGameEngine(
           id: offer.ammoType,
           amount: rounds,
           originSlot: null,
+          ...(isLarge ? { large: true } : {}),
         };
         syncTotalsFromShelves(gameState);
       } else {
-        const leftover = addAmmoToShelves(gameState, offer.ammoType, rounds);
+        const leftover = addAmmoToShelves(
+          gameState,
+          offer.ammoType,
+          rounds,
+          -1,
+          isLarge,
+        );
         if (leftover >= rounds) {
           rejectBuy();
           return;
@@ -663,7 +697,8 @@ export function createGameEngine(
 
     if (offer.kind === 'throwableCrate') {
       const tType = offer.throwableType;
-      const count = THROWABLES[tType].crateCount;
+      const isLarge = Boolean(offer.large);
+      const count = getThrowableCrateCap(tType, isLarge);
       if (gameState.inVR) {
         if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
           rejectBuy();
@@ -674,10 +709,17 @@ export function createGameEngine(
           id: tType,
           amount: count,
           originSlot: null,
+          ...(isLarge ? { large: true } : {}),
         };
         syncTotalsFromShelves(gameState);
       } else {
-        const leftover = addThrowableToShelves(gameState, tType, count);
+        const leftover = addThrowableToShelves(
+          gameState,
+          tType,
+          count,
+          -1,
+          isLarge,
+        );
         if (leftover >= count) {
           rejectBuy();
           return;
@@ -753,6 +795,20 @@ export function createGameEngine(
           return;
         }
         gameState.hasRailMap = true;
+        gameState.cash -= cost;
+        gameState.soldOffers[offerIndex] = true;
+        audio.playCashDing();
+        audio.playMagIn();
+        world.refreshShopBoard(gameState);
+        emitHudNow();
+        return;
+      }
+      if (depId === 'overdrive') {
+        if (gameState.hasOverdrive) {
+          rejectBuy();
+          return;
+        }
+        gameState.hasOverdrive = true;
         gameState.cash -= cost;
         gameState.soldOffers[offerIndex] = true;
         audio.playCashDing();
@@ -987,15 +1043,21 @@ export function createGameEngine(
   };
 
   const startNextWave = () => {
+    if (gameState.phase === 'wave') {
+      triggerOverdrive();
+      return;
+    }
+
     if (gameState.phase === 'station') {
       if (gameState.guns.length === 0 && gameState.unarmedWarningTimer <= 0) {
         gameState.unarmedWarningTimer = 6.0;
         gameState.hoveredPrompt =
-          'WARNING: Unarmed! Pull again to depart anyway [E / Click]';
+          'WARNING: Unarmed! Press again to depart anyway [E / Click]';
         audio.playErrorBuzz();
         emitHudNow();
         return;
       }
+      world.triggerDepartButtonPress();
       clearActiveThrowables();
       gameState.stationDeparting = true;
       gameState.unarmedWarningTimer = 0;
@@ -1106,9 +1168,14 @@ export function createGameEngine(
       removerGun.location = freeHolster ?? freeRack ?? freeHand ?? 'holster-left';
     }
 
+    world.triggerDepartButtonPress();
     clearActiveThrowables();
-    world.triggerTruckDeparture();
-    audio.playTruckDepart();
+    if (gameState.truckDispatched) {
+      world.triggerTruckDeparture();
+      audio.playTruckDepart();
+    }
+    gameState.truckDispatched = false;
+    gameState.activeTraderType = null;
     gameState.phase = 'driving';
     gameState.driveTimer = 0;
     gameState.driveSpeed = 0;
@@ -1126,14 +1193,16 @@ export function createGameEngine(
 
   const triggerOverdrive = () => {
     if (gameState.phase !== 'wave') return;
-    if (gameState.overdriveCooldownWaves > 0) {
+    if (!gameState.hasOverdrive || gameState.overdriveCooldownWaves > 0) {
       audio.playErrorBuzz();
       return;
     }
+    world.triggerDepartButtonPress();
     // Skip remaining zombies (no unharvested cash earned) and skip the trader truck!
     zombies.clearAll(gameState);
     clearActiveThrowables();
     world.resetTruck();
+    gameState.activeTraderType = null;
     gameState.truckDispatched = false;
     gameState.overdriveCooldownWaves = 1;
     gameState.overdriveActiveDrive = true;
@@ -1204,8 +1273,18 @@ export function createGameEngine(
     if (box.originSlot !== null && !gameState.sideShelfSlots[box.originSlot]) {
       gameState.sideShelfSlots[box.originSlot] =
         box.kind === 'ammo'
-          ? { kind: 'ammo', id: box.id, amount: box.amount }
-          : { kind: 'throwable', id: box.id, amount: box.amount };
+          ? {
+              kind: 'ammo',
+              id: box.id,
+              amount: box.amount,
+              ...(box.large ? { large: true } : {}),
+            }
+          : {
+              kind: 'throwable',
+              id: box.id,
+              amount: box.amount,
+              ...(box.large ? { large: true } : {}),
+            };
       gameState.heldBoxes[hand] = null;
       syncTotalsFromShelves(gameState);
       audio.playHolster();
@@ -1214,8 +1293,14 @@ export function createGameEngine(
     }
     const rem =
       box.kind === 'ammo'
-        ? addAmmoToShelves(gameState, box.id, box.amount)
-        : addThrowableToShelves(gameState, box.id, box.amount);
+        ? addAmmoToShelves(gameState, box.id, box.amount, -1, Boolean(box.large))
+        : addThrowableToShelves(
+            gameState,
+            box.id,
+            box.amount,
+            -1,
+            Boolean(box.large),
+          );
     if (rem <= 0) {
       gameState.heldBoxes[hand] = null;
       audio.playHolster();
@@ -1297,7 +1382,6 @@ export function createGameEngine(
     | { kind: 'removerPad'; padIdx: number; dist: number }
     | { kind: 'attachToGun'; gunId: number; dist: number }
     | { kind: 'scrap'; dist: number }
-    | { kind: 'overdriveLever'; dist: number }
     | { kind: 'teslaLever'; dist: number }
     | { kind: 'artilleryLever'; dist: number };
 
@@ -1330,8 +1414,8 @@ export function createGameEngine(
           s.id === heldBox.id &&
           s.amount <
             (s.kind === 'ammo'
-              ? AMMO_TYPES[s.id].crateRounds
-              : THROWABLES[s.id].crateCount);
+              ? getAmmoCrateCap(s.id, s.large)
+              : getThrowableCrateCap(s.id, s.large));
         if (!canPlaceEmpty && !canMerge) continue;
         world.sideShelfAnchors[i].getWorldPosition(_slotPos);
         const d = handPos.distanceTo(_slotPos);
@@ -1348,13 +1432,6 @@ export function createGameEngine(
           if (d <= SHELF_SLOT_RADIUS * 1.35) {
             consider({ kind: 'artillerySlot', dist: d });
           }
-        }
-      }
-      if (gameState.phase === 'wave' && gameState.overdriveCooldownWaves === 0) {
-        world.leverAnchor.getWorldPosition(_leverPos);
-        const d = handPos.distanceTo(_leverPos);
-        if (d <= 0.52) {
-          consider({ kind: 'overdriveLever', dist: d });
         }
       }
       if (gameState.hasTeslaCart) {
@@ -1436,7 +1513,7 @@ export function createGameEngine(
         for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
           const s = gameState.sideShelfSlots[i];
           if (s?.kind !== 'throwable' || s.id !== heldThrow) continue;
-          if (s.amount >= THROWABLES[heldThrow].crateCount) continue;
+          if (s.amount >= getThrowableCrateCap(heldThrow, s.large)) continue;
           world.sideShelfAnchors[i].getWorldPosition(_slotPos);
           const d = handPos.distanceTo(_slotPos);
           if (d <= SHELF_SLOT_RADIUS) {
@@ -1461,13 +1538,6 @@ export function createGameEngine(
         const d = handPos.distanceTo(_slotPos);
         if (d <= BELT_CONFIG.magGrabRadius) {
           consider({ kind: 'belt', slot: b.slot, dist: d });
-        }
-      }
-      if (gameState.phase === 'wave' && gameState.overdriveCooldownWaves === 0) {
-        world.leverAnchor.getWorldPosition(_leverPos);
-        const d = handPos.distanceTo(_leverPos);
-        if (d <= 0.52) {
-          consider({ kind: 'overdriveLever', dist: d });
         }
       }
       if (gameState.hasTeslaCart) {
@@ -1753,14 +1823,7 @@ export function createGameEngine(
       }
     }
 
-    // 6. Front Dashboard Levers: Overdrive, Tesla & Artillery (grip grab in VR even while holding a gun!)
-    if (gameState.phase === 'wave' && gameState.overdriveCooldownWaves === 0) {
-      world.leverAnchor.getWorldPosition(_leverPos);
-      const d = handPos.distanceTo(_leverPos);
-      if (d <= 0.52) {
-        consider({ kind: 'overdriveLever', dist: d });
-      }
-    }
+    // 6. Front Dashboard Toggles: Tesla & Artillery (Depart button is trigger-only to prevent accidental grabs!)
     if (gameState.hasTeslaCart) {
       world.teslaLeverAnchor.getWorldPosition(_leverPos);
       const d = handPos.distanceTo(_leverPos);
@@ -1869,8 +1932,18 @@ export function createGameEngine(
         if (!slotItem && !slotMag) {
           gameState.sideShelfSlots[idx] =
             heldBox.kind === 'ammo'
-              ? { kind: 'ammo', id: heldBox.id, amount: heldBox.amount }
-              : { kind: 'throwable', id: heldBox.id, amount: heldBox.amount };
+              ? {
+                  kind: 'ammo',
+                  id: heldBox.id,
+                  amount: heldBox.amount,
+                  ...(heldBox.large ? { large: true } : {}),
+                }
+              : {
+                  kind: 'throwable',
+                  id: heldBox.id,
+                  amount: heldBox.amount,
+                  ...(heldBox.large ? { large: true } : {}),
+                };
           gameState.heldBoxes[hand] = null;
           syncTotalsFromShelves(gameState);
           audio.playHolster();
@@ -1878,8 +1951,8 @@ export function createGameEngine(
         } else if (slotItem && slotItem.kind === heldBox.kind && slotItem.id === heldBox.id) {
           const cap =
             slotItem.kind === 'ammo'
-              ? AMMO_TYPES[slotItem.id].crateRounds
-              : THROWABLES[slotItem.id].crateCount;
+              ? getAmmoCrateCap(slotItem.id, slotItem.large)
+              : getThrowableCrateCap(slotItem.id, slotItem.large);
           const space = cap - slotItem.amount;
           if (space > 0) {
             const add = Math.min(space, heldBox.amount);
@@ -1909,7 +1982,7 @@ export function createGameEngine(
 
       // 3. Holding a loose grenade -> return it to matching crate
       if (heldThrow && slotItem?.kind === 'throwable' && slotItem.id === heldThrow) {
-        const cap = THROWABLES[heldThrow].crateCount;
+        const cap = getThrowableCrateCap(heldThrow, slotItem.large);
         if (slotItem.amount < cap) {
           slotItem.amount += 1;
           gameState.heldThrowables[hand] = null;
@@ -1957,6 +2030,7 @@ export function createGameEngine(
               id: slotItem.id,
               amount: slotItem.amount,
               originSlot: idx,
+              ...(slotItem.large ? { large: true } : {}),
             };
             gameState.sideShelfSlots[idx] = null;
             syncTotalsFromShelves(gameState);
@@ -1980,6 +2054,7 @@ export function createGameEngine(
               id: slotItem.id,
               amount: slotItem.amount,
               originSlot: idx,
+              ...(slotItem.large ? { large: true } : {}),
             };
             gameState.sideShelfSlots[idx] = null;
           }
@@ -2258,11 +2333,6 @@ export function createGameEngine(
         audio.playHolster();
         dirtyHud = true;
       }
-      return;
-    }
-
-    if (target.kind === 'overdriveLever') {
-      triggerOverdrive();
       return;
     }
 
@@ -2785,10 +2855,23 @@ export function createGameEngine(
           : null;
     world.setDefenseGhosts(activeArmorOrSpikes, gameState, hoveredSide);
 
-    const handNearLever =
-      leftTarget?.kind === 'overdriveLever' ||
-      rightTarget?.kind === 'overdriveLever';
-    world.setLeverOverdriveHighlight(handNearLever);
+    let handNearDepartBtn = false;
+    if (
+      gameState.phase === 'wave' &&
+      gameState.hasOverdrive &&
+      gameState.overdriveCooldownWaves === 0
+    ) {
+      world.leverAnchor.getWorldPosition(_leverPos);
+      for (const h of ['hand-left', 'hand-right'] as const) {
+        if (weapons.getHandWorldPosition(h, _handPos)) {
+          if (_handPos.distanceTo(_leverPos) <= 0.36) {
+            handNearDepartBtn = true;
+            break;
+          }
+        }
+      }
+    }
+    world.setLeverOverdriveHighlight(handNearDepartBtn);
     world.setTeslaLeverHighlight(
       leftTarget?.kind === 'teslaLever' || rightTarget?.kind === 'teslaLever',
     );
@@ -3106,7 +3189,7 @@ export function createGameEngine(
       t.vx = 0;
       t.vy = 0;
       t.vz = 0;
-      t.timer = cfg.duration;
+      t.timer = 9999; // Persists until the current wave ends
       audio.playFlareIgnite();
     }
   };
@@ -3130,8 +3213,10 @@ export function createGameEngine(
         continue;
       }
 
-      // Active lingering toxic cloud or burning white flare
-      t.timer -= dt;
+      // Active lingering toxic cloud or burning white flare (flares persist all wave)
+      if (t.type !== 'flare') {
+        t.timer -= dt;
+      }
       if (t.type === 'toxic') {
         const cfg = THROWABLES.toxic;
         t.tickTimer -= dt;
@@ -3731,6 +3816,32 @@ export function createGameEngine(
       interactWithObject,
       startNextWave,
       triggerOverdrive,
+      tryPressDepartButton(hand, origin, direction) {
+        if (
+          !gameState.hasOverdrive ||
+          gameState.phase !== 'wave' ||
+          gameState.overdriveCooldownWaves > 0
+        ) {
+          return false;
+        }
+        const btnHitbox = world.getDepartButtonHitbox();
+        world.leverAnchor.getWorldPosition(_leverPos);
+        if (
+          weapons.getHandWorldPosition(hand, _handPos) &&
+          _handPos.distanceTo(_leverPos) <= 0.36
+        ) {
+          triggerOverdrive();
+          return true;
+        }
+        _raycaster.set(origin, direction);
+        _raycaster.far = 1.8;
+        const hits = _raycaster.intersectObject(btnHitbox, false);
+        if (hits.length > 0) {
+          triggerOverdrive();
+          return true;
+        }
+        return false;
+      },
       selectWeaponByIndex(idx) {
         const unmounted = gameState.guns.filter((g) => !isTurretLocation(g.location));
         const gun = unmounted[idx];
@@ -3852,8 +3963,22 @@ export function createGameEngine(
         if (gameState.phase === 'station' && world.isStationInteractive()) {
           return [...world.getStationInteractables(), ...turrets];
         }
-        if (gameState.phase === 'shop' && world.isShopInteractive()) {
-          return [...world.interactables, ...turrets];
+        if (gameState.phase === 'shop') {
+          const shopItems = world.isShopInteractive()
+            ? world.interactables
+            : world.interactables.filter((obj) => {
+                const act = String(obj.userData?.interactAction ?? '');
+                return !act.startsWith('offer:') && act !== 'crushScrap';
+              });
+          return [...shopItems, ...turrets];
+        }
+        if (
+          gameState.phase === 'wave' &&
+          !gameState.inVR &&
+          gameState.hasOverdrive &&
+          gameState.overdriveCooldownWaves === 0
+        ) {
+          return [world.getDepartButtonHitbox(), ...turrets];
         }
         return turrets;
       },
@@ -3888,12 +4013,17 @@ export function createGameEngine(
           }
         }
 
-        if (gameState.phase === 'shop' && world.isShopInteractive()) {
+        if (gameState.phase === 'shop') {
+          const shopOpen = world.isShopInteractive();
           const uiHits = _raycaster
             .intersectObjects(world.interactables, false)
             .filter((hit) => {
               const act = String(hit.object.userData?.interactAction ?? '');
-              return !act.startsWith('shelf:') && act !== 'artillery:slot';
+              if (act.startsWith('shelf:') || act === 'artillery:slot') return false;
+              if (!shopOpen && (act.startsWith('offer:') || act === 'crushScrap')) {
+                return false;
+              }
+              return true;
             });
           if (uiHits.length > 0) {
             return {
@@ -4169,11 +4299,17 @@ export function createGameEngine(
           const stopNow = gameState.stops[0];
           const wallLeft = Boolean(stopNow && isWallLocation(stopNow.left));
           const wallRight = Boolean(stopNow && isWallLocation(stopNow.right));
-          if (totalAlive > 0 && totalAlive <= TRADER_CONFIG.earlySpawnRemaining) {
+          const traderThisWave = getTraderForWave(gameState, gameState.wave);
+          if (
+            traderThisWave &&
+            totalAlive > 0 &&
+            totalAlive <= TRADER_CONFIG.earlySpawnRemaining
+          ) {
             let clearSide: 'left' | 'right' | null = null;
             if (rightAlive === 0 && !wallRight) clearSide = 'right';
             else if (leftAlive === 0 && !wallLeft) clearSide = 'left';
             if (clearSide) {
+              gameState.activeTraderType = traderThisWave;
               gameState.truckSide = clearSide;
               gameState.truckDispatched = true;
               world.triggerTruckArrival(clearSide, false);
@@ -4205,7 +4341,12 @@ export function createGameEngine(
         }
 
         if (gameState.zombies.length === 0) {
-          gameState.phase = 'shop';
+          // Clear wave-long flares cleanly once the wave ends
+          for (let fi = gameState.activeThrowables.length - 1; fi >= 0; fi--) {
+            if (gameState.activeThrowables[fi].type === 'flare') {
+              gameState.activeThrowables.splice(fi, 1);
+            }
+          }
           gameState.teslaOnCooldown = false;
           gameState.artilleryCooldown = 0;
           gameState.artilleryFlareQueue = 0;
@@ -4216,20 +4357,37 @@ export function createGameEngine(
               gameState.overdriveCooldownWaves - 1,
             );
           }
-          gameState.shopOffers = rollShopOffers(gameState);
-          gameState.soldOffers = gameState.shopOffers.map(() => false);
           audio.playRoundClear();
-          if (!gameState.truckDispatched) {
-            const stopNow = gameState.stops[0];
-            const wallLeft = Boolean(stopNow && isWallLocation(stopNow.left));
-            const wallRight = Boolean(stopNow && isWallLocation(stopNow.right));
-            if (wallRight && !wallLeft) gameState.truckSide = 'left';
-            else if (wallLeft && !wallRight) gameState.truckSide = 'right';
-            gameState.truckDispatched = true;
-            audio.playTruckArrive();
+
+          const traderThisWave = getTraderForWave(gameState, gameState.wave);
+          if (traderThisWave) {
+            gameState.phase = 'shop';
+            gameState.activeTraderType = traderThisWave;
+            gameState.shopOffers = rollShopOffers(gameState, traderThisWave);
+            gameState.soldOffers = gameState.shopOffers.map(() => false);
+            advanceTraderSchedule(gameState, gameState.wave);
+            if (!gameState.truckDispatched) {
+              const stopNow = gameState.stops[0];
+              const wallLeft = Boolean(stopNow && isWallLocation(stopNow.left));
+              const wallRight = Boolean(stopNow && isWallLocation(stopNow.right));
+              if (wallRight && !wallLeft) gameState.truckSide = 'left';
+              else if (wallLeft && !wallRight) gameState.truckSide = 'right';
+              gameState.truckDispatched = true;
+              audio.playTruckArrive();
+            }
+            world.openTruckShop(gameState.truckSide);
+            world.refreshShopBoard(gameState);
+          } else {
+            // Non-trader wave: pause at the stop so players can reload & refill before pressing Depart
+            gameState.phase = 'shop';
+            gameState.activeTraderType = null;
+            gameState.truckDispatched = false;
+            gameState.shopOffers = [];
+            gameState.soldOffers = [];
+            gameState.overdriveActiveDrive = false;
+            gameState.hoveredPrompt = null;
+            world.resetTruck();
           }
-          world.openTruckShop(gameState.truckSide);
-          world.refreshShopBoard(gameState);
           emitHudNow();
         }
       }
@@ -4704,7 +4862,7 @@ export function createGameEngine(
     // Update flying/lingering throwables & pack active white flares into fog-clearing uniforms
     updateActiveThrowables(dt);
     let flareIdx = 0;
-    for (let i = 0; i < gameState.activeThrowables.length && flareIdx < MAX_FOG_FLARES; i++) {
+    for (let i = gameState.activeThrowables.length - 1; i >= 0 && flareIdx < MAX_FOG_FLARES; i--) {
       const t = gameState.activeThrowables[i];
       if (t.type !== 'flare' || t.stage !== 'active') continue;
       const cfg = THROWABLES.flare;

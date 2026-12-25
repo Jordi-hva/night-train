@@ -22,8 +22,10 @@ import {
   StopPair,
   THROWABLE_ORDER,
   THROWABLES,
+  TRADER_TYPES,
   TURRET_CONFIG,
   ThrowableId,
+  TraderType,
   UPGRADES,
   UpgradeId,
   WEAPON_ORDER,
@@ -33,7 +35,9 @@ import {
   ZombieSpawnEntry,
   ZombieTypeId,
   generateStopForWave,
+  getAmmoCrateCap,
   getMaxPossibleCumulativeCash,
+  getThrowableCrateCap,
   getTraderOfferCount,
 } from './config';
 
@@ -112,18 +116,25 @@ export function getMagLocForShelfSlot(slotIdx: number): ShelfMagLocation {
 export type { AmmoTypeId, DeployableId, ThrowableId };
 
 export type SideShelfItem =
-  | { kind: 'ammo'; id: AmmoTypeId; amount: number }
-  | { kind: 'throwable'; id: ThrowableId; amount: number }
+  | { kind: 'ammo'; id: AmmoTypeId; amount: number; large?: boolean }
+  | { kind: 'throwable'; id: ThrowableId; amount: number; large?: boolean }
   | { kind: 'attachment'; id: AttachmentId };
 
 export type HeldBoxState =
-  | { kind: 'ammo'; id: AmmoTypeId; amount: number; originSlot: number | null }
+  | {
+      kind: 'ammo';
+      id: AmmoTypeId;
+      amount: number;
+      originSlot: number | null;
+      large?: boolean;
+    }
   | {
       kind: 'throwable';
       id: ThrowableId;
       amount: number;
       originSlot: number | null;
       originArtillery?: boolean;
+      large?: boolean;
     };
 
 export interface HeldAttachmentState {
@@ -210,8 +221,8 @@ export type ShopOffer =
   | { kind: 'attachment'; attachmentId: AttachmentId }
   | { kind: 'weapon'; weaponId: WeaponId }
   | { kind: 'magazine'; capacity: MagCapacity }
-  | { kind: 'ammoCrate'; ammoType: AmmoTypeId }
-  | { kind: 'throwableCrate'; throwableType: ThrowableId }
+  | { kind: 'ammoCrate'; ammoType: AmmoTypeId; large?: boolean }
+  | { kind: 'throwableCrate'; throwableType: ThrowableId; large?: boolean }
   | { kind: 'deployable'; deployableId: DeployableId };
 
 export interface ZombieData {
@@ -317,9 +328,12 @@ export interface GameState {
   artilleryFlareTimer: number;
   hasSpotlightCart: boolean;
   hasRailMap: boolean;
+  hasOverdrive: boolean;
   spotlightYaw: number;
   spotlightTargetId: number | null;
   stops: StopPair[];
+  traderSchedule: Array<{ wave: number; type: TraderType }>;
+  activeTraderType: TraderType | null;
   desktopAmmoType: AmmoTypeId;
   throwableReserve: Record<ThrowableId, number>;
   heldThrowables: Record<HandSide, ThrowableId | null>;
@@ -400,7 +414,9 @@ export interface HudSnapshot {
   inVR: boolean;
   pointerLocked: boolean;
   driveProgress: number;
+  hasOverdrive: boolean;
   overdriveReady: boolean;
+  hasActiveTrader: boolean;
   hasGun: boolean;
   usesInternalCylinder: boolean;
   unarmedWarning: boolean;
@@ -417,6 +433,60 @@ export function buildInitialStops(): StopPair[] {
     stops.push(s);
   }
   return stops;
+}
+
+export function buildInitialTraderSchedule(): Array<{
+  wave: number;
+  type: TraderType;
+}> {
+  // All 3 trader types appear once each across waves 2–5 in random order, never two on the same wave
+  const types: TraderType[] = [...TRADER_TYPES];
+  for (let i = types.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [types[i], types[j]] = [types[j], types[i]];
+  }
+  const wavePool = [2, 3, 4, 5];
+  for (let i = wavePool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [wavePool[i], wavePool[j]] = [wavePool[j], wavePool[i]];
+  }
+  return types
+    .map((type, idx) => ({ wave: wavePool[idx], type }))
+    .sort((a, b) => a.wave - b.wave);
+}
+
+export function getTraderForWave(
+  state: GameState,
+  wave: number,
+): TraderType | null {
+  const hit = state.traderSchedule.find((entry) => entry.wave === wave);
+  return hit ? hit.type : null;
+}
+
+export function advanceTraderSchedule(
+  state: GameState,
+  completedWave: number,
+): void {
+  const idx = state.traderSchedule.findIndex(
+    (entry) => entry.wave === completedWave,
+  );
+  if (idx === -1) return;
+  const [done] = state.traderSchedule.splice(idx, 1);
+  const taken = new Set(state.traderSchedule.map((e) => e.wave));
+
+  // Reschedule this trader type 4–6 waves later, picking a free wave so two traders never collide.
+  // With 3 trader types and 3 candidate waves (W+4, W+5, W+6), at least 1 slot is guaranteed free!
+  const candidates = [completedWave + 4, completedWave + 5, completedWave + 6];
+  const freeInRange = candidates.filter((w) => !taken.has(w));
+  let nextWave: number;
+  if (freeInRange.length > 0) {
+    nextWave = freeInRange[Math.floor(Math.random() * freeInRange.length)];
+  } else {
+    nextWave = completedWave + 7;
+    while (taken.has(nextWave)) nextWave += 1;
+  }
+  state.traderSchedule.push({ wave: nextWave, type: done.type });
+  state.traderSchedule.sort((a, b) => a.wave - b.wave);
 }
 
 export function advanceStopSchedule(state: GameState, nextWaveNum: number): void {
@@ -525,9 +595,12 @@ export function createInitialState(): GameState {
     artilleryFlareTimer: 0,
     hasSpotlightCart: false,
     hasRailMap: false,
+    hasOverdrive: false,
     spotlightYaw: 0,
     spotlightTargetId: null,
     stops: buildInitialStops(),
+    traderSchedule: buildInitialTraderSchedule(),
+    activeTraderType: null,
     desktopAmmoType: 'standard',
     throwableReserve: {
       frag: 0,
@@ -785,11 +858,11 @@ export function findSideShelfSlotForAmmo(
   id: AmmoTypeId,
   requireSpace = false,
 ): number {
-  const cap = AMMO_TYPES[id].crateRounds;
   for (let i = 0; i < state.sideShelfSlots.length; i++) {
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'ammo' && s.id === id && (!requireSpace || s.amount < cap)) {
-      return i;
+    if (s?.kind === 'ammo' && s.id === id) {
+      const cap = getAmmoCrateCap(id, s.large);
+      if (!requireSpace || s.amount < cap) return i;
     }
   }
   return -1;
@@ -800,11 +873,11 @@ export function findSideShelfSlotForThrowable(
   id: ThrowableId,
   requireSpace = false,
 ): number {
-  const cap = THROWABLES[id].crateCount;
   for (let i = 0; i < state.sideShelfSlots.length; i++) {
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'throwable' && s.id === id && (!requireSpace || s.amount < cap)) {
-      return i;
+    if (s?.kind === 'throwable' && s.id === id) {
+      const cap = getThrowableCrateCap(id, s.large);
+      if (!requireSpace || s.amount < cap) return i;
     }
   }
   return -1;
@@ -868,25 +941,34 @@ export function addAmmoToShelves(
   id: AmmoTypeId,
   amount: number,
   preferredSlot = -1,
+  large = false,
 ): number {
-  const cap = AMMO_TYPES[id].crateRounds;
   let rem = Math.max(0, amount);
   const tryMerge = (i: number) => {
     if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'ammo' && s.id === id && s.amount < cap) {
-      const add = Math.min(cap - s.amount, rem);
-      s.amount += add;
-      rem -= add;
+    if (s?.kind === 'ammo' && s.id === id) {
+      const cap = getAmmoCrateCap(id, s.large);
+      if (s.amount < cap) {
+        const add = Math.min(cap - s.amount, rem);
+        s.amount += add;
+        rem -= add;
+      }
     }
   };
   if (preferredSlot >= 0) tryMerge(preferredSlot);
   for (let i = 0; i < state.sideShelfSlots.length && rem > 0; i++) tryMerge(i);
+  const newCap = getAmmoCrateCap(id, large);
   while (rem > 0) {
     const free = getFirstFreeSideShelfSlot(state);
     if (free === -1) break;
-    const put = Math.min(cap, rem);
-    state.sideShelfSlots[free] = { kind: 'ammo', id, amount: put };
+    const put = Math.min(newCap, rem);
+    state.sideShelfSlots[free] = {
+      kind: 'ammo',
+      id,
+      amount: put,
+      ...(large ? { large: true } : {}),
+    };
     rem -= put;
   }
   syncTotalsFromShelves(state);
@@ -941,25 +1023,34 @@ export function addThrowableToShelves(
   id: ThrowableId,
   amount: number,
   preferredSlot = -1,
+  large = false,
 ): number {
-  const cap = THROWABLES[id].crateCount;
   let rem = Math.max(0, amount);
   const tryMerge = (i: number) => {
     if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'throwable' && s.id === id && s.amount < cap) {
-      const add = Math.min(cap - s.amount, rem);
-      s.amount += add;
-      rem -= add;
+    if (s?.kind === 'throwable' && s.id === id) {
+      const cap = getThrowableCrateCap(id, s.large);
+      if (s.amount < cap) {
+        const add = Math.min(cap - s.amount, rem);
+        s.amount += add;
+        rem -= add;
+      }
     }
   };
   if (preferredSlot >= 0) tryMerge(preferredSlot);
   for (let i = 0; i < state.sideShelfSlots.length && rem > 0; i++) tryMerge(i);
+  const newCap = getThrowableCrateCap(id, large);
   while (rem > 0) {
     const free = getFirstFreeSideShelfSlot(state);
     if (free === -1) break;
-    const put = Math.min(cap, rem);
-    state.sideShelfSlots[free] = { kind: 'throwable', id, amount: put };
+    const put = Math.min(newCap, rem);
+    state.sideShelfSlots[free] = {
+      kind: 'throwable',
+      id,
+      amount: put,
+      ...(large ? { large: true } : {}),
+    };
     rem -= put;
   }
   syncTotalsFromShelves(state);
@@ -1096,8 +1187,12 @@ export function getOfferCost(state: GameState, offer: ShopOffer): number {
   if (offer.kind === 'upgrade') return getUpgradeCost(state, offer.upgradeId);
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].price;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].price;
-  if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].price;
-  if (offer.kind === 'throwableCrate') return THROWABLES[offer.throwableType].price;
+  if (offer.kind === 'ammoCrate') {
+    return AMMO_TYPES[offer.ammoType].price * (offer.large ? 2 : 1);
+  }
+  if (offer.kind === 'throwableCrate') {
+    return THROWABLES[offer.throwableType].price * (offer.large ? 2 : 1);
+  }
   if (offer.kind === 'deployable') return DEPLOYABLES[offer.deployableId].price;
   return MAG_TIERS[offer.capacity].price;
 }
@@ -1108,8 +1203,12 @@ export function getOfferRarity(offer: ShopOffer): Rarity {
   if (offer.kind === 'upgrade') return UPGRADES[offer.upgradeId].rarity;
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].rarity;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].rarity;
-  if (offer.kind === 'ammoCrate') return AMMO_TYPES[offer.ammoType].rarity;
-  if (offer.kind === 'throwableCrate') return THROWABLES[offer.throwableType].rarity;
+  if (offer.kind === 'ammoCrate') {
+    return offer.large ? 'rare' : AMMO_TYPES[offer.ammoType].rarity;
+  }
+  if (offer.kind === 'throwableCrate') {
+    return offer.large ? 'rare' : THROWABLES[offer.throwableType].rarity;
+  }
   if (offer.kind === 'deployable') return DEPLOYABLES[offer.deployableId].rarity;
   return MAG_TIERS[offer.capacity].rarity;
 }
@@ -1127,18 +1226,24 @@ export function gunNeedsAttachment(gun: GunData, id: AttachmentId): boolean {
   return !gun.hasQuickMag;
 }
 
-export function rollShopOffers(state: GameState): ShopOffer[] {
+export function rollShopOffers(
+  state: GameState,
+  traderType: TraderType = 'ammo',
+): ShopOffer[] {
   const offers: ShopOffer[] = [];
-  const repairCost = getRepairCost(state);
-  if (repairCost > 0) {
+  const maxOffers = getTraderOfferCount(state.playerCount);
+
+  // Repair Cart is exclusive to the Train / Engineer trader
+  if (traderType === 'train' && getRepairCost(state) > 0 && offers.length < maxOffers) {
     offers.push({ kind: 'repair' });
   }
+
+  // Revive Teammate is sold by ALL traders whenever a teammate is downed
   const downedCount = Math.max(0, Math.floor(state.downedTeammates ?? 0));
-  for (let d = 0; d < downedCount; d++) {
+  for (let d = 0; d < downedCount && offers.length < maxOffers; d++) {
     offers.push({ kind: 'revive' });
   }
 
-  // Value-based progression for tiered gear (weapons, mags, upgrades, deployables)
   const maxPossibleCash = getMaxPossibleCumulativeCash(
     state.wave,
     state.playerCount,
@@ -1146,15 +1251,16 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   );
   const progress = Math.max(0, Math.min(1, (state.wave - 1) / 14));
   const targetVal = 0.04 + progress * 0.88;
-  const valSpread = 0.36;
+  const valSpread = 0.38;
   const getValueWeight = (cost: number): number => {
     const v = Math.max(0, Math.min(1, (cost - 45) / (680 - 45)));
-    return Math.exp(-Math.pow((v - targetVal) / valSpread, 2)) + 0.025;
+    return Math.exp(-Math.pow((v - targetVal) / valSpread, 2)) + 0.05;
   };
 
   interface WeightedCandidate {
     offer: ShopOffer;
     weight: number;
+    maxCount: number; // remaining times this offer may appear in this shop
   }
 
   const candidates: WeightedCandidate[] = [];
@@ -1162,136 +1268,18 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     offer: ShopOffer,
     weightMult = 1,
     ignoreValueCurve = false,
+    maxCount = 99,
   ) => {
+    if (maxCount <= 0) return;
     const cost = getOfferCost(state, offer);
     if (cost > maxPossibleCash) return;
     const baseWeight = ignoreValueCurve ? 1.0 : getValueWeight(cost);
     candidates.push({
       offer,
       weight: baseWeight * weightMult,
+      maxCount,
     });
   };
-
-  const upgradeKeys: Array<Exclude<UpgradeId, 'repair'>> = [
-    'playerHp',
-    'lantern',
-  ];
-  for (const id of upgradeKeys) {
-    if (state.upgrades[id] < UPGRADES[id].maxLevel) {
-      pushIfAffordable({ kind: 'upgrade', upgradeId: id });
-    }
-  }
-
-  // Smart cart-space filtering for deployables
-  const hasFreePedestal = (['front', 'left', 'right'] as const).some(
-    (pid) => !state.pedestals[pid].hasTurret,
-  );
-  const hasEmptyArmorSide = (['front', 'left', 'right'] as const).some(
-    (s) => state.cartArmor[s].tier === 'none' || state.cartArmor[s].hp <= 0,
-  );
-  const hasUpgradableArmorSide = (['front', 'left', 'right'] as const).some(
-    (s) => !(state.cartArmor[s].tier === 'heavy' && state.cartArmor[s].hp > 0),
-  );
-  const hasEmptySpikesSide = (['front', 'left', 'right'] as const).some(
-    (s) => state.cartSpikes[s].hp <= 0,
-  );
-
-  for (const depId of DEPLOYABLE_ORDER) {
-    if (depId === 'turret') {
-      if (!hasFreePedestal) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.3);
-    } else if (depId === 'lightArmor') {
-      if (!hasEmptyArmorSide) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.0);
-    } else if (depId === 'heavyArmor') {
-      if (!hasUpgradableArmorSide) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.0);
-    } else if (depId === 'spikes') {
-      if (!hasEmptySpikesSide) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.0);
-    } else if (depId === 'attachmentRemover') {
-      if (state.hasAttachmentRemover) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.85);
-    } else if (depId === 'teslaCart') {
-      if (state.hasTeslaCart) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.55);
-    } else if (depId === 'artilleryCart') {
-      if (state.hasArtilleryCart) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.5);
-    } else if (depId === 'spotlightCart') {
-      if (state.hasSpotlightCart) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.65);
-    } else if (depId === 'railMap') {
-      if (state.hasRailMap) continue;
-      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.9);
-    }
-  }
-
-  // Attachments appear frequently throughout the entire game (value-independent)
-  for (const attId of ATTACHMENT_ORDER) {
-    if (state.guns.some((g) => gunNeedsAttachment(g, attId))) {
-      pushIfAffordable({ kind: 'attachment', attachmentId: attId }, 1.15, true);
-    }
-  }
-
-  // Ammo boxes: Standard is more common early, Special ramps up later (value-independent)
-  const shelfFull = isSideShelfFull(state);
-  const stdAmmoWeight = Math.max(1.2, 3.8 - state.wave * 0.16);
-  const specAmmoWeight = Math.min(2.1, 0.65 + state.wave * 0.1);
-  if (
-    state.inVR ||
-    !shelfFull ||
-    findSideShelfSlotForAmmo(state, 'standard', true) !== -1
-  ) {
-    pushIfAffordable({ kind: 'ammoCrate', ammoType: 'standard' }, stdAmmoWeight, true);
-  }
-  for (const ammoType of SPECIAL_AMMO_ORDER) {
-    if (
-      state.inVR ||
-      !shelfFull ||
-      findSideShelfSlotForAmmo(state, ammoType, true) !== -1
-    ) {
-      pushIfAffordable({ kind: 'ammoCrate', ammoType }, specAmmoWeight, true);
-    }
-  }
-
-  for (const throwableType of THROWABLE_ORDER) {
-    if (
-      state.inVR ||
-      !shelfFull ||
-      findSideShelfSlotForThrowable(state, throwableType, true) !== -1
-    ) {
-      pushIfAffordable({ kind: 'throwableCrate', throwableType }, 0.9, true);
-    }
-  }
-
-  // Weapons are more rare; from wave 5+ make them slightly less rare
-  const ownedWeapons = new Set(state.guns.map((g) => g.weaponId));
-  const weaponUnownedWeight = state.wave >= 5 ? 0.46 : 0.36;
-  const weaponOwnedWeight = state.wave >= 5 ? 0.12 : 0.1;
-  for (const weaponId of WEAPON_ORDER) {
-    if (WEAPONS[weaponId].stationOnly) continue;
-    pushIfAffordable(
-      { kind: 'weapon', weaponId },
-      ownedWeapons.has(weaponId) ? weaponOwnedWeight : weaponUnownedWeight,
-    );
-  }
-
-  for (const cap of MAG_CAPACITIES) {
-    const tier = MAG_TIERS[cap];
-    const earlyMagBoost =
-      state.wave <= 5 && (cap === 20 || cap === 30) ? 1.15 : 1.0;
-    const rarityMult =
-      tier.rarity === 'veryRare'
-        ? cap === 200
-          ? 0.28
-          : 0.5
-        : 1.0;
-    pushIfAffordable(
-      { kind: 'magazine', capacity: cap },
-      earlyMagBoost * rarityMult,
-    );
-  }
 
   const pickWeighted = (list: WeightedCandidate[]): WeightedCandidate => {
     let totalWeight = 0;
@@ -1306,51 +1294,229 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     return list[list.length - 1];
   };
 
-  const maxOffers = getTraderOfferCount(state.playerCount);
+  if (traderType === 'weapons') {
+    const ownedWeapons = new Set(state.guns.map((g) => g.weaponId));
+    const allowDupWeapons = state.playerCount >= 3;
+    const weaponUnownedWeight = state.wave >= 5 ? 0.85 : 0.72;
+    const weaponOwnedWeight = state.wave >= 5 ? 0.3 : 0.24;
 
-  // Split pools so exact per-slot chances scale cleanly with multiplayer & allow duplicate mags/ammo boxes
-  const magCandidates = candidates.filter((c) => c.offer.kind === 'magazine');
-  const ammoCandidates = candidates.filter((c) => c.offer.kind === 'ammoCrate');
-  const otherCandidates = candidates.filter(
-    (c) => c.offer.kind !== 'magazine' && c.offer.kind !== 'ammoCrate',
-  );
+    for (const weaponId of WEAPON_ORDER) {
+      if (WEAPONS[weaponId].stationOnly) continue;
+      pushIfAffordable(
+        { kind: 'weapon', weaponId },
+        ownedWeapons.has(weaponId) ? weaponOwnedWeight : weaponUnownedWeight,
+        false,
+        allowDupWeapons ? 2 : 1,
+      );
+    }
 
-  // Guarantee an unowned weapon offer whenever the player still only has 1 gun
-  if (state.guns.length === 1 && offers.length < maxOffers) {
-    const unownedWeapons = otherCandidates.filter(
-      (c) => c.offer.kind === 'weapon' && !ownedWeapons.has(c.offer.weaponId),
-    );
-    if (unownedWeapons.length > 0) {
-      const chosen = pickWeighted(unownedWeapons);
+    // Attachments may appear in duplicate, but never 3x the same
+    for (const attId of ATTACHMENT_ORDER) {
+      if (state.guns.some((g) => gunNeedsAttachment(g, attId))) {
+        pushIfAffordable({ kind: 'attachment', attachmentId: attId }, 0.95, true, 2);
+      }
+    }
+
+    // Guarantee at least 1 unowned weapon if the player still only owns 1 gun
+    if (state.guns.length === 1 && offers.length < maxOffers) {
+      const unownedWeapons = candidates.filter(
+        (c) => c.offer.kind === 'weapon' && !ownedWeapons.has(c.offer.weaponId),
+      );
+      if (unownedWeapons.length > 0) {
+        const chosen = pickWeighted(unownedWeapons);
+        offers.push(chosen.offer);
+        chosen.maxCount -= 1;
+        if (chosen.maxCount <= 0) {
+          const rm = candidates.indexOf(chosen);
+          if (rm >= 0) candidates.splice(rm, 1);
+        }
+      }
+    }
+
+    // Fill slots with a balanced mix of weapons and attachments
+    while (offers.length < maxOffers && candidates.length > 0) {
+      const chosen = pickWeighted(candidates);
       offers.push(chosen.offer);
-      const removeIdx = otherCandidates.indexOf(chosen);
-      if (removeIdx >= 0) otherCandidates.splice(removeIdx, 1);
+      chosen.maxCount -= 1;
+      if (chosen.maxCount <= 0) {
+        const rm = candidates.indexOf(chosen);
+        if (rm >= 0) candidates.splice(rm, 1);
+      }
+    }
+    return offers;
+  }
+
+  if (traderType === 'ammo') {
+    const shelfFull = isSideShelfFull(state);
+    const stdAmmoWeight = Math.max(1.2, 3.8 - state.wave * 0.16);
+    const specAmmoWeight = Math.min(2.2, 0.65 + state.wave * 0.12);
+    // Double-size crates (500 rounds / 20 grenades) appear more often in later waves
+    const largeFrac =
+      state.wave <= 2 ? 0 : Math.min(0.68, 0.14 + (state.wave - 3) * 0.055);
+    const smallMult = 1 - largeFrac;
+    const largeMult = largeFrac;
+
+    if (
+      state.inVR ||
+      !shelfFull ||
+      findSideShelfSlotForAmmo(state, 'standard', true) !== -1
+    ) {
+      pushIfAffordable(
+        { kind: 'ammoCrate', ammoType: 'standard' },
+        stdAmmoWeight * smallMult,
+        true,
+        99,
+      );
+      if (largeMult > 0) {
+        pushIfAffordable(
+          { kind: 'ammoCrate', ammoType: 'standard', large: true },
+          stdAmmoWeight * largeMult,
+          true,
+          99,
+        );
+      }
+    }
+    for (const ammoType of SPECIAL_AMMO_ORDER) {
+      if (
+        state.inVR ||
+        !shelfFull ||
+        findSideShelfSlotForAmmo(state, ammoType, true) !== -1
+      ) {
+        pushIfAffordable(
+          { kind: 'ammoCrate', ammoType },
+          specAmmoWeight * smallMult,
+          true,
+          99,
+        );
+        if (largeMult > 0) {
+          pushIfAffordable(
+            { kind: 'ammoCrate', ammoType, large: true },
+            specAmmoWeight * largeMult,
+            true,
+            99,
+          );
+        }
+      }
+    }
+    for (const throwableType of THROWABLE_ORDER) {
+      if (
+        state.inVR ||
+        !shelfFull ||
+        findSideShelfSlotForThrowable(state, throwableType, true) !== -1
+      ) {
+        pushIfAffordable(
+          { kind: 'throwableCrate', throwableType },
+          0.95 * smallMult,
+          true,
+          99,
+        );
+        if (largeMult > 0) {
+          pushIfAffordable(
+            { kind: 'throwableCrate', throwableType, large: true },
+            0.95 * largeMult,
+            true,
+            99,
+          );
+        }
+      }
+    }
+    for (const cap of MAG_CAPACITIES) {
+      const tier = MAG_TIERS[cap];
+      const earlyMagBoost =
+        state.wave <= 5 && (cap === 20 || cap === 30) ? 1.2 : 1.0;
+      const rarityMult =
+        tier.rarity === 'veryRare' ? (cap === 200 ? 0.35 : 0.55) : 1.0;
+      pushIfAffordable(
+        { kind: 'magazine', capacity: cap },
+        earlyMagBoost * rarityMult,
+        false,
+        99,
+      );
+    }
+
+    const ammoPool = candidates.filter((c) => c.offer.kind === 'ammoCrate');
+    const magPool = candidates.filter((c) => c.offer.kind === 'magazine');
+    const throwPool = candidates.filter((c) => c.offer.kind === 'throwableCrate');
+
+    while (offers.length < maxOffers) {
+      const roll = Math.random();
+      if (roll < 0.42 && ammoPool.length > 0) {
+        offers.push(pickWeighted(ammoPool).offer);
+      } else if (roll < 0.72 && magPool.length > 0) {
+        offers.push(pickWeighted(magPool).offer);
+      } else if (throwPool.length > 0) {
+        offers.push(pickWeighted(throwPool).offer);
+      } else if (candidates.length > 0) {
+        offers.push(pickWeighted(candidates).offer);
+      } else {
+        break;
+      }
+    }
+    return offers;
+  }
+
+  // 'train' trader: player/lantern upgrades + train deployables (duplicates capped to remaining train space!)
+  const upgradeKeys: Array<Exclude<UpgradeId, 'repair'>> = ['playerHp', 'lantern'];
+  for (const id of upgradeKeys) {
+    const remaining = UPGRADES[id].maxLevel - state.upgrades[id];
+    if (remaining > 0) {
+      pushIfAffordable({ kind: 'upgrade', upgradeId: id }, 1.1, false, remaining);
     }
   }
 
-  // Per-slot probabilities (no forced guarantees, no hard caps):
-  // - Ammo clips: 0.25 per slot early, gently trimmed to 0.21 from wave 5+
-  // - Ammo boxes: 0.15 per slot at wave 1 (~0.6 avg in SP), scaling up gently as waves demand more bullets
-  const magSlotChance = state.wave >= 5 ? 0.21 : 0.25;
-  const ammoBoxSlotChance = Math.min(0.45, 0.15 + Math.max(0, state.wave - 1) * 0.015);
+  const sides = ['front', 'left', 'right'] as const;
+  const freePedestals = sides.filter((pid) => !state.pedestals[pid].hasTurret).length;
+  const emptyArmorSides = sides.filter(
+    (s) => state.cartArmor[s].tier === 'none' || state.cartArmor[s].hp <= 0,
+  ).length;
+  const upgradableArmorSides = sides.filter(
+    (s) => !(state.cartArmor[s].tier === 'heavy' && state.cartArmor[s].hp > 0),
+  ).length;
+  const emptySpikesSides = sides.filter((s) => state.cartSpikes[s].hp <= 0).length;
 
-  while (offers.length < maxOffers) {
-    const roll = Math.random();
-    if (roll < magSlotChance && magCandidates.length > 0) {
-      offers.push(pickWeighted(magCandidates).offer);
-    } else if (roll < magSlotChance + ammoBoxSlotChance && ammoCandidates.length > 0) {
-      offers.push(pickWeighted(ammoCandidates).offer);
-    } else if (otherCandidates.length > 0) {
-      const chosen = pickWeighted(otherCandidates);
-      offers.push(chosen.offer);
-      const removeIdx = otherCandidates.indexOf(chosen);
-      if (removeIdx >= 0) otherCandidates.splice(removeIdx, 1);
-    } else if (ammoCandidates.length > 0) {
-      offers.push(pickWeighted(ammoCandidates).offer);
-    } else if (magCandidates.length > 0) {
-      offers.push(pickWeighted(magCandidates).offer);
-    } else {
-      break;
+  for (const depId of DEPLOYABLE_ORDER) {
+    if (depId === 'turret') {
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.75, false, freePedestals);
+    } else if (depId === 'lightArmor') {
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.1, false, emptyArmorSides);
+    } else if (depId === 'heavyArmor') {
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.05, false, upgradableArmorSides);
+    } else if (depId === 'spikes') {
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.1, false, emptySpikesSides);
+    } else if (depId === 'attachmentRemover') {
+      if (!state.hasAttachmentRemover) {
+        pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.9, false, 1);
+      }
+    } else if (depId === 'teslaCart') {
+      if (!state.hasTeslaCart) {
+        pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.75, false, 1);
+      }
+    } else if (depId === 'artilleryCart') {
+      if (!state.hasArtilleryCart) {
+        pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.7, false, 1);
+      }
+    } else if (depId === 'spotlightCart') {
+      if (!state.hasSpotlightCart) {
+        pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.85, false, 1);
+      }
+    } else if (depId === 'railMap') {
+      if (!state.hasRailMap) {
+        pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.1, false, 1);
+      }
+    } else if (depId === 'overdrive') {
+      if (!state.hasOverdrive) {
+        pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.9, false, 1);
+      }
+    }
+  }
+
+  while (offers.length < maxOffers && candidates.length > 0) {
+    const chosen = pickWeighted(candidates);
+    offers.push(chosen.offer);
+    chosen.maxCount -= 1;
+    if (chosen.maxCount <= 0) {
+      const rm = candidates.indexOf(chosen);
+      if (rm >= 0) candidates.splice(rm, 1);
     }
   }
 
@@ -1424,7 +1590,12 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
       state.phase === 'driving'
         ? Math.min(1, state.driveTimer / CART_CONFIG.driveDuration)
         : 0,
-    overdriveReady: state.phase === 'wave' && state.overdriveCooldownWaves === 0,
+    hasOverdrive: state.hasOverdrive,
+    overdriveReady:
+      state.hasOverdrive &&
+      state.phase === 'wave' &&
+      state.overdriveCooldownWaves === 0,
+    hasActiveTrader: Boolean(state.activeTraderType),
     hasGun: Boolean(primaryGun),
     usesInternalCylinder: usesCylinder,
     unarmedWarning: state.unarmedWarningTimer > 0,

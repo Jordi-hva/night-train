@@ -13,12 +13,16 @@ import {
   TESLA_CART_CONFIG,
   THROWABLES,
   TRADER_CONFIG,
+  TRADER_THEMES,
   UPGRADES,
   WEAPONS,
   ZOMBIE_TYPES,
   applyDirectionalFog,
   canMountWeaponOnTurret,
+  getAmmoCrateCap,
   getStopSummaryText,
+  getThrowableCrateCap,
+  LocationId,
 } from './config';
 import { createLocationManager } from './locations';
 import {
@@ -42,6 +46,7 @@ import {
   getPrimaryGun,
   getRepairCost,
   getTeslaStatus,
+  getTraderForWave,
   gunNeedsAttachment,
   hasAnyFreeHand,
   isSideShelfFull,
@@ -95,6 +100,8 @@ export interface WorldController {
   removerInstallAnchor: THREE.Object3D;
   scrapAnchor: THREE.Object3D;
   leverAnchor: THREE.Object3D;
+  getDepartButtonHitbox: () => THREE.Object3D;
+  triggerDepartButtonPress: () => void;
   teslaLeverAnchor: THREE.Object3D;
   artilleryLeverAnchor: THREE.Object3D;
   rackAnchors: Record<RackSlot, THREE.Object3D>;
@@ -2298,7 +2305,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   consoleLip.position.set(0, 0.69, 0.02);
   dashConsole.add(consoleLip);
 
-  // Left Wing: Throttle / Overdrive Lever
+  // Left Wing: Chunky Depart / Emergency Depart Push-Button (replaces lever to prevent accidental grabs)
   const leverBay = new THREE.Group();
   leverBay.position.set(-0.78, 0, 0);
   dashConsole.add(leverBay);
@@ -2314,49 +2321,58 @@ export function createWorld(scene: THREE.Scene): WorldController {
   leverBay.add(readyStrip);
 
   const leverPivot = new THREE.Group();
-  leverPivot.position.set(0, 0.69, 0);
+  leverPivot.position.set(0, 0.72, 0.03);
+  leverPivot.rotation.x = 0.24; // gently tilted toward the player
   leverBay.add(leverPivot);
 
-  const leverShaft = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.045, 0.32, 0.045)),
+  const buttonBase = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.27, 0.045, 0.27)),
+    trimMat,
+  );
+  buttonBase.position.set(0, 0.015, 0);
+  leverPivot.add(buttonBase);
+
+  const buttonCollar = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.118, 0.128, 0.032, 8)),
     railBarMat,
   );
-  leverShaft.position.set(0, 0.15, 0);
-  leverPivot.add(leverShaft);
+  buttonCollar.position.set(0, 0.042, 0);
+  leverPivot.add(buttonCollar);
 
   const leverHandleMat = makeLambert(COLORS.throttleRed);
   const leverHandle = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.22, 0.075, 0.085)),
+    trackDisposable(new THREE.CylinderGeometry(0.095, 0.105, 0.058, 8)),
     leverHandleMat,
   );
-  leverHandle.position.set(0, 0.32, 0);
+  leverHandle.position.set(0, 0.078, 0);
   leverPivot.add(leverHandle);
 
   const leverAnchor = new THREE.Object3D();
-  leverAnchor.position.set(0, 0.32, 0);
+  leverAnchor.position.set(0, 0.088, 0);
   leverPivot.add(leverAnchor);
 
   const leverRingMat = trackDisposable(
     new THREE.MeshBasicMaterial({
       color: 0xf97316,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       side: THREE.DoubleSide,
     }),
   );
   const leverRing = new THREE.Mesh(
-    trackDisposable(new THREE.RingGeometry(0.11, 0.145, 16)),
+    trackDisposable(new THREE.RingGeometry(0.122, 0.155, 16)),
     leverRingMat,
   );
-  leverRing.position.set(0, 0.32, 0.055);
+  leverRing.rotation.x = -Math.PI / 2;
+  leverRing.position.set(0, 0.06, 0);
   leverRing.visible = false;
   leverPivot.add(leverRing);
 
   const leverHitbox = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.42, 0.48, 0.42)),
+    trackDisposable(new THREE.BoxGeometry(0.28, 0.19, 0.28)),
     trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
   );
-  leverHitbox.position.set(0, 0.22, 0);
+  leverHitbox.position.set(0, 0.065, 0);
   leverHitbox.userData.interactAction = 'nextWave' satisfies WorldInteractAction;
   leverPivot.add(leverHitbox);
   interactables.push(leverHitbox);
@@ -2761,30 +2777,272 @@ export function createWorld(scene: THREE.Scene): WorldController {
       drawMiniBadge(486, 18, 'ARTILLERY', aStyle.text, aStyle.border, aStyle.bg, aStyle.fg);
     }
 
-    // Optional Rail Map: compact next 3 stops strip along lower left/right margins
-    if (state.hasRailMap && state.stops.length > 1) {
-      dashCtx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-      dashCtx.fillRect(20, 92, 134, 146);
+    // Optional Rail Map: subway-style vertical line with vector symbols for the next 3 stops
+    if (state.hasRailMap && state.stops.length > 0) {
+      const mapX = 20;
+      const mapY = 90;
+      const mapW = 136;
+      const mapH = 152;
+      const lineX = mapX + mapW / 2;
+      const trainY = mapY + mapH - 18;
+      const stepPx = 36;
+      const driveT =
+        state.phase === 'driving'
+          ? Math.min(1, Math.max(0, state.driveDistanceTraveled / CART_CONFIG.driveDistanceM))
+          : 0;
+
+      dashCtx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+      dashCtx.fillRect(mapX, mapY, mapW, mapH);
       dashCtx.strokeStyle = '#38bdf8';
       dashCtx.lineWidth = 2.5;
-      dashCtx.strokeRect(20, 92, 134, 146);
+      dashCtx.strokeRect(mapX, mapY, mapW, mapH);
+
       dashCtx.textAlign = 'center';
       dashCtx.fillStyle = '#38bdf8';
-      dashCtx.font = 'bold 13px monospace';
-      dashCtx.fillText('NEXT STOPS', 87, 112);
+      dashCtx.font = 'bold 11px monospace';
+      dashCtx.fillText('RAIL MAP', lineX, mapY + 14);
+
+      const drawLocSymbol = (locId: LocationId | null, cx: number, cy: number) => {
+        if (!locId) {
+          dashCtx.strokeStyle = '#334155';
+          dashCtx.lineWidth = 2;
+          dashCtx.beginPath();
+          dashCtx.moveTo(cx - 5, cy);
+          dashCtx.lineTo(cx + 5, cy);
+          dashCtx.stroke();
+          return;
+        }
+        dashCtx.save();
+        dashCtx.translate(cx, cy);
+        if (locId === 'police') {
+          dashCtx.fillStyle = '#3b82f6';
+          dashCtx.beginPath();
+          dashCtx.moveTo(0, -8);
+          dashCtx.lineTo(7, -5);
+          dashCtx.lineTo(6, 2);
+          dashCtx.lineTo(0, 8);
+          dashCtx.lineTo(-6, 2);
+          dashCtx.lineTo(-7, -5);
+          dashCtx.closePath();
+          dashCtx.fill();
+          dashCtx.fillStyle = '#ef4444';
+          dashCtx.fillRect(-4, -3, 4, 3);
+          dashCtx.fillStyle = '#93c5fd';
+          dashCtx.fillRect(0, -3, 4, 3);
+        } else if (locId === 'military') {
+          dashCtx.fillStyle = '#84a957';
+          dashCtx.beginPath();
+          dashCtx.moveTo(0, -8);
+          dashCtx.lineTo(2.5, -2.5);
+          dashCtx.lineTo(8, -2);
+          dashCtx.lineTo(3.5, 2);
+          dashCtx.lineTo(5, 8);
+          dashCtx.lineTo(0, 4.5);
+          dashCtx.lineTo(-5, 8);
+          dashCtx.lineTo(-3.5, 2);
+          dashCtx.lineTo(-8, -2);
+          dashCtx.lineTo(-2.5, -2.5);
+          dashCtx.closePath();
+          dashCtx.fill();
+        } else if (locId === 'construction') {
+          dashCtx.fillStyle = '#facc15';
+          dashCtx.beginPath();
+          dashCtx.arc(0, 2, 7.5, Math.PI, 0);
+          dashCtx.closePath();
+          dashCtx.fill();
+          dashCtx.fillStyle = '#ea580c';
+          dashCtx.fillRect(-9, 2, 18, 3);
+          dashCtx.fillRect(-1.5, -7, 3, 5);
+        } else if (locId === 'hospital') {
+          dashCtx.fillStyle = '#f8fafc';
+          dashCtx.fillRect(-8, -8, 16, 16);
+          dashCtx.fillStyle = '#ef4444';
+          dashCtx.fillRect(-2.3, -6, 4.6, 12);
+          dashCtx.fillRect(-6, -2.3, 12, 4.6);
+        } else if (locId === 'chemical') {
+          dashCtx.fillStyle = '#84cc16';
+          dashCtx.beginPath();
+          dashCtx.moveTo(-2.5, -8);
+          dashCtx.lineTo(2.5, -8);
+          dashCtx.lineTo(2.5, -2);
+          dashCtx.lineTo(7.5, 7);
+          dashCtx.lineTo(-7.5, 7);
+          dashCtx.lineTo(-2.5, -2);
+          dashCtx.closePath();
+          dashCtx.fill();
+          dashCtx.fillStyle = '#14532d';
+          dashCtx.fillRect(-3.5, -8, 7, 2);
+        } else if (locId === 'fireStation') {
+          dashCtx.fillStyle = '#ef4444';
+          dashCtx.beginPath();
+          dashCtx.moveTo(0, -9);
+          dashCtx.quadraticCurveTo(9, 0, 5, 7);
+          dashCtx.quadraticCurveTo(0, 9, -5, 7);
+          dashCtx.quadraticCurveTo(-9, 0, 0, -9);
+          dashCtx.fill();
+          dashCtx.fillStyle = '#fbbf24';
+          dashCtx.beginPath();
+          dashCtx.moveTo(0, -2);
+          dashCtx.quadraticCurveTo(4, 2, 2, 6);
+          dashCtx.lineTo(-2, 6);
+          dashCtx.quadraticCurveTo(-4, 2, 0, -2);
+          dashCtx.fill();
+        } else if (locId === 'gym') {
+          dashCtx.fillStyle = '#f43f5e';
+          dashCtx.fillRect(-8, -5.5, 3.5, 11);
+          dashCtx.fillRect(4.5, -5.5, 3.5, 11);
+          dashCtx.fillStyle = '#06b6d4';
+          dashCtx.fillRect(-5, -1.5, 10, 3);
+        } else if (locId === 'abandonedStation') {
+          dashCtx.fillStyle = '#a8a29e';
+          dashCtx.beginPath();
+          dashCtx.moveTo(-9, 0);
+          dashCtx.lineTo(9, -3);
+          dashCtx.lineTo(9, 0);
+          dashCtx.lineTo(-9, 3);
+          dashCtx.closePath();
+          dashCtx.fill();
+          dashCtx.fillRect(-6, 1, 2, 6);
+          dashCtx.fillRect(4, -1, 2, 8);
+          dashCtx.fillStyle = '#e7e5e4';
+          dashCtx.fillRect(-9, 6, 18, 2.5);
+        } else if (locId === 'wallTelecom') {
+          dashCtx.fillStyle = '#64748b';
+          dashCtx.fillRect(-3, -2, 6, 10);
+          dashCtx.fillStyle = '#ef4444';
+          dashCtx.beginPath();
+          dashCtx.arc(0, -6, 2.6, 0, Math.PI * 2);
+          dashCtx.fill();
+          dashCtx.strokeStyle = '#ef4444';
+          dashCtx.lineWidth = 1.4;
+          dashCtx.beginPath();
+          dashCtx.arc(0, -6, 5.2, -0.7, 0.7);
+          dashCtx.stroke();
+          dashCtx.beginPath();
+          dashCtx.arc(0, -6, 5.2, Math.PI - 0.7, Math.PI + 0.7);
+          dashCtx.stroke();
+        } else if (locId === 'wallSubstation') {
+          dashCtx.fillStyle = '#64748b';
+          dashCtx.fillRect(-8, -7, 16, 14);
+          dashCtx.fillStyle = '#f59e0b';
+          dashCtx.beginPath();
+          dashCtx.moveTo(1, -6);
+          dashCtx.lineTo(-4, 1);
+          dashCtx.lineTo(0, 1);
+          dashCtx.lineTo(-1, 6);
+          dashCtx.lineTo(4, -1);
+          dashCtx.lineTo(0, -1);
+          dashCtx.closePath();
+          dashCtx.fill();
+        } else if (locId === 'wallWater') {
+          dashCtx.fillStyle = '#64748b';
+          dashCtx.fillRect(-7, 2, 14, 6);
+          dashCtx.fillStyle = '#38bdf8';
+          dashCtx.beginPath();
+          dashCtx.moveTo(0, -8);
+          dashCtx.quadraticCurveTo(6, -1, 0, 2.5);
+          dashCtx.quadraticCurveTo(-6, -1, 0, -8);
+          dashCtx.fill();
+        }
+        dashCtx.restore();
+      };
+
+      // Clip animated route band between header and bottom frame
+      dashCtx.save();
+      dashCtx.beginPath();
+      dashCtx.rect(mapX + 2, mapY + 19, mapW - 4, mapH - 21);
+      dashCtx.clip();
+
+      // Main vertical subway line
+      dashCtx.strokeStyle = '#0ea5e9';
+      dashCtx.lineWidth = 4;
+      dashCtx.beginPath();
+      dashCtx.moveTo(lineX, mapY + 19);
+      dashCtx.lineTo(lineX, trainY);
+      dashCtx.stroke();
+
+      // Render stops +1, +2, +3 (and +0 fading down while driving)
       for (let i = 1; i <= 3; i++) {
         const st = state.stops[i];
-        if (!st) break;
-        const y = 138 + (i - 1) * 36;
-        dashCtx.fillStyle = i === 1 ? '#f8fafc' : '#94a3b8';
-        dashCtx.font = i === 1 ? 'bold 16px monospace' : 'bold 14px monospace';
-        dashCtx.fillText(`+${i} ${getStopSummaryText(st)}`, 87, y);
+        if (!st) continue;
+        const y = trainY - i * stepPx + driveT * stepPx;
+        if (y < mapY + 12 || y > trainY + 14) continue;
+        const isNext = i === 1;
+
+        // Horizontal connector ticks from subway node to left/right symbols
+        dashCtx.strokeStyle = isNext ? '#7dd3fc' : '#475569';
+        dashCtx.lineWidth = 1.8;
+        if (st.left) {
+          dashCtx.beginPath();
+          dashCtx.moveTo(lineX - 7, y);
+          dashCtx.lineTo(lineX - 24, y);
+          dashCtx.stroke();
+        }
+        if (st.right) {
+          dashCtx.beginPath();
+          dashCtx.moveTo(lineX + 7, y);
+          dashCtx.lineTo(lineX + 24, y);
+          dashCtx.stroke();
+        }
+
+        // Subway station dot
+        dashCtx.fillStyle = isNext ? '#f8fafc' : '#94a3b8';
+        dashCtx.beginPath();
+        dashCtx.arc(lineX, y, isNext ? 6.5 : 5, 0, Math.PI * 2);
+        dashCtx.fill();
+        dashCtx.strokeStyle = '#0284c7';
+        dashCtx.lineWidth = 2;
+        dashCtx.stroke();
+
+        // Upcoming trader badge ring directly on the station node if a trader arrives after that wave
+        const stopWave = state.wave + i;
+        const stopTrader = getTraderForWave(state, stopWave);
+        if (stopTrader) {
+          const tColor = TRADER_THEMES[stopTrader].accentHex;
+          dashCtx.strokeStyle = tColor;
+          dashCtx.lineWidth = 2.6;
+          dashCtx.beginPath();
+          dashCtx.arc(lineX, y, isNext ? 10.5 : 9, 0, Math.PI * 2);
+          dashCtx.stroke();
+          // Tiny colored diamond dot above-right of the node
+          dashCtx.fillStyle = tColor;
+          dashCtx.beginPath();
+          dashCtx.moveTo(lineX + 11, y - 12);
+          dashCtx.lineTo(lineX + 15, y - 8);
+          dashCtx.lineTo(lineX + 11, y - 4);
+          dashCtx.lineTo(lineX + 7, y - 8);
+          dashCtx.closePath();
+          dashCtx.fill();
+        }
+
+        drawLocSymbol(st.left, lineX - 38, y);
+        drawLocSymbol(st.right, lineX + 38, y);
       }
+
+      // Current train position marker (pointing UP along track)
+      dashCtx.fillStyle = '#fde047';
+      dashCtx.beginPath();
+      dashCtx.moveTo(lineX, trainY - 9);
+      dashCtx.lineTo(lineX - 7, trainY + 5);
+      dashCtx.lineTo(lineX + 7, trainY + 5);
+      dashCtx.closePath();
+      dashCtx.fill();
+      dashCtx.strokeStyle = '#0f172a';
+      dashCtx.lineWidth = 1.5;
+      dashCtx.stroke();
+
+      dashCtx.restore();
     }
 
-    // OVERDRIVE / DEPARTURE Lamp Bar
-    const odReady = state.phase === 'wave' && state.overdriveCooldownWaves === 0;
-    const odLocked = state.phase === 'wave' && state.overdriveCooldownWaves > 0;
+    // EMERGENCY DEPART / DEPARTURE Lamp Bar
+    const odReady =
+      state.hasOverdrive &&
+      state.phase === 'wave' &&
+      state.overdriveCooldownWaves === 0;
+    const odLocked =
+      state.hasOverdrive &&
+      state.phase === 'wave' &&
+      state.overdriveCooldownWaves > 0;
     const inShopNow = state.phase === 'shop';
     const inStationNow = state.phase === 'station';
     const warnUnarmed = inStationNow && state.unarmedWarningTimer > 0;
@@ -2816,15 +3074,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
     dashCtx.font = warnUnarmed ? 'bold 19px monospace' : 'bold 21px monospace';
     dashCtx.fillText(
       warnUnarmed
-        ? 'UNARMED! PULL AGAIN TO DEPART'
+        ? 'UNARMED! PRESS AGAIN TO DEPART'
         : odReady
-          ? 'LEVER: OVERDRIVE READY'
+          ? 'BUTTON: EMERGENCY DEPART READY'
           : odLocked
-            ? 'OVERDRIVE COOLING'
+            ? 'EMERGENCY DEPART COOLING'
             : inStationNow
-              ? 'PULL LEVER: DEPART STATION'
+              ? 'PRESS BUTTON: DEPART STATION'
               : inShopNow
-                ? 'PULL LEVER: NEXT WAVE'
+                ? 'PRESS BUTTON: NEXT WAVE'
                 : 'ENGINE RUNNING',
       320,
       286,
@@ -3415,6 +3673,120 @@ export function createWorld(scene: THREE.Scene): WorldController {
   cargoRoof.position.set(0, 2.48, 0.6);
   truckBody.add(cargoRoof);
 
+  // Distinctive flat-shaded rooftop props for each themed trader truck
+  const roofWeaponsGroup = new THREE.Group();
+  roofWeaponsGroup.position.set(0, 2.56, 0.6);
+  const rwBase = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.9, 0.08, 1.9)),
+    truckDarkMat,
+  );
+  rwBase.position.y = 0.04;
+  const rwMat = makeLambert(0xea580c);
+  const rwGlow = trackDisposable(new THREE.MeshBasicMaterial({ color: 0xfdba74 }));
+  const rwBody = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.18, 0.22, 1.15)),
+    rwMat,
+  );
+  rwBody.position.set(0, 0.34, 0.08);
+  const rwBarrel = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.045, 0.055, 0.95, 6)),
+    truckDarkMat,
+  );
+  rwBarrel.rotation.x = Math.PI / 2;
+  rwBarrel.position.set(0, 0.37, -0.82);
+  const rwScope = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.075, 0.075, 0.44, 6)),
+    rwGlow,
+  );
+  rwScope.rotation.x = Math.PI / 2;
+  rwScope.position.set(0, 0.54, 0.04);
+  const rwStock = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.14, 0.24, 0.46)),
+    truckDarkMat,
+  );
+  rwStock.position.set(0, 0.26, 0.72);
+  const rwStandF = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.12, 0.28, 0.12)),
+    truckDarkMat,
+  );
+  rwStandF.position.set(0, 0.18, -0.35);
+  const rwStandB = rwStandF.clone();
+  rwStandB.position.z = 0.35;
+  roofWeaponsGroup.add(rwBase, rwBody, rwBarrel, rwScope, rwStock, rwStandF, rwStandB);
+  truckBody.add(roofWeaponsGroup);
+
+  const roofAmmoGroup = new THREE.Group();
+  roofAmmoGroup.position.set(0, 2.56, 0.6);
+  roofAmmoGroup.visible = false;
+  const raMat = makeLambert(0x65a30d);
+  const raGlow = trackDisposable(new THREE.MeshBasicMaterial({ color: 0xd9f99d }));
+  const raCrate1 = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.68, 0.36, 0.92)),
+    raMat,
+  );
+  raCrate1.position.set(-0.22, 0.18, -0.25);
+  const raCrate2 = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.64, 0.34, 0.88)),
+    raMat,
+  );
+  raCrate2.position.set(0.24, 0.17, 0.38);
+  const raTop = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.56, 0.28, 0.72)),
+    truckDarkMat,
+  );
+  raTop.position.set(-0.08, 0.48, -0.1);
+  const raShell = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.11, 0.11, 0.44, 8)),
+    raGlow,
+  );
+  raShell.position.set(0.24, 0.56, 0.38);
+  const raTip = new THREE.Mesh(
+    trackDisposable(new THREE.ConeGeometry(0.11, 0.22, 8)),
+    raMat,
+  );
+  raTip.position.set(0.24, 0.88, 0.38);
+  roofAmmoGroup.add(raCrate1, raCrate2, raTop, raShell, raTip);
+  truckBody.add(roofAmmoGroup);
+
+  const roofTrainGroup = new THREE.Group();
+  roofTrainGroup.position.set(0, 2.56, 0.6);
+  roofTrainGroup.visible = false;
+  const rtMat = makeLambert(0x0284c7);
+  const rtGlow = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x7dd3fc }));
+  const rtBase = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.42, 0.52, 0.16, 8)),
+    truckDarkMat,
+  );
+  rtBase.position.set(0, 0.08, 0);
+  const rtWrench1 = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.16, 0.12, 1.35)),
+    rtMat,
+  );
+  rtWrench1.position.set(0, 0.36, 0);
+  rtWrench1.rotation.y = Math.PI / 4;
+  const rtWrench2 = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.16, 0.12, 1.35)),
+    rtMat,
+  );
+  rtWrench2.position.set(0, 0.36, 0);
+  rtWrench2.rotation.y = -Math.PI / 4;
+  const rtBeacon = new THREE.Mesh(
+    trackDisposable(new THREE.OctahedronGeometry(0.24, 0)),
+    rtGlow,
+  );
+  rtBeacon.position.set(0, 0.72, 0);
+  roofTrainGroup.add(rtBase, rtWrench1, rtWrench2, rtBeacon);
+  truckBody.add(roofTrainGroup);
+
+  const syncTruckThemeVisuals = (traderType: GameState['activeTraderType']) => {
+    const t = traderType ?? 'ammo';
+    roofWeaponsGroup.visible = t === 'weapons';
+    roofAmmoGroup.visible = t === 'ammo';
+    roofTrainGroup.visible = t === 'train';
+    truckAccentMat.color.setHex(TRADER_THEMES[t].accentColor);
+    truckRoofStripMat.color.setHex(TRADER_THEMES[t].stripColor);
+  };
+
   const cargoFloor = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(1.44, 0.14, 2.58)),
     truckDarkMat,
@@ -3501,24 +3873,24 @@ export function createWorld(scene: THREE.Scene): WorldController {
   );
   const shopFrameMat = makeLambert(0x334155);
   const shopBackingBoard = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(2.26, 1.32, 0.036)),
+    trackDisposable(new THREE.BoxGeometry(2.26, 1.44, 0.036)),
     shopBackingMat,
   );
-  shopBackingBoard.position.set(0, 0.06, -0.008);
+  shopBackingBoard.position.set(0, 0.08, -0.008);
   displayGroup.add(shopBackingBoard);
 
   const shopBorderTop = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(2.3, 0.036, 0.05)),
     shopFrameMat,
   );
-  shopBorderTop.position.set(0, 0.72, -0.004);
+  shopBorderTop.position.set(0, 0.8, -0.004);
   const shopBorderBot = shopBorderTop.clone();
-  shopBorderBot.position.y = -0.6;
+  shopBorderBot.position.y = -0.64;
   const shopBorderL = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.036, 1.356, 0.05)),
+    trackDisposable(new THREE.BoxGeometry(0.036, 1.476, 0.05)),
     shopFrameMat,
   );
-  shopBorderL.position.set(-1.14, 0.06, -0.004);
+  shopBorderL.position.set(-1.14, 0.08, -0.004);
   const shopBorderR = shopBorderL.clone();
   shopBorderR.position.x = 1.14;
   displayGroup.add(shopBorderTop, shopBorderBot, shopBorderL, shopBorderR);
@@ -3530,31 +3902,31 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const headerTex = trackDisposable(new THREE.CanvasTexture(headerCanvas));
   headerTex.colorSpace = THREE.SRGBColorSpace;
   const headerPlane = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(2.14, 0.16)),
+    trackDisposable(new THREE.PlaneGeometry(2.14, 0.15)),
     trackDisposable(new THREE.MeshBasicMaterial({ map: headerTex })),
   );
-  headerPlane.position.set(0, 0.54, 0.02);
+  headerPlane.position.set(0, 0.63, 0.02);
   displayGroup.add(headerPlane);
 
-  // Up to 10 offer slots arranged in a clean 2x5 horizontal-row grid
-  const MAX_OFFER_SLOTS = 10;
+  // Up to 12 offer slots arranged in a clean 6x2 grid (6 rows x 2 columns)
+  const MAX_OFFER_SLOTS = 12;
   const offerSlots: OfferCardSlot[] = [];
   for (let i = 0; i < MAX_OFFER_SLOTS; i++) {
     const col = i % 2;
     const row = Math.floor(i / 2);
     const x = col === 0 ? -0.545 : 0.545;
-    const y = 0.34 - row * 0.185;
+    const y = 0.42 - row * 0.165;
     const action = `offer:${i}` as WorldInteractAction;
     const canvas = document.createElement('canvas');
     canvas.width = 520;
-    canvas.height = 84;
+    canvas.height = 78;
     const ctx = canvas.getContext('2d')!;
     const texture = trackDisposable(new THREE.CanvasTexture(canvas));
     texture.colorSpace = THREE.SRGBColorSpace;
 
     const faceMat = trackDisposable(new THREE.MeshBasicMaterial({ map: texture }));
     const hitMesh = new THREE.Mesh(
-      trackDisposable(new THREE.PlaneGeometry(1.04, 0.162)),
+      trackDisposable(new THREE.PlaneGeometry(1.04, 0.148)),
       faceMat,
     );
     hitMesh.position.set(x, y, 0.02);
@@ -4006,7 +4378,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
   let hoveredObject: THREE.Object3D | null = null;
   let lastShopKey = '';
   let lastScrapSig = '';
-  let currentLeverAngle = -0.35;
+  let currentLeverAngle = 0; // vertical button depression offset
+  let departButtonPressTimer = 0;
+  let departButtonOverdriveHighlight = false;
 
   type TruckAnimState =
     | 'hidden'
@@ -4217,9 +4591,13 @@ export function createWorld(scene: THREE.Scene): WorldController {
           : offer.kind === 'weapon'
             ? WEAPONS[offer.weaponId].name
             : offer.kind === 'ammoCrate'
-              ? AMMO_TYPES[offer.ammoType].label
+              ? offer.large
+                ? `XL ${AMMO_TYPES[offer.ammoType].label}`
+                : AMMO_TYPES[offer.ammoType].label
               : offer.kind === 'throwableCrate'
-                ? THROWABLES[offer.throwableType].label
+                ? offer.large
+                  ? `XL ${THROWABLES[offer.throwableType].label}`
+                  : THROWABLES[offer.throwableType].label
                 : offer.kind === 'deployable'
                   ? DEPLOYABLES[offer.deployableId].label
                   : MAG_TIERS[offer.capacity].label;
@@ -4292,7 +4670,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
       needsFreeHand = !freeHandAvailable;
     }
 
-    const canAfford = state.cash >= cost;
+    const canAfford =
+      offer.kind === 'repair' ? state.cash >= 1 : state.cash >= cost;
     const blockedByHand = needsFreeHand && !alreadyOwnedOrFull;
     const purchasable = !alreadyOwnedOrFull && !blockedByHand && canAfford;
 
@@ -4432,23 +4811,29 @@ export function createWorld(scene: THREE.Scene): WorldController {
   };
 
   const drawShopBoard = (state: GameState) => {
+    const theme = TRADER_THEMES[state.activeTraderType ?? 'ammo'];
+    syncTruckThemeVisuals(state.activeTraderType);
+
     headerCtx.fillStyle = '#0f172a';
     headerCtx.fillRect(0, 0, headerCanvas.width, headerCanvas.height);
-    headerCtx.fillStyle = '#f59e0b';
-    headerCtx.font = 'bold 34px sans-serif';
+    headerCtx.fillStyle = theme.accentHex;
+    headerCtx.fillRect(0, headerCanvas.height - 5, headerCanvas.width, 5);
+    headerCtx.fillStyle = theme.accentHex;
+    headerCtx.font = 'bold 31px sans-serif';
     headerCtx.textAlign = 'left';
     headerCtx.textBaseline = 'middle';
-    headerCtx.fillText(`TRADER · WAVE ${state.wave}`, 22, headerCanvas.height / 2 + 1);
+    headerCtx.fillText(theme.label, 22, headerCanvas.height / 2 - 1);
     headerCtx.fillStyle = '#34d399';
-    headerCtx.font = 'bold 36px monospace';
+    headerCtx.font = 'bold 34px monospace';
     headerCtx.textAlign = 'right';
-    headerCtx.fillText(`$${state.cash}`, headerCanvas.width - 22, headerCanvas.height / 2 + 1);
+    headerCtx.fillText(`$${state.cash}`, headerCanvas.width - 22, headerCanvas.height / 2 - 1);
     headerTex.needsUpdate = true;
 
     const freeHand = hasAnyFreeHand(state);
     const activeRows = Math.max(1, Math.ceil(state.shopOffers.length / 2));
-    const rowStep = activeRows <= 3 ? 0.215 : activeRows === 4 ? 0.2 : 0.185;
-    const gridCenterY = -0.02;
+    const rowStep =
+      activeRows <= 3 ? 0.21 : activeRows === 4 ? 0.195 : activeRows === 5 ? 0.18 : 0.165;
+    const gridCenterY = -0.015;
     const topY = gridCenterY + ((activeRows - 1) * rowStep) * 0.5;
     for (let i = 0; i < offerSlots.length; i++) {
       const slot = offerSlots[i];
@@ -4620,11 +5005,13 @@ export function createWorld(scene: THREE.Scene): WorldController {
       if (!item) return null;
       if (item.kind === 'ammo') {
         const cfg = AMMO_TYPES[item.id];
-        return `${cfg.shortLabel} Ammo (${item.amount}/${cfg.crateRounds}) · [E / Click] Select`;
+        const cap = getAmmoCrateCap(item.id, item.large);
+        return `${cfg.shortLabel}${item.large ? ' XL' : ''} Ammo (${item.amount}/${cap}) · [E / Click] Select`;
       }
       if (item.kind === 'throwable') {
         const cfg = THROWABLES[item.id];
-        return `${cfg.label} (x${item.amount}) · [E / Click] Equip`;
+        const cap = getThrowableCrateCap(item.id, item.large);
+        return `${item.large ? 'XL ' : ''}${cfg.label} (x${item.amount}/${cap}) · [E / Click] Equip`;
       }
       const attCfg = ATTACHMENTS[item.id];
       const primary = getPrimaryGun(state);
@@ -4668,13 +5055,20 @@ export function createWorld(scene: THREE.Scene): WorldController {
       return 'Artillery Ammo Slot · [E / Click] Load Grenade Box';
     }
 
+    if (action === 'nextWave' && state.phase === 'wave') {
+      if (!state.hasOverdrive) return null;
+      return state.overdriveCooldownWaves === 0
+        ? 'Emergency Depart · Skip Wave [Trigger / E / Click]'
+        : 'Emergency Depart cooling down';
+    }
+
     if (state.phase !== 'shop' && state.phase !== 'station') return null;
 
     if (action === 'nextWave') {
       if (state.phase === 'station') {
         if (state.guns.length === 0) {
           return state.unarmedWarningTimer > 0
-            ? 'WARNING: Unarmed! Pull again to depart anyway [E / Click]'
+            ? 'WARNING: Unarmed! Press again to depart anyway [E / Click]'
             : 'Depart to Wave 1 (No weapon!) [Trigger / E / Click]';
         }
         return 'Depart Station · Start Wave 1 [Trigger / E / Click]';
@@ -4739,9 +5133,12 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
       if (offer.kind === 'repair') {
         if (cost <= 0) return 'All defenses at full HP';
-        return state.cash >= cost
-          ? `Repair Cart & Defenses · $${cost} [Trigger / E / Click]`
-          : `Repair Cart · Need $${cost}`;
+        if (state.cash >= cost) {
+          return `Repair Cart & Defenses · $${cost} [Trigger / E / Click]`;
+        }
+        return state.cash >= 1
+          ? `Partial Repair (+${state.cash} HP) · $${state.cash} [Trigger / E / Click]`
+          : `Repair Cart · Need $1+/HP ($${cost} full)`;
       }
       if (offer.kind === 'revive') {
         if (state.downedTeammates <= 0) return 'No teammates downed';
@@ -4774,25 +5171,29 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
       if (offer.kind === 'ammoCrate') {
         const cfg = AMMO_TYPES[offer.ammoType];
+        const rounds = getAmmoCrateCap(offer.ammoType, offer.large);
         const slotFull =
           !state.inVR &&
           findSideShelfSlotForAmmo(state, offer.ammoType, true) === -1 &&
           isSideShelfFull(state);
         if (slotFull) return 'Side shelves are full (10/10 slots)';
+        const label = offer.large ? `XL ${cfg.label}` : cfg.label;
         return state.cash >= cost
-          ? `Buy ${cfg.label} (+${cfg.crateRounds} rds) · $${cost}`
-          : `${cfg.label} · Need $${cost}`;
+          ? `Buy ${label} (+${rounds} rds) · $${cost}`
+          : `${label} · Need $${cost}`;
       }
       if (offer.kind === 'throwableCrate') {
         const cfg = THROWABLES[offer.throwableType];
+        const count = getThrowableCrateCap(offer.throwableType, offer.large);
         const slotFull =
           !state.inVR &&
           findSideShelfSlotForThrowable(state, offer.throwableType, true) === -1 &&
           isSideShelfFull(state);
         if (slotFull) return 'Side shelves are full (10/10 slots)';
+        const label = offer.large ? `XL ${cfg.label}` : cfg.label;
         return state.cash >= cost
-          ? `Buy ${cfg.label} (+${cfg.crateCount}) · $${cost}`
-          : `${cfg.label} · Need $${cost}`;
+          ? `Buy ${label} (+${count}) · $${cost}`
+          : `${label} · Need $${cost}`;
       }
       if (offer.kind === 'deployable') {
         const cfg = DEPLOYABLES[offer.deployableId];
@@ -4822,6 +5223,12 @@ export function createWorld(scene: THREE.Scene): WorldController {
     removerInstallAnchor,
     scrapAnchor,
     leverAnchor,
+    getDepartButtonHitbox() {
+      return leverHitbox;
+    },
+    triggerDepartButtonPress() {
+      departButtonPressTimer = 0.24;
+    },
     teslaLeverAnchor: teslaLever.anchor,
     artilleryLeverAnchor: artilleryLever.anchor,
     rackAnchors,
@@ -4904,8 +5311,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
     },
     setLeverOverdriveHighlight(active: boolean) {
+      departButtonOverdriveHighlight = active;
       leverRing.visible = active;
-      leverHandleMat.color.setHex(active ? 0xff7a18 : COLORS.throttleRed);
     },
     setTeslaLeverHighlight(active: boolean) {
       teslaLever.ring.visible = active;
@@ -5108,8 +5515,6 @@ export function createWorld(scene: THREE.Scene): WorldController {
         lastShopKey = '';
         lastStationKey = '';
       }
-      const leverHovered = obj === leverHitbox;
-      leverHandleMat.color.setHex(leverHovered ? 0xff5b4a : COLORS.throttleRed);
       const retryHovered = obj === retryHitbox;
       if (gameOverGroup.visible && lastGameOverState && retryHovered !== lastGameOverHover) {
         lastGameOverHover = retryHovered;
@@ -5448,7 +5853,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
       const inStation = state.phase === 'station';
       const warnUnarmedNow = inStation && state.unarmedWarningTimer > 0;
       const odReadyNow =
-        state.phase === 'wave' && state.overdriveCooldownWaves === 0;
+        state.hasOverdrive &&
+        state.phase === 'wave' &&
+        state.overdriveCooldownWaves === 0;
       readyStripMat.color.setHex(
         warnUnarmedNow
           ? 0xef4444
@@ -5480,11 +5887,21 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
       const remAlive = state.zombies.filter((z) => z.state !== 'dying').length;
       const defSig = `${state.cartArmor.left.tier}:${Math.ceil(state.cartArmor.left.hp)}:${Math.ceil(state.cartSpikes.left.hp)}|${state.cartArmor.front.tier}:${Math.ceil(state.cartArmor.front.hp)}:${Math.ceil(state.cartSpikes.front.hp)}|${state.cartArmor.right.tier}:${Math.ceil(state.cartArmor.right.hp)}:${Math.ceil(state.cartSpikes.right.hp)}`;
+      const driveStep =
+        state.hasRailMap && state.phase === 'driving'
+          ? Math.floor(
+              Math.min(1, Math.max(0, state.driveDistanceTraveled / CART_CONFIG.driveDistanceM)) *
+                20,
+            )
+          : 0;
+      const upcomingTradersSig = state.hasRailMap
+        ? [1, 2, 3].map((k) => getTraderForWave(state, state.wave + k) ?? '').join(',')
+        : '';
       const mapSig = state.hasRailMap
-        ? state.stops.slice(1, 4).map(getStopSummaryText).join(',')
+        ? `${state.stops.slice(1, 4).map(getStopSummaryText).join(',')}:${upcomingTradersSig}:${driveStep}`
         : '';
       const sysSig = `${getTeslaStatus(state)}|${getArtilleryStatus(state)}:${state.artilleryBox?.amount ?? 0}|${state.hasSpotlightCart ? 1 : 0}|${mapSig}`;
-      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}|${warnUnarmedNow ? 1 : 0}|${defSig}|${sysSig}`;
+      const dashSig = `${state.phase}|${state.activeTraderType ?? ''}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.hasOverdrive ? 1 : 0}:${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}|${warnUnarmedNow ? 1 : 0}|${defSig}|${sysSig}`;
       if (dashSig !== lastDashSig) {
         lastDashSig = dashSig;
         drawDashboard(state);
@@ -5507,7 +5924,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
         drawCrushSign(state);
       }
 
-      if (inShop) {
+      if (truckGroup.visible) {
+        syncTruckThemeVisuals(state.activeTraderType);
+      }
+
+      if (inShop && state.activeTraderType) {
         if (
           (state.wave === 10 || state.wave === 20) &&
           lastMilestoneWaveShown !== state.wave
@@ -5525,29 +5946,42 @@ export function createWorld(scene: THREE.Scene): WorldController {
           .join(',');
         const errSig = anyErrorFlash ? 'err' : 'ok';
         const shelfKey = state.sideShelfSlots
-          .map((s) => (s ? `${s.kind[0]}:${s.id}:${s.kind === 'attachment' ? 1 : s.amount}` : ''))
+          .map((s) =>
+            s
+              ? `${s.kind[0]}:${s.id}:${s.kind === 'attachment' ? 1 : `${s.amount}${s.large ? 'L' : ''}`}`
+              : '',
+          )
           .join(',');
-        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.hasAttachmentRemover ? 1 : 0}|${state.standardAmmo}|${shelfKey}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${state.heldThrowables['hand-left'] ?? ''}:${state.heldThrowables['hand-right'] ?? ''}|${state.heldBoxes['hand-left']?.id ?? ''}:${state.heldBoxes['hand-right']?.id ?? ''}|${state.heldAttachments['hand-left']?.id ?? ''}:${state.heldAttachments['hand-right']?.id ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${scrapAtt ?? ''}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
+        const key = `${state.activeTraderType ?? ''}|${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.hasAttachmentRemover ? 1 : 0}|${state.standardAmmo}|${shelfKey}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${state.heldThrowables['hand-left'] ?? ''}:${state.heldThrowables['hand-right'] ?? ''}|${state.heldBoxes['hand-left']?.id ?? ''}:${state.heldBoxes['hand-right']?.id ?? ''}|${state.heldAttachments['hand-left']?.id ?? ''}:${state.heldAttachments['hand-right']?.id ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${scrapAtt ?? ''}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
         if (key !== lastShopKey) {
           lastShopKey = key;
           drawShopBoard(state);
         }
       }
 
-      // Lever animation: upright/back in shop & station, pushed forward while driving
-      const targetLeverAngle =
-        state.phase === 'driving'
-          ? 0.52
-          : state.phase === 'shop' || state.phase === 'station'
-            ? -0.38
-            : 0.05;
+      // Push-button press animation + clear color cue (locked/cooling vs ready vs hover)
+      if (departButtonPressTimer > 0) {
+        departButtonPressTimer = Math.max(0, departButtonPressTimer - dt);
+      }
+      const btnHovered = hoveredObject === leverHitbox;
+      const btnPressTarget =
+        departButtonPressTimer > 0 || state.phase === 'driving' ? -0.036 : 0;
       currentLeverAngle = THREE.MathUtils.damp(
         currentLeverAngle,
-        targetLeverAngle,
-        10,
+        btnPressTarget,
+        16,
         dt,
       );
-      leverPivot.rotation.x = currentLeverAngle;
+      leverHandle.position.y = 0.078 + currentLeverAngle;
+      if (state.phase === 'wave' && !odReadyNow) {
+        leverHandleMat.color.setHex(0x6b2c2c);
+      } else if (departButtonOverdriveHighlight) {
+        leverHandleMat.color.setHex(0xff7a18);
+      } else if (odReadyNow) {
+        leverHandleMat.color.setHex(btnHovered ? 0xfdba74 : 0xf97316);
+      } else {
+        leverHandleMat.color.setHex(btnHovered ? 0xff5b4a : COLORS.throttleRed);
+      }
 
       // Scroll track ties, poles, trees & departing station backward (+Z) by exact driveDeltaZ meters
       const speed = state.driveSpeed;

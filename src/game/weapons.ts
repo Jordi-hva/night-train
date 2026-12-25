@@ -287,6 +287,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         artilleryCart: new THREE.Group(),
         spotlightCart: new THREE.Group(),
         railMap: new THREE.Group(),
+        overdrive: new THREE.Group(),
       };
     };
 
@@ -420,8 +421,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     kind: 'ammo' | 'throwable',
     id: AmmoTypeId | ThrowableId,
     amount: number,
+    large = false,
+    baseScale = 1,
   ) => {
-    const sig = `${kind}:${id}:${amount}`;
+    const sig = `${kind}:${id}:${amount}:${large ? 1 : 0}:${baseScale}`;
     if (cv.lastSig === sig) return;
     cv.lastSig = sig;
     const isAmmo = kind === 'ammo';
@@ -429,9 +432,11 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     const thrCfg = !isAmmo ? THROWABLES[id as ThrowableId] : null;
     const accentHex = ammoCfg ? ammoCfg.bulletColor : thrCfg!.color;
     const crateHex = ammoCfg ? ammoCfg.crateColor : thrCfg!.crateColor;
-    const shortText = ammoCfg ? ammoCfg.shortLabel : `GRN ${thrCfg!.shortLabel}`;
+    const shortBase = ammoCfg ? ammoCfg.shortLabel : `GRN ${thrCfg!.shortLabel}`;
+    const shortText = large ? `${shortBase} XL` : shortBase;
     const hex = `#${accentHex.toString(16).padStart(6, '0')}`;
 
+    cv.group.scale.set(baseScale * (large ? 1.38 : 1), baseScale, baseScale);
     cv.bodyMat.color.setHex(amount > 0 ? crateHex : 0x1e2430);
     cv.stripe.visible = !isAmmo;
     cv.stripeMat.color.setHex(accentHex);
@@ -439,11 +444,17 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
 
     cv.ctx.fillStyle = amount > 0 ? '#0f172a' : '#111827';
     cv.ctx.fillRect(0, 0, 192, 80);
-    cv.ctx.strokeStyle = amount > 0 ? hex : '#334155';
-    cv.ctx.lineWidth = 6;
+    cv.ctx.strokeStyle = amount > 0 ? (large ? '#f59e0b' : hex) : '#334155';
+    cv.ctx.lineWidth = large ? 7 : 6;
     cv.ctx.strokeRect(3, 3, 186, 74);
     cv.ctx.fillStyle = amount > 0 ? hex : '#475569';
-    cv.ctx.font = isAmmo ? 'bold 26px monospace' : 'bold 23px monospace';
+    cv.ctx.font = isAmmo
+      ? large
+        ? 'bold 23px monospace'
+        : 'bold 26px monospace'
+      : large
+        ? 'bold 20px monospace'
+        : 'bold 23px monospace';
     cv.ctx.textAlign = 'center';
     cv.ctx.fillText(shortText, 96, 33);
     cv.ctx.fillStyle = amount > 0 ? '#f8fafc' : '#64748b';
@@ -1304,7 +1315,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         } else {
           setPuckSet(vis.puck, null);
           vis.crate.group.visible = true;
-          paintCrateVisual(vis.crate, item.kind, item.id, item.amount);
+          paintCrateVisual(vis.crate, item.kind, item.id, item.amount, Boolean(item.large), 1);
           if (item.kind === 'throwable' && item.amount > 0) {
             const tCfg = THROWABLES[item.id];
             vis.topGrenade.group.visible = true;
@@ -1648,7 +1659,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         const hv = heldBoxVisuals[h];
         hv.group.visible = Boolean(hb);
         if (hb) {
-          paintCrateVisual(hv, hb.kind, hb.id, hb.amount);
+          paintCrateVisual(hv, hb.kind, hb.id, hb.amount, Boolean(hb.large), 0.76);
         }
       }
 
