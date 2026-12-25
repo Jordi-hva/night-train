@@ -4,6 +4,8 @@ import {
   AMMO_BOX_CONFIG,
   AMMO_EFFECTS,
   AMMO_TYPES,
+  ARTILLERY_CONFIG,
+  AttachmentId,
   BELT_CONFIG,
   CART_CONFIG,
   COLORS,
@@ -20,6 +22,7 @@ import {
   SPIKES_MAX_HP,
   SPIKES_SELF_DAMAGE,
   STATION_STALL_ITEMS,
+  TESLA_CART_CONFIG,
   THROWABLE_ORDER,
   THROWABLE_PHYSICS,
   THROWABLES,
@@ -47,38 +50,52 @@ import {
   MagLocation,
   PedestalId,
   RACK_SLOTS,
+  REMOVER_PAD_COUNT,
   RackSlot,
+  SIDE_SHELF_SLOT_COUNT,
   ZombieData,
+  addAmmoToShelves,
+  addThrowableToShelves,
   awardTurretKillCash,
   buildHudSnapshot,
-  findShelfSlotForAmmo,
-  findShelfSlotForThrowable,
+  consumeAmmoFromShelves,
+  consumeThrowableFromShelves,
+  findSideShelfSlotForAmmo,
+  findSideShelfSlotForThrowable,
   gameState,
+  getAttachmentScrapRefund,
   getEffectiveDamageForGun,
   getEffectiveFireInterval,
   getEffectiveSpreadForGun,
   getFirstFreeHolster,
   getFirstFreeMagSlot,
   getFirstFreeRackSlot,
+  getFirstFreeSideShelfSlot,
   getFreeHands,
   getGunAtLocation,
+  getGunAttachmentIds,
   getGunInHand,
   getGunInHolster,
   getLoadedMagForGun,
   getMagAtLocation,
   getMagInHand,
+  getMagLocForShelfSlot,
   getOfferCost,
   getPrimaryGun,
   getRepairCost,
+  getShelfSlotFromMagLoc,
   getTurretLocationForPedestal,
   gunNeedsAttachment,
   hasAmmoOnShelf,
   hasThrowableOnShelf,
   isHandEmpty,
   isRackLocation,
+  isShelfMagLocation,
   isTurretLocation,
   resetGameState,
   rollShopOffers,
+  setGunAttachment,
+  syncTotalsFromShelves,
 } from './state';
 import { computeThrowVelocity, createVfxSystem } from './vfx';
 import { createWeaponSystem } from './weapons';
@@ -123,17 +140,19 @@ const _throwVel = new THREE.Vector3();
 const _boltStart = new THREE.Vector3();
 const _boltEnd = new THREE.Vector3();
 const _splashPos = new THREE.Vector3();
+const _removerPos = new THREE.Vector3();
+const _gunWorldPos = new THREE.Vector3();
 
-const THROWABLE_CRATE_RADIUS = 0.2;
-
-const AMMO_CRATE_DEFS: Array<{ type: AmmoTypeId; loc: MagLocation }> = [
-  { type: 'standard', loc: 'ammobox' },
-  { type: 'shock', loc: 'ammobox-shock' },
-  { type: 'freeze', loc: 'ammobox-freeze' },
-  { type: 'explosive', loc: 'ammobox-explosive' },
-  { type: 'toxic', loc: 'ammobox-toxic' },
-  { type: 'ap', loc: 'ammobox-ap' },
-];
+const SHELF_SLOT_RADIUS = 0.22;
+const TOP_GRAB_OFFSET_Y = 0.145;
+const _artyMuzzlePos = new THREE.Vector3();
+const _artyTargetPos = new THREE.Vector3();
+const _teslaArcTargets: THREE.Vector3[] = [];
+const HAND_RELOAD_RADIUS = 0.36;
+const REMOVER_GUN_RADIUS = 0.28;
+const REMOVER_PAD_RADIUS = 0.16;
+const REMOVER_INSTALL_RADIUS = 0.42;
+const ATTACH_TO_GUN_RADIUS = 0.24;
 
 function detectSoftwareGl(): boolean {
   try {
@@ -255,6 +274,10 @@ export function createGameEngine(
     gameState.driveDistanceTraveled = 0;
     gameState.overdriveActiveDrive = false;
     gameState.truckDispatched = false;
+    gameState.teslaOnCooldown = false;
+    gameState.artilleryCooldown = 0;
+    gameState.artilleryFlareQueue = 0;
+    gameState.artilleryFlareTimer = 0;
     gameState.hoveredPrompt = null;
     world.syncObstacles(gameState);
     audio.setWindIntensity(0.15);
@@ -319,17 +342,14 @@ export function createGameEngine(
       return false;
     }
     if (mag.ammo > 0 && mag.ammoType !== desiredType) {
-      if (mag.ammoType === 'standard') gameState.standardAmmo += mag.ammo;
-      else if (hasAmmoOnShelf(gameState, mag.ammoType)) {
-        gameState.specialAmmo[mag.ammoType] += mag.ammo;
+      if (mag.ammoType === 'standard' || hasAmmoOnShelf(gameState, mag.ammoType)) {
+        addAmmoToShelves(gameState, mag.ammoType, mag.ammo);
       }
       mag.ammo = 0;
     }
     const need = mag.maxAmmo - mag.ammo;
-    const take = Math.min(need, reserve);
+    const take = consumeAmmoFromShelves(gameState, desiredType, need);
     if (take <= 0) return false;
-    if (desiredType === 'standard') gameState.standardAmmo -= take;
-    else gameState.specialAmmo[desiredType] -= take;
     mag.ammo += take;
     mag.ammoType = desiredType;
     audio.playMagIn();
@@ -371,18 +391,15 @@ export function createGameEngine(
     }
     // Switching ammo types returns remaining rounds to old reserve
     if (current > 0 && currentType !== desiredType) {
-      if (currentType === 'standard') gameState.standardAmmo += current;
-      else if (hasAmmoOnShelf(gameState, currentType)) {
-        gameState.specialAmmo[currentType] += current;
+      if (currentType === 'standard' || hasAmmoOnShelf(gameState, currentType)) {
+        addAmmoToShelves(gameState, currentType, current);
       }
       gun.internalAmmo = 0;
     }
     const have = gun.internalAmmo ?? 0;
     const need = maxRounds - have;
-    const take = Math.min(need, reserve);
+    const take = consumeAmmoFromShelves(gameState, desiredType, need);
     if (take <= 0) return;
-    if (desiredType === 'standard') gameState.standardAmmo -= take;
-    else gameState.specialAmmo[desiredType] -= take;
     gun.internalAmmo = have + take;
     gun.internalAmmoType = desiredType;
     audio.playMagIn();
@@ -464,7 +481,7 @@ export function createGameEngine(
     }
 
     // 10 round magazine
-    let targetLoc: HandSide | BeltMagSlot | 'ammobox';
+    let targetLoc: MagLocation;
     if (gameState.inVR) {
       if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
         reject();
@@ -556,28 +573,34 @@ export function createGameEngine(
     }
 
     if (offer.kind === 'attachment') {
-      // Strictly apply attachment to the gun held in the triggering hand (VR) or active gun (PC)
-      const targetGun = gameState.inVR
-        ? preferredHand
-          ? getGunInHand(gameState, preferredHand)
-          : undefined
-        : getPrimaryGun(gameState);
-      if (!targetGun || !gunNeedsAttachment(targetGun, offer.attachmentId)) {
-        rejectBuy();
-        return;
-      }
-      if (offer.attachmentId === 'laser') {
-        targetGun.hasLaser = true;
-      } else if (offer.attachmentId === 'reflex') {
-        targetGun.hasReflex = true;
-      } else if (offer.attachmentId === 'barrel') {
-        targetGun.hasExtendedBarrel = true;
-      } else if (offer.attachmentId === 'flashlight') {
-        targetGun.hasFlashlight = true;
-      } else if (offer.attachmentId === 'bayonet') {
-        targetGun.hasBayonet = true;
+      if (gameState.inVR) {
+        const heldGun = preferredHand ? getGunInHand(gameState, preferredHand) : undefined;
+        if (heldGun && gunNeedsAttachment(heldGun, offer.attachmentId)) {
+          setGunAttachment(heldGun, offer.attachmentId, true);
+        } else if (preferredHand && isHandEmpty(gameState, preferredHand)) {
+          gameState.heldAttachments[preferredHand] = {
+            id: offer.attachmentId,
+            originSlot: null,
+          };
+        } else {
+          rejectBuy();
+          return;
+        }
       } else {
-        targetGun.hasQuickMag = true;
+        const primary = getPrimaryGun(gameState);
+        if (primary && gunNeedsAttachment(primary, offer.attachmentId)) {
+          setGunAttachment(primary, offer.attachmentId, true);
+        } else {
+          const freeSlot = getFirstFreeSideShelfSlot(gameState);
+          if (freeSlot === -1) {
+            rejectBuy();
+            return;
+          }
+          gameState.sideShelfSlots[freeSlot] = {
+            kind: 'attachment',
+            id: offer.attachmentId,
+          };
+        }
       }
       gameState.cash -= cost;
       gameState.soldOffers[offerIndex] = true;
@@ -588,19 +611,25 @@ export function createGameEngine(
     }
 
     if (offer.kind === 'ammoCrate') {
-      if (offer.ammoType === 'standard') {
-        gameState.standardAmmo += AMMO_TYPES.standard.crateRounds;
-      } else {
-        const existingSlot = findShelfSlotForAmmo(gameState, offer.ammoType);
-        if (existingSlot === -1) {
-          const freeIdx = gameState.shelfSlots.indexOf(null);
-          if (freeIdx === -1) {
-            rejectBuy();
-            return;
-          }
-          gameState.shelfSlots[freeIdx] = { kind: 'ammo', id: offer.ammoType };
+      const rounds = AMMO_TYPES[offer.ammoType].crateRounds;
+      if (gameState.inVR) {
+        if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
+          rejectBuy();
+          return;
         }
-        gameState.specialAmmo[offer.ammoType] += AMMO_TYPES[offer.ammoType].crateRounds;
+        gameState.heldBoxes[preferredHand] = {
+          kind: 'ammo',
+          id: offer.ammoType,
+          amount: rounds,
+          originSlot: null,
+        };
+        syncTotalsFromShelves(gameState);
+      } else {
+        const leftover = addAmmoToShelves(gameState, offer.ammoType, rounds);
+        if (leftover >= rounds) {
+          rejectBuy();
+          return;
+        }
       }
       gameState.cash -= cost;
       gameState.soldOffers[offerIndex] = true;
@@ -612,16 +641,26 @@ export function createGameEngine(
 
     if (offer.kind === 'throwableCrate') {
       const tType = offer.throwableType;
-      const existingSlot = findShelfSlotForThrowable(gameState, tType);
-      if (existingSlot === -1) {
-        const freeIdx = gameState.shelfSlots.indexOf(null);
-        if (freeIdx === -1) {
+      const count = THROWABLES[tType].crateCount;
+      if (gameState.inVR) {
+        if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
           rejectBuy();
           return;
         }
-        gameState.shelfSlots[freeIdx] = { kind: 'throwable', id: tType };
+        gameState.heldBoxes[preferredHand] = {
+          kind: 'throwable',
+          id: tType,
+          amount: count,
+          originSlot: null,
+        };
+        syncTotalsFromShelves(gameState);
+      } else {
+        const leftover = addThrowableToShelves(gameState, tType, count);
+        if (leftover >= count) {
+          rejectBuy();
+          return;
+        }
       }
-      gameState.throwableReserve[tType] += THROWABLES[tType].crateCount;
       if (
         !gameState.desktopThrowable ||
         gameState.throwableReserve[gameState.desktopThrowable] <= 0
@@ -638,6 +677,44 @@ export function createGameEngine(
 
     if (offer.kind === 'deployable') {
       const depId = offer.deployableId;
+      if (depId === 'teslaCart') {
+        if (gameState.hasTeslaCart) {
+          rejectBuy();
+          return;
+        }
+        gameState.hasTeslaCart = true;
+        gameState.teslaEnabled = true;
+        gameState.teslaOnCooldown = false;
+        gameState.cash -= cost;
+        gameState.soldOffers[offerIndex] = true;
+        audio.playCashDing();
+        audio.playMagIn();
+        world.refreshShopBoard(gameState);
+        emitHudNow();
+        return;
+      }
+      if (depId === 'artilleryCart') {
+        if (gameState.hasArtilleryCart) {
+          rejectBuy();
+          return;
+        }
+        gameState.hasArtilleryCart = true;
+        gameState.artilleryEnabled = true;
+        gameState.artilleryCooldown = 0;
+        gameState.artilleryFlareQueue = 0;
+        gameState.artilleryFlareTimer = 0;
+        gameState.cash -= cost;
+        gameState.soldOffers[offerIndex] = true;
+        audio.playCashDing();
+        audio.playMagIn();
+        world.refreshShopBoard(gameState);
+        emitHudNow();
+        return;
+      }
+      if (depId === 'attachmentRemover' && gameState.hasAttachmentRemover) {
+        rejectBuy();
+        return;
+      }
       if (gameState.inVR) {
         if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
           rejectBuy();
@@ -645,8 +722,10 @@ export function createGameEngine(
         }
         gameState.heldDeployables[preferredHand] = depId;
       } else {
-        // Desktop convenience: auto-install on first valid pedestal or side
-        if (depId === 'turret') {
+        // Desktop convenience: auto-install on first valid pedestal, bay, or side
+        if (depId === 'attachmentRemover') {
+          gameState.hasAttachmentRemover = true;
+        } else if (depId === 'turret') {
           const freePed = (['front', 'left', 'right'] as const).find(
             (p) => !gameState.pedestals[p].hasTurret,
           );
@@ -759,8 +838,8 @@ export function createGameEngine(
       return;
     }
 
-    // Holdable magazine (20/30/50/100) — strictly requires the triggering hand to be empty in VR
-    let targetLoc: HandSide | BeltMagSlot | 'ammobox';
+    // Holdable magazine (20/30/50/100/200) — strictly requires the triggering hand to be empty in VR
+    let targetLoc: MagLocation;
     if (gameState.inVR) {
       if (!preferredHand || !isHandEmpty(gameState, preferredHand)) {
         rejectBuy();
@@ -793,6 +872,15 @@ export function createGameEngine(
 
   const crushScrap = () => {
     if (gameState.phase !== 'shop') return;
+    if (gameState.scrapAttachment) {
+      const refund = getAttachmentScrapRefund(gameState.scrapAttachment);
+      gameState.scrapAttachment = null;
+      gameState.cash += refund;
+      audio.playScrapCrush();
+      world.refreshShopBoard(gameState);
+      emitHudNow();
+      return;
+    }
     const scrapMag = getMagAtLocation(gameState, 'scrap');
     if (scrapMag) {
       const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
@@ -932,6 +1020,42 @@ export function createGameEngine(
       }
     }
 
+    // Safety net: if a loose attachment puck was left on the scrap tray when departing
+    if (gameState.scrapAttachment) {
+      const attId = gameState.scrapAttachment;
+      gameState.scrapAttachment = null;
+      const freeSlot = getFirstFreeSideShelfSlot(gameState);
+      const freePad = gameState.hasAttachmentRemover
+        ? gameState.removerAttachments.indexOf(null)
+        : -1;
+      const freeHand = getFreeHands(gameState)[0];
+      if (freeSlot !== -1) {
+        gameState.sideShelfSlots[freeSlot] = { kind: 'attachment', id: attId };
+      } else if (freePad !== -1) {
+        gameState.removerAttachments[freePad] = attId;
+      } else if (freeHand) {
+        gameState.heldAttachments[freeHand] = { id: attId, originSlot: null };
+      } else {
+        gameState.cash += getAttachmentScrapRefund(attId);
+      }
+    }
+
+    // Safety net: if a gun was left in the Mod Remover when departing, re-attach remaining pad mods and stow it
+    const removerGun = getGunAtLocation(gameState, 'remover');
+    if (removerGun) {
+      for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+        const att = gameState.removerAttachments[i];
+        if (att && gunNeedsAttachment(removerGun, att)) {
+          setGunAttachment(removerGun, att, true);
+          gameState.removerAttachments[i] = null;
+        }
+      }
+      const freeHolster = getFirstFreeHolster(gameState);
+      const freeRack = getFirstFreeRackSlot(gameState);
+      const freeHand = getFreeHands(gameState)[0];
+      removerGun.location = freeHolster ?? freeRack ?? freeHand ?? 'holster-left';
+    }
+
     clearActiveThrowables();
     world.triggerTruckDeparture();
     audio.playTruckDepart();
@@ -978,6 +1102,128 @@ export function createGameEngine(
   const isAmmoDefAvailable = (type: AmmoTypeId): boolean =>
     hasAmmoOnShelf(gameState, type);
 
+  const reattachFromRemoverPads = (gun: GunData) => {
+    for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+      const att = gameState.removerAttachments[i];
+      if (att && gunNeedsAttachment(gun, att)) {
+        setGunAttachment(gun, att, true);
+        gameState.removerAttachments[i] = null;
+      }
+    }
+  };
+
+  const dockGunInRemover = (gun: GunData) => {
+    gun.location = 'remover';
+    const installed = getGunAttachmentIds(gun);
+    for (const attId of installed) {
+      const freePad = gameState.removerAttachments.indexOf(null);
+      if (freePad === -1) break;
+      gameState.removerAttachments[freePad] = attId;
+      setGunAttachment(gun, attId, false);
+    }
+  };
+
+  const returnHeldBoxToShelf = (hand: HandSide) => {
+    const box = gameState.heldBoxes[hand];
+    if (!box) return;
+    if (box.kind === 'throwable' && box.originArtillery) {
+      const perCrate = THROWABLES[box.id].crateCount;
+      const cap = perCrate * ARTILLERY_CONFIG.maxStackBoxes;
+      const ab = gameState.artilleryBox;
+      if (!ab) {
+        gameState.artilleryBox = { id: box.id, amount: Math.min(cap, box.amount) };
+        gameState.heldBoxes[hand] = null;
+        syncTotalsFromShelves(gameState);
+        audio.playHolster();
+        dirtyHud = true;
+        return;
+      }
+      if (ab.id === box.id && ab.amount < cap) {
+        const add = Math.min(cap - ab.amount, box.amount);
+        ab.amount += add;
+        box.amount -= add;
+        if (box.amount <= 0) {
+          gameState.heldBoxes[hand] = null;
+          syncTotalsFromShelves(gameState);
+          audio.playHolster();
+          dirtyHud = true;
+          return;
+        }
+      }
+    }
+    if (box.originSlot !== null && !gameState.sideShelfSlots[box.originSlot]) {
+      gameState.sideShelfSlots[box.originSlot] =
+        box.kind === 'ammo'
+          ? { kind: 'ammo', id: box.id, amount: box.amount }
+          : { kind: 'throwable', id: box.id, amount: box.amount };
+      gameState.heldBoxes[hand] = null;
+      syncTotalsFromShelves(gameState);
+      audio.playHolster();
+      dirtyHud = true;
+      return;
+    }
+    const rem =
+      box.kind === 'ammo'
+        ? addAmmoToShelves(gameState, box.id, box.amount)
+        : addThrowableToShelves(gameState, box.id, box.amount);
+    if (rem <= 0) {
+      gameState.heldBoxes[hand] = null;
+      audio.playHolster();
+      dirtyHud = true;
+    } else {
+      box.amount = rem;
+      audio.playErrorBuzz();
+      weapons.triggerHandShake(hand);
+      dirtyHud = true;
+    }
+  };
+
+  const returnHeldAttachment = (hand: HandSide) => {
+    const att = gameState.heldAttachments[hand];
+    if (!att) return;
+    if (att.originSlot !== null && !gameState.sideShelfSlots[att.originSlot]) {
+      gameState.sideShelfSlots[att.originSlot] = { kind: 'attachment', id: att.id };
+      gameState.heldAttachments[hand] = null;
+      audio.playHolster();
+      dirtyHud = true;
+      return;
+    }
+    if (
+      att.originRemoverPad !== null &&
+      att.originRemoverPad !== undefined &&
+      gameState.hasAttachmentRemover &&
+      !gameState.removerAttachments[att.originRemoverPad]
+    ) {
+      gameState.removerAttachments[att.originRemoverPad] = att.id;
+      gameState.heldAttachments[hand] = null;
+      audio.playHolster();
+      dirtyHud = true;
+      return;
+    }
+    if (
+      att.fromScrap &&
+      !gameState.scrapAttachment &&
+      !getMagAtLocation(gameState, 'scrap') &&
+      !getGunAtLocation(gameState, 'scrap')
+    ) {
+      gameState.scrapAttachment = att.id;
+      gameState.heldAttachments[hand] = null;
+      audio.playHolster();
+      dirtyHud = true;
+      return;
+    }
+    const freeSlot = getFirstFreeSideShelfSlot(gameState);
+    if (freeSlot !== -1) {
+      gameState.sideShelfSlots[freeSlot] = { kind: 'attachment', id: att.id };
+      gameState.heldAttachments[hand] = null;
+      audio.playHolster();
+      dirtyHud = true;
+    } else {
+      audio.playErrorBuzz();
+      weapons.triggerHandShake(hand);
+    }
+  };
+
   type HandInteractTarget =
     | { kind: 'magWell'; gunId: number; canInsert: boolean; dist: number }
     | { kind: 'quickMagSwap'; gunId: number; slot: BeltMagSlot; dist: number }
@@ -985,6 +1231,7 @@ export function createGameEngine(
         kind: 'quickAmmoSwap';
         gunId: number;
         ammoType: AmmoTypeId;
+        slotIdx: number;
         loc: MagLocation;
         dist: number;
       }
@@ -993,10 +1240,16 @@ export function createGameEngine(
     | { kind: 'rack'; slot: RackSlot; dist: number }
     | { kind: 'pedestal'; id: PedestalId; dist: number }
     | { kind: 'defenseSide'; side: CartDefenseSide; dist: number }
-    | { kind: 'ammobox'; ammoType: AmmoTypeId; loc: MagLocation; dist: number }
-    | { kind: 'throwableBox'; throwableType: ThrowableId; dist: number }
+    | { kind: 'sideShelf'; slotIdx: number; topGrab?: boolean; dist: number }
+    | { kind: 'artillerySlot'; topGrab?: boolean; dist: number }
+    | { kind: 'removerInstall'; dist: number }
+    | { kind: 'removerGun'; dist: number }
+    | { kind: 'removerPad'; padIdx: number; dist: number }
+    | { kind: 'attachToGun'; gunId: number; dist: number }
     | { kind: 'scrap'; dist: number }
-    | { kind: 'overdriveLever'; dist: number };
+    | { kind: 'overdriveLever'; dist: number }
+    | { kind: 'teslaLever'; dist: number }
+    | { kind: 'artilleryLever'; dist: number };
 
   const resolveHandTarget = (
     hand: HandSide,
@@ -1006,6 +1259,8 @@ export function createGameEngine(
     const heldMag = getMagInHand(gameState, hand);
     const heldDep = gameState.heldDeployables[hand];
     const heldThrow = gameState.heldThrowables[hand];
+    const heldBox = gameState.heldBoxes[hand];
+    const heldAtt = gameState.heldAttachments[hand];
 
     let best: HandInteractTarget | null = null;
     const consider = (candidate: HandInteractTarget) => {
@@ -1014,13 +1269,140 @@ export function createGameEngine(
       }
     };
 
-    // 00. Holding a throwable: allow returning to matching upper crate, placing/swapping on belt, or pulling overdrive
+    // 0a. Holding an ammo or throwable box: place on empty shelf slot, merge onto matching box, or pull overdrive
+    if (heldBox) {
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        const s = gameState.sideShelfSlots[i];
+        const canPlaceEmpty = !s && !getMagAtLocation(gameState, getMagLocForShelfSlot(i));
+        const canMerge =
+          s !== null &&
+          s.kind === heldBox.kind &&
+          s.id === heldBox.id &&
+          s.amount <
+            (s.kind === 'ammo'
+              ? AMMO_TYPES[s.id].crateRounds
+              : THROWABLES[s.id].crateCount);
+        if (!canPlaceEmpty && !canMerge) continue;
+        world.sideShelfAnchors[i].getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= SHELF_SLOT_RADIUS * 1.15) {
+          consider({ kind: 'sideShelf', slotIdx: i, dist: d });
+        }
+      }
+      if (heldBox.kind === 'throwable') {
+        const ab = gameState.artilleryBox;
+        const cap = THROWABLES[heldBox.id].crateCount * ARTILLERY_CONFIG.maxStackBoxes;
+        if (!ab || (ab.id === heldBox.id && ab.amount < cap)) {
+          world.artillerySlotAnchor.getWorldPosition(_slotPos);
+          const d = handPos.distanceTo(_slotPos);
+          if (d <= SHELF_SLOT_RADIUS * 1.35) {
+            consider({ kind: 'artillerySlot', dist: d });
+          }
+        }
+      }
+      if (gameState.phase === 'wave' && gameState.overdriveCooldownWaves === 0) {
+        world.leverAnchor.getWorldPosition(_leverPos);
+        const d = handPos.distanceTo(_leverPos);
+        if (d <= 0.52) {
+          consider({ kind: 'overdriveLever', dist: d });
+        }
+      }
+      if (gameState.hasTeslaCart) {
+        world.teslaLeverAnchor.getWorldPosition(_leverPos);
+        const d = handPos.distanceTo(_leverPos);
+        if (d <= 0.36) consider({ kind: 'teslaLever', dist: d });
+      }
+      if (gameState.hasArtilleryCart) {
+        world.artilleryLeverAnchor.getWorldPosition(_leverPos);
+        const d = handPos.distanceTo(_leverPos);
+        if (d <= 0.36) consider({ kind: 'artilleryLever', dist: d });
+      }
+      return best;
+    }
+
+    // 0b. Holding a loose attachment puck: snap onto gun needing it, empty shelf slot, remover pad, or scrap tray
+    if (heldAtt) {
+      for (const gun of gameState.guns) {
+        if (!gunNeedsAttachment(gun, heldAtt.id)) continue;
+        if (
+          gun.location !== 'hand-left' &&
+          gun.location !== 'hand-right' &&
+          !isRackLocation(gun.location) &&
+          !isTurretLocation(gun.location)
+        ) {
+          continue;
+        }
+        if (gun.location === hand) continue;
+        if (
+          gun.location === 'hand-left' ||
+          gun.location === 'hand-right'
+        ) {
+          if (!weapons.getHandWorldPosition(gun.location, _gunWorldPos)) continue;
+        } else if (!weapons.getMagWellWorldPosition(gun.id, _gunWorldPos)) {
+          continue;
+        }
+        const d = handPos.distanceTo(_gunWorldPos);
+        if (d <= ATTACH_TO_GUN_RADIUS) {
+          consider({ kind: 'attachToGun', gunId: gun.id, dist: d });
+        }
+      }
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        if (gameState.sideShelfSlots[i] || getMagAtLocation(gameState, getMagLocForShelfSlot(i))) {
+          continue;
+        }
+        world.sideShelfAnchors[i].getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= SHELF_SLOT_RADIUS) {
+          consider({ kind: 'sideShelf', slotIdx: i, dist: d });
+        }
+      }
+      if (gameState.hasAttachmentRemover) {
+        for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+          if (gameState.removerAttachments[i]) continue;
+          world.removerPadAnchors[i].getWorldPosition(_slotPos);
+          const d = handPos.distanceTo(_slotPos);
+          if (d <= REMOVER_PAD_RADIUS) {
+            consider({ kind: 'removerPad', padIdx: i, dist: d });
+          }
+        }
+      }
+      const scrapEmpty =
+        !gameState.scrapAttachment &&
+        !getMagAtLocation(gameState, 'scrap') &&
+        !getGunAtLocation(gameState, 'scrap');
+      if (scrapEmpty) {
+        world.scrapAnchor.getWorldPosition(_scrapPos);
+        const d = handPos.distanceTo(_scrapPos);
+        if (d <= TRADER_CONFIG.scrapInteractRadius) {
+          consider({ kind: 'scrap', dist: d });
+        }
+      }
+      return best;
+    }
+
+    // 0c. Holding a throwable: allow returning to matching crate, placing/swapping on belt, or pulling overdrive
     if (heldThrow) {
       if (hasThrowableOnShelf(gameState, heldThrow)) {
-        world.throwableAnchors[heldThrow].getWorldPosition(_slotPos);
-        const d = handPos.distanceTo(_slotPos);
-        if (d <= THROWABLE_CRATE_RADIUS) {
-          consider({ kind: 'throwableBox', throwableType: heldThrow, dist: d });
+        for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+          const s = gameState.sideShelfSlots[i];
+          if (s?.kind !== 'throwable' || s.id !== heldThrow) continue;
+          if (s.amount >= THROWABLES[heldThrow].crateCount) continue;
+          world.sideShelfAnchors[i].getWorldPosition(_slotPos);
+          const d = handPos.distanceTo(_slotPos);
+          if (d <= SHELF_SLOT_RADIUS) {
+            consider({ kind: 'sideShelf', slotIdx: i, dist: d });
+          }
+        }
+      }
+      if (gameState.artilleryBox && gameState.artilleryBox.id === heldThrow) {
+        const cap =
+          THROWABLES[heldThrow].crateCount * ARTILLERY_CONFIG.maxStackBoxes;
+        if (gameState.artilleryBox.amount < cap) {
+          world.artillerySlotAnchor.getWorldPosition(_slotPos);
+          const d = handPos.distanceTo(_slotPos);
+          if (d <= SHELF_SLOT_RADIUS * 1.35) {
+            consider({ kind: 'artillerySlot', dist: d });
+          }
         }
       }
       for (const b of weapons.beltSlots) {
@@ -1038,10 +1420,31 @@ export function createGameEngine(
           consider({ kind: 'overdriveLever', dist: d });
         }
       }
+      if (gameState.hasTeslaCart) {
+        world.teslaLeverAnchor.getWorldPosition(_leverPos);
+        const d = handPos.distanceTo(_leverPos);
+        if (d <= 0.36) consider({ kind: 'teslaLever', dist: d });
+      }
+      if (gameState.hasArtilleryCart) {
+        world.artilleryLeverAnchor.getWorldPosition(_leverPos);
+        const d = handPos.distanceTo(_leverPos);
+        if (d <= 0.36) consider({ kind: 'artilleryLever', dist: d });
+      }
       return best;
     }
 
-    // 0. If holding a deployable, prioritize placing it on valid pedestals or cart sides
+    // 0d. If holding a deployable, prioritize placing it on valid bay, pedestals, or cart sides
+    if (heldDep === 'attachmentRemover') {
+      if (!gameState.hasAttachmentRemover) {
+        world.removerInstallAnchor.getWorldPosition(_removerPos);
+        const d = handPos.distanceTo(_removerPos);
+        if (d <= REMOVER_INSTALL_RADIUS) {
+          consider({ kind: 'removerInstall', dist: d });
+        }
+      }
+      return best;
+    }
+
     if (heldDep === 'turret') {
       for (const pid of ['front', 'left', 'right'] as const) {
         if (gameState.pedestals[pid].hasTurret) {
@@ -1080,7 +1483,7 @@ export function createGameEngine(
       return best;
     }
 
-    // 0b. Pedestals with Turret Base (pick up turret base, or mount/unmount gun on turret)
+    // 0e. Pedestals with Turret Base (pick up turret base, or mount/unmount gun on turret)
     if (!heldMag && !heldDep) {
       for (const pid of ['front', 'left', 'right'] as const) {
         const ped = gameState.pedestals[pid];
@@ -1091,6 +1494,30 @@ export function createGameEngine(
         const d = handPos.distanceTo(_slotPos);
         if (d <= BELT_CONFIG.pedestalGrabRadius) {
           consider({ kind: 'pedestal', id: pid, dist: d });
+        }
+      }
+    }
+
+    // 0f. Rear Attachment Remover Station (cradle + 6 puck pads)
+    if (gameState.hasAttachmentRemover && !heldMag && !heldDep) {
+      const dockedGun = getGunAtLocation(gameState, 'remover');
+      const canUseGunCradle =
+        (Boolean(heldGun) && !dockedGun) || (!heldGun && Boolean(dockedGun));
+      if (canUseGunCradle) {
+        world.removerGunAnchor.getWorldPosition(_removerPos);
+        const d = handPos.distanceTo(_removerPos);
+        if (d <= REMOVER_GUN_RADIUS) {
+          consider({ kind: 'removerGun', dist: d });
+        }
+      }
+      if (!heldGun) {
+        for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+          if (!gameState.removerAttachments[i]) continue;
+          world.removerPadAnchors[i].getWorldPosition(_slotPos);
+          const d = handPos.distanceTo(_slotPos);
+          if (d <= REMOVER_PAD_RADIUS) {
+            consider({ kind: 'removerPad', padIdx: i, dist: d });
+          }
         }
       }
     }
@@ -1122,7 +1549,7 @@ export function createGameEngine(
       }
     }
 
-    // 1b. Quick-Eject Mag Well: 1-handed swap directly by holding gun near a belt slot OR active ammo crate
+    // 1b. Quick-Eject Mag Well: 1-handed swap directly by holding gun near a belt slot OR side shelf ammo box
     if (
       heldGun &&
       !WEAPONS[heldGun.weaponId].isMelee &&
@@ -1146,11 +1573,13 @@ export function createGameEngine(
           });
         }
       }
-      for (const def of AMMO_CRATE_DEFS) {
-        if (!isAmmoDefAvailable(def.type)) continue;
-        const hasBoxMag = Boolean(getMagAtLocation(gameState, def.loc));
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        const s = gameState.sideShelfSlots[i];
+        if (!s || s.kind !== 'ammo') continue;
+        const loc = getMagLocForShelfSlot(i);
+        const hasBoxMag = Boolean(getMagAtLocation(gameState, loc));
         if (heldGun.loadedMagId === null && !hasBoxMag) continue;
-        world.ammoAnchors[def.type].getWorldPosition(_ammoBoxPos);
+        world.sideShelfAnchors[i].getWorldPosition(_ammoBoxPos);
         const dHand = handPos.distanceTo(_ammoBoxPos);
         const dWell = hasGunWell ? _magWellPos.distanceTo(_ammoBoxPos) : dHand;
         const d = Math.min(dHand, dWell);
@@ -1158,8 +1587,9 @@ export function createGameEngine(
           consider({
             kind: 'quickAmmoSwap',
             gunId: heldGun.id,
-            ammoType: def.type,
-            loc: def.loc,
+            ammoType: s.id,
+            slotIdx: i,
+            loc,
             dist: d,
           });
         }
@@ -1194,7 +1624,7 @@ export function createGameEngine(
       }
     }
 
-    // 3b. Rear full-width weapon rack (8 upright slots: grab, place, or swap guns)
+    // 3b. Rear split weapon racks (4 upright slots: grab, place, or swap guns)
     if (!heldMag) {
       for (const slot of RACK_SLOTS) {
         const occupied = Boolean(getGunAtLocation(gameState, slot));
@@ -1207,47 +1637,56 @@ export function createGameEngine(
       }
     }
 
-    // 4. Rear ammo shelf crates (STD infinite + up to 2 active special crates)
+    // 4. Full-length Left & Right Side Shelves (ammo boxes, throwable crates, loose attachment pucks)
     if (!heldGun) {
-      for (const def of AMMO_CRATE_DEFS) {
-        if (!isAmmoDefAvailable(def.type)) continue;
-        const hasBoxMag = Boolean(getMagAtLocation(gameState, def.loc));
-        if (heldMag || hasBoxMag) {
-          world.ammoAnchors[def.type].getWorldPosition(_ammoBoxPos);
-          const d = handPos.distanceTo(_ammoBoxPos);
-          if (d <= AMMO_BOX_CONFIG.interactRadius) {
-            consider({
-              kind: 'ammobox',
-              ammoType: def.type,
-              loc: def.loc,
-              dist: d,
-            });
-          }
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        const s = gameState.sideShelfSlots[i];
+        const magHere = Boolean(getMagAtLocation(gameState, getMagLocForShelfSlot(i)));
+        if (heldMag) {
+          // Only drop/swap mags on ammo boxes
+          if (!s || s.kind !== 'ammo') continue;
+        } else {
+          if (!s && !magHere) continue;
         }
-      }
-    }
-
-    // 4b. Shared rear shelf throwable crates (empty-hand grab)
-    if (!heldGun && !heldMag && !heldDep) {
-      for (const slot of gameState.shelfSlots) {
-        if (!slot || slot.kind !== 'throwable') continue;
-        const tType = slot.id;
-        if (gameState.throwableReserve[tType] <= 0) continue;
-        world.throwableAnchors[tType].getWorldPosition(_slotPos);
+        world.sideShelfAnchors[i].getWorldPosition(_slotPos);
         const d = handPos.distanceTo(_slotPos);
-        if (d <= THROWABLE_CRATE_RADIUS) {
-          consider({ kind: 'throwableBox', throwableType: tType, dist: d });
+        if (d <= SHELF_SLOT_RADIUS + (magHere || s?.kind === 'throwable' ? 0.06 : 0)) {
+          const hasTopItem =
+            !heldMag &&
+            (Boolean(magHere) || (s?.kind === 'throwable' && s.amount > 0));
+          const topGrab = hasTopItem && handPos.y >= _slotPos.y + TOP_GRAB_OFFSET_Y;
+          consider({ kind: 'sideShelf', slotIdx: i, topGrab, dist: d });
+        }
+      }
+
+      // Rear-right Artillery grenade-box slot (empty hand: top grenade vs lower box)
+      if (!heldMag && !heldDep && gameState.artilleryBox && gameState.artilleryBox.amount > 0) {
+        const ab = gameState.artilleryBox;
+        const perCrate = THROWABLES[ab.id].crateCount;
+        const isStacked = ab.amount > perCrate;
+        world.artillerySlotAnchor.getWorldPosition(_slotPos);
+        const d = handPos.distanceTo(_slotPos);
+        if (d <= SHELF_SLOT_RADIUS + (isStacked ? 0.16 : 0.08)) {
+          const topThresholdY = _slotPos.y + (isStacked ? 0.165 + TOP_GRAB_OFFSET_Y : TOP_GRAB_OFFSET_Y);
+          consider({
+            kind: 'artillerySlot',
+            topGrab: handPos.y >= topThresholdY,
+            dist: d,
+          });
         }
       }
     }
 
-    // 5. Rear Scrap / Unload Tray (accepts both guns and clips!)
+    // 5. Rear Scrap / Unload Tray (accepts guns, clips, and loose attachment pucks)
     const scrapMag = getMagAtLocation(gameState, 'scrap');
     const scrapGun = getGunAtLocation(gameState, 'scrap');
+    const scrapAtt = gameState.scrapAttachment;
     const canInteractScrap =
-      (Boolean(heldGun) && !scrapMag) ||
-      (Boolean(heldMag) && !scrapGun) ||
-      (!heldGun && !heldMag && (Boolean(scrapMag) || Boolean(scrapGun)));
+      (Boolean(heldGun) && !scrapMag && !scrapAtt) ||
+      (Boolean(heldMag) && !scrapGun && !scrapAtt) ||
+      (!heldGun &&
+        !heldMag &&
+        (Boolean(scrapMag) || Boolean(scrapGun) || Boolean(scrapAtt)));
     if (canInteractScrap) {
       world.scrapAnchor.getWorldPosition(_scrapPos);
       const d = handPos.distanceTo(_scrapPos);
@@ -1256,12 +1695,26 @@ export function createGameEngine(
       }
     }
 
-    // 6. Front Overdrive Throttle Lever (grip grab in VR even while holding a gun!)
+    // 6. Front Dashboard Levers: Overdrive, Tesla & Artillery (grip grab in VR even while holding a gun!)
     if (gameState.phase === 'wave' && gameState.overdriveCooldownWaves === 0) {
       world.leverAnchor.getWorldPosition(_leverPos);
       const d = handPos.distanceTo(_leverPos);
       if (d <= 0.52) {
         consider({ kind: 'overdriveLever', dist: d });
+      }
+    }
+    if (gameState.hasTeslaCart) {
+      world.teslaLeverAnchor.getWorldPosition(_leverPos);
+      const d = handPos.distanceTo(_leverPos);
+      if (d <= 0.36) {
+        consider({ kind: 'teslaLever', dist: d });
+      }
+    }
+    if (gameState.hasArtilleryCart) {
+      world.artilleryLeverAnchor.getWorldPosition(_leverPos);
+      const d = handPos.distanceTo(_leverPos);
+      if (d <= 0.36) {
+        consider({ kind: 'artilleryLever', dist: d });
       }
     }
 
@@ -1274,27 +1727,282 @@ export function createGameEngine(
     if (!weapons.getHandWorldPosition(hand, _handPos)) return;
 
     const target = resolveHandTarget(hand, _handPos);
-    if (!target) return;
-
     const heldGun = getGunInHand(gameState, hand);
     const heldMag = getMagInHand(gameState, hand);
     const heldDep = gameState.heldDeployables[hand];
     const heldThrow = gameState.heldThrowables[hand];
+    const heldBox = gameState.heldBoxes[hand];
+    const heldAtt = gameState.heldAttachments[hand];
 
-    if (target.kind === 'throwableBox') {
-      const tType = target.throwableType;
-      if (heldThrow === tType) {
-        gameState.heldThrowables[hand] = null;
-        gameState.throwableReserve[tType] += 1;
+    // Dropping a held box or attachment puck in mid-air safely returns/merges it onto the shelves
+    if (!target) {
+      if (heldBox) {
+        returnHeldBoxToShelf(hand);
+      } else if (heldAtt) {
+        returnHeldAttachment(hand);
+      }
+      return;
+    }
+
+    if (target.kind === 'attachToGun' && heldAtt) {
+      const gun = gameState.guns.find((g) => g.id === target.gunId);
+      if (gun && gunNeedsAttachment(gun, heldAtt.id)) {
+        setGunAttachment(gun, heldAtt.id, true);
+        gameState.heldAttachments[hand] = null;
+        audio.playMagIn();
+        dirtyHud = true;
+      }
+      return;
+    }
+
+    if (target.kind === 'removerInstall' && heldDep === 'attachmentRemover') {
+      gameState.hasAttachmentRemover = true;
+      gameState.heldDeployables[hand] = null;
+      audio.playMagIn();
+      world.refreshShopBoard(gameState);
+      dirtyHud = true;
+      return;
+    }
+
+    if (target.kind === 'removerGun') {
+      const dockedGun = getGunAtLocation(gameState, 'remover');
+      if (heldGun && !dockedGun) {
+        dockGunInRemover(heldGun);
+        audio.playMagOut();
+        dirtyHud = true;
+      } else if (!heldGun && !heldMag && !heldDep && dockedGun) {
+        reattachFromRemoverPads(dockedGun);
+        dockedGun.location = hand;
+        audio.playMagIn();
+        dirtyHud = true;
+      }
+      return;
+    }
+
+    if (target.kind === 'removerPad') {
+      const padIdx = target.padIdx;
+      const padAtt = gameState.removerAttachments[padIdx];
+      if (heldAtt && !padAtt) {
+        gameState.removerAttachments[padIdx] = heldAtt.id;
+        gameState.heldAttachments[hand] = null;
         audio.playHolster();
         dirtyHud = true;
-      } else if (!heldGun && !heldMag && !heldDep && !heldThrow) {
-        if (gameState.throwableReserve[tType] > 0) {
-          gameState.throwableReserve[tType] -= 1;
-          gameState.heldThrowables[hand] = tType;
+      } else if (!heldGun && !heldMag && !heldDep && !heldThrow && !heldBox && !heldAtt && padAtt) {
+        gameState.removerAttachments[padIdx] = null;
+        gameState.heldAttachments[hand] = {
+          id: padAtt,
+          originSlot: null,
+          originRemoverPad: padIdx,
+        };
+        audio.playHolster();
+        dirtyHud = true;
+      }
+      return;
+    }
+
+    if (target.kind === 'sideShelf') {
+      const idx = target.slotIdx;
+      const slotItem = gameState.sideShelfSlots[idx];
+      const magLoc = getMagLocForShelfSlot(idx);
+      const slotMag = getMagAtLocation(gameState, magLoc);
+
+      // 1. Holding a box -> place onto empty slot OR merge onto matching crate
+      if (heldBox) {
+        if (!slotItem && !slotMag) {
+          gameState.sideShelfSlots[idx] =
+            heldBox.kind === 'ammo'
+              ? { kind: 'ammo', id: heldBox.id, amount: heldBox.amount }
+              : { kind: 'throwable', id: heldBox.id, amount: heldBox.amount };
+          gameState.heldBoxes[hand] = null;
+          syncTotalsFromShelves(gameState);
+          audio.playHolster();
+          dirtyHud = true;
+        } else if (slotItem && slotItem.kind === heldBox.kind && slotItem.id === heldBox.id) {
+          const cap =
+            slotItem.kind === 'ammo'
+              ? AMMO_TYPES[slotItem.id].crateRounds
+              : THROWABLES[slotItem.id].crateCount;
+          const space = cap - slotItem.amount;
+          if (space > 0) {
+            const add = Math.min(space, heldBox.amount);
+            slotItem.amount += add;
+            heldBox.amount -= add;
+            if (heldBox.amount <= 0) {
+              gameState.heldBoxes[hand] = null;
+            }
+            syncTotalsFromShelves(gameState);
+            audio.playMagIn();
+            dirtyHud = true;
+          }
+        }
+        return;
+      }
+
+      // 2. Holding a loose attachment puck -> place onto empty slot
+      if (heldAtt) {
+        if (!slotItem && !slotMag) {
+          gameState.sideShelfSlots[idx] = { kind: 'attachment', id: heldAtt.id };
+          gameState.heldAttachments[hand] = null;
           audio.playHolster();
           dirtyHud = true;
         }
+        return;
+      }
+
+      // 3. Holding a loose grenade -> return it to matching crate
+      if (heldThrow && slotItem?.kind === 'throwable' && slotItem.id === heldThrow) {
+        const cap = THROWABLES[heldThrow].crateCount;
+        if (slotItem.amount < cap) {
+          slotItem.amount += 1;
+          gameState.heldThrowables[hand] = null;
+          syncTotalsFromShelves(gameState);
+          audio.playHolster();
+          dirtyHud = true;
+        }
+        return;
+      }
+
+      // 4. Holding a magazine -> place/swap onto ammo box
+      if (heldMag && slotItem?.kind === 'ammo') {
+        if (slotMag) slotMag.location = hand;
+        heldMag.location = magLoc;
+        audio.playHolster();
+        dirtyHud = true;
+        return;
+      }
+
+      // 5. Empty hand interactions (high reach grabs top grenade/mag; lower reach grabs whole box)
+      if (!heldGun && !heldMag && !heldDep && !heldThrow) {
+        if (slotItem?.kind === 'ammo') {
+          if (slotMag && (target.topGrab || !slotItem)) {
+            slotMag.location = hand;
+            audio.playHolster();
+            dirtyHud = true;
+          } else {
+            // Lower reach grabs the whole ammo box; tuck any resting mag onto belt or other empty hand
+            if (slotMag) {
+              const otherHand: HandSide =
+                hand === 'hand-left' ? 'hand-right' : 'hand-left';
+              const freeBelt = getFirstFreeMagSlot(gameState);
+              if (freeBelt) {
+                slotMag.location = freeBelt;
+              } else if (isHandEmpty(gameState, otherHand)) {
+                slotMag.location = otherHand;
+              } else {
+                audio.playErrorBuzz();
+                weapons.triggerHandShake(hand);
+                return;
+              }
+            }
+            gameState.heldBoxes[hand] = {
+              kind: 'ammo',
+              id: slotItem.id,
+              amount: slotItem.amount,
+              originSlot: idx,
+            };
+            gameState.sideShelfSlots[idx] = null;
+            syncTotalsFromShelves(gameState);
+            audio.playHolster();
+            dirtyHud = true;
+          }
+        } else if (slotMag) {
+          slotMag.location = hand;
+          audio.playHolster();
+          dirtyHud = true;
+        } else if (slotItem?.kind === 'throwable') {
+          if (target.topGrab) {
+            gameState.heldThrowables[hand] = slotItem.id;
+            slotItem.amount -= 1;
+            if (slotItem.amount <= 0) {
+              gameState.sideShelfSlots[idx] = null;
+            }
+          } else {
+            gameState.heldBoxes[hand] = {
+              kind: 'throwable',
+              id: slotItem.id,
+              amount: slotItem.amount,
+              originSlot: idx,
+            };
+            gameState.sideShelfSlots[idx] = null;
+          }
+          syncTotalsFromShelves(gameState);
+          audio.playHolster();
+          dirtyHud = true;
+        } else if (slotItem?.kind === 'attachment') {
+          gameState.heldAttachments[hand] = {
+            id: slotItem.id,
+            originSlot: idx,
+          };
+          gameState.sideShelfSlots[idx] = null;
+          audio.playHolster();
+          dirtyHud = true;
+        }
+      }
+      return;
+    }
+
+    if (target.kind === 'artillerySlot') {
+      const ab = gameState.artilleryBox;
+      // 1. Holding a throwable box -> place or stack/merge up to 2 boxes worth
+      if (heldBox && heldBox.kind === 'throwable') {
+        const perCrate = THROWABLES[heldBox.id].crateCount;
+        const cap = perCrate * ARTILLERY_CONFIG.maxStackBoxes;
+        if (!ab) {
+          const put = Math.min(cap, heldBox.amount);
+          gameState.artilleryBox = { id: heldBox.id, amount: put };
+          heldBox.amount -= put;
+          if (heldBox.amount <= 0) gameState.heldBoxes[hand] = null;
+          syncTotalsFromShelves(gameState);
+          audio.playHolster();
+          dirtyHud = true;
+        } else if (ab.id === heldBox.id && ab.amount < cap) {
+          const add = Math.min(cap - ab.amount, heldBox.amount);
+          ab.amount += add;
+          heldBox.amount -= add;
+          if (heldBox.amount <= 0) gameState.heldBoxes[hand] = null;
+          syncTotalsFromShelves(gameState);
+          audio.playMagIn();
+          dirtyHud = true;
+        } else {
+          audio.playErrorBuzz();
+          weapons.triggerHandShake(hand);
+        }
+        return;
+      }
+      // 2. Holding a single throwable -> return 1 to matching slot
+      if (heldThrow && ab && ab.id === heldThrow) {
+        const cap = THROWABLES[heldThrow].crateCount * ARTILLERY_CONFIG.maxStackBoxes;
+        if (ab.amount < cap) {
+          ab.amount += 1;
+          gameState.heldThrowables[hand] = null;
+          syncTotalsFromShelves(gameState);
+          audio.playHolster();
+          dirtyHud = true;
+        }
+        return;
+      }
+      // 3. Empty hand: high grabs top grenade; low grabs 1 crate worth (top box if stacked)
+      if (!heldGun && !heldMag && !heldDep && !heldThrow && ab && ab.amount > 0) {
+        if (target.topGrab) {
+          gameState.heldThrowables[hand] = ab.id;
+          ab.amount -= 1;
+          if (ab.amount <= 0) gameState.artilleryBox = null;
+        } else {
+          const perCrate = THROWABLES[ab.id].crateCount;
+          const take = Math.min(perCrate, ab.amount);
+          gameState.heldBoxes[hand] = {
+            kind: 'throwable',
+            id: ab.id,
+            amount: take,
+            originSlot: null,
+            originArtillery: true,
+          };
+          ab.amount -= take;
+          if (ab.amount <= 0) gameState.artilleryBox = null;
+        }
+        syncTotalsFromShelves(gameState);
+        audio.playHolster();
+        dirtyHud = true;
       }
       return;
     }
@@ -1495,35 +2203,40 @@ export function createGameEngine(
       return;
     }
 
-    if (target.kind === 'ammobox') {
-      const existing = getMagAtLocation(gameState, target.loc);
-      if (heldMag) {
-        if (existing) existing.location = hand;
-        heldMag.location = target.loc;
-        audio.playHolster();
-        dirtyHud = true;
-      } else if (existing) {
-        existing.location = hand;
-        audio.playHolster();
-        dirtyHud = true;
-      }
+    if (target.kind === 'overdriveLever') {
+      triggerOverdrive();
       return;
     }
 
-    if (target.kind === 'overdriveLever') {
-      triggerOverdrive();
+    if (target.kind === 'teslaLever' && gameState.hasTeslaCart) {
+      gameState.teslaEnabled = !gameState.teslaEnabled;
+      audio.playLeverSwitch(gameState.teslaEnabled);
+      dirtyHud = true;
+      return;
+    }
+
+    if (target.kind === 'artilleryLever' && gameState.hasArtilleryCart) {
+      gameState.artilleryEnabled = !gameState.artilleryEnabled;
+      audio.playLeverSwitch(gameState.artilleryEnabled);
+      dirtyHud = true;
       return;
     }
 
     if (target.kind === 'scrap') {
       const existingMag = getMagAtLocation(gameState, 'scrap');
       const existingGun = getGunAtLocation(gameState, 'scrap');
-      if (heldGun && !existingMag) {
+      const existingAtt = gameState.scrapAttachment;
+      if (heldAtt && !existingMag && !existingGun && !existingAtt) {
+        gameState.scrapAttachment = heldAtt.id;
+        gameState.heldAttachments[hand] = null;
+        audio.playHolster();
+        dirtyHud = true;
+      } else if (heldGun && !existingMag && !existingAtt) {
         if (existingGun) existingGun.location = hand;
         heldGun.location = 'scrap';
         audio.playHolster();
         dirtyHud = true;
-      } else if (heldMag && !existingGun) {
+      } else if (heldMag && !existingGun && !existingAtt) {
         if (existingMag) existingMag.location = hand;
         heldMag.location = 'scrap';
         audio.playHolster();
@@ -1536,44 +2249,41 @@ export function createGameEngine(
         existingMag.location = hand;
         audio.playHolster();
         dirtyHud = true;
+      } else if (!heldGun && !heldMag && !heldAtt && existingAtt) {
+        gameState.scrapAttachment = null;
+        gameState.heldAttachments[hand] = {
+          id: existingAtt,
+          originSlot: null,
+          fromScrap: true,
+        };
+        audio.playHolster();
+        dirtyHud = true;
       }
     }
   };
 
   const updateVRInteractions = (dt: number) => {
-    // Auto-clear depleted shared shelf slots (special ammo & throwables)
-    for (let i = 0; i < gameState.shelfSlots.length; i++) {
-      const slot = gameState.shelfSlots[i];
-      if (!slot) continue;
-      if (slot.kind === 'ammo') {
-        const type = slot.id;
-        if (gameState.specialAmmo[type] > 0) continue;
-        const loc = (`ammobox-${type}`) as MagLocation;
-        if (!getMagAtLocation(gameState, loc)) {
-          gameState.shelfSlots[i] = null;
-          dirtyHud = true;
-        }
-      } else {
-        const tType = slot.id;
-        if (gameState.throwableReserve[tType] > 0) continue;
-        const stillHeld =
-          gameState.heldThrowables['hand-left'] === tType ||
-          gameState.heldThrowables['hand-right'] === tType;
-        const stillOnBelt =
-          gameState.beltThrowables['belt-0'] === tType ||
-          gameState.beltThrowables['belt-1'] === tType ||
-          gameState.beltThrowables['belt-2'] === tType;
-        if (!stillHeld && !stillOnBelt) {
-          gameState.shelfSlots[i] = null;
-          dirtyHud = true;
-        }
-      }
-    }
-
-    // Auto-unload any clip sitting in the rear scrap/unload tray at capacity-scaled speed
     const getMagTransferRate = (maxAmmo: keyof typeof MAG_TIERS): number =>
       maxAmmo / MAG_TIERS[maxAmmo].fillDurationSeconds;
 
+    // Auto-clear depleted side-shelf boxes (unless a mag is still resting on an ammo box)
+    let shelfChanged = false;
+    for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+      const s = gameState.sideShelfSlots[i];
+      if (!s || s.kind === 'attachment') continue;
+      if (s.amount > 0) continue;
+      if (s.kind === 'ammo' && getMagAtLocation(gameState, getMagLocForShelfSlot(i))) {
+        continue;
+      }
+      gameState.sideShelfSlots[i] = null;
+      shelfChanged = true;
+    }
+    if (shelfChanged) {
+      syncTotalsFromShelves(gameState);
+      dirtyHud = true;
+    }
+
+    // Auto-unload any clip sitting in the rear scrap/unload tray at capacity-scaled speed
     const scrapUnloadMag = getMagAtLocation(gameState, 'scrap');
     if (scrapUnloadMag && scrapUnloadMag.ammo > 0) {
       scrapUnloadMag.refillAccum += getMagTransferRate(scrapUnloadMag.maxAmmo) * dt;
@@ -1582,10 +2292,11 @@ export function createGameEngine(
         scrapUnloadMag.refillAccum -= wantRemove;
         const removed = Math.min(scrapUnloadMag.ammo, wantRemove);
         scrapUnloadMag.ammo -= removed;
-        if (scrapUnloadMag.ammoType === 'standard') {
-          gameState.standardAmmo += removed;
-        } else if (hasAmmoOnShelf(gameState, scrapUnloadMag.ammoType)) {
-          gameState.specialAmmo[scrapUnloadMag.ammoType] += removed;
+        if (
+          scrapUnloadMag.ammoType === 'standard' ||
+          hasAmmoOnShelf(gameState, scrapUnloadMag.ammoType)
+        ) {
+          addAmmoToShelves(gameState, scrapUnloadMag.ammoType, removed);
         }
         if (scrapUnloadMag.ammo <= 0) {
           scrapUnloadMag.ammo = 0;
@@ -1596,6 +2307,8 @@ export function createGameEngine(
         dirtyHud = true;
       }
     }
+
+    const padHighlightsEmpty = new Array<boolean>(REMOVER_PAD_COUNT).fill(false);
 
     if (!gameState.inVR || gameState.phase === 'title' || gameState.phase === 'gameover') {
       weapons.setMagWellHighlight(null, false);
@@ -1608,8 +2321,10 @@ export function createGameEngine(
         world.setPedestalHighlight(pid, false);
       }
       world.setDefenseGhosts('none', gameState, null);
-      for (const def of AMMO_CRATE_DEFS) world.setAmmoBoxHighlight(false, false, def.type);
-      for (const tType of THROWABLE_ORDER) world.setThrowableBoxHighlight(false, tType);
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        world.setSideShelfHighlight(i, 'none');
+      }
+      world.setRemoverHighlight(false, false, padHighlightsEmpty);
       world.setScrapHighlight(false, false);
       return;
     }
@@ -1620,61 +2335,59 @@ export function createGameEngine(
     const leftTarget = hasLeft ? resolveHandTarget('hand-left', _leftHandPos) : null;
     const rightTarget = hasRight ? resolveHandTarget('hand-right', _rightHandPos) : null;
 
-    // Pick only the single closest active ammo crate per hand so adjacent boxes never cross-load
-    const findClosestAmmoType = (
+    // Pick only the single closest side-shelf ammo box per hand so adjacent boxes never cross-load
+    const findClosestAmmoSlot = (
       handPos: THREE.Vector3,
       maxRadius: number,
-    ): AmmoTypeId | null => {
-      let bestType: AmmoTypeId | null = null;
+    ): number => {
+      let bestIdx = -1;
       let bestDist = maxRadius;
-      for (const def of AMMO_CRATE_DEFS) {
-        if (!isAmmoDefAvailable(def.type)) continue;
-        world.ammoAnchors[def.type].getWorldPosition(_ammoBoxPos);
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        const s = gameState.sideShelfSlots[i];
+        if (!s || s.kind !== 'ammo') continue;
+        world.sideShelfAnchors[i].getWorldPosition(_ammoBoxPos);
         const d = handPos.distanceTo(_ammoBoxPos);
         if (d <= bestDist) {
           bestDist = d;
-          bestType = def.type;
+          bestIdx = i;
         }
       }
-      return bestType;
+      return bestIdx;
     };
-    const leftClosestAmmo = hasLeft
-      ? findClosestAmmoType(_leftHandPos, AMMO_BOX_CONFIG.interactRadius)
-      : null;
-    const rightClosestAmmo = hasRight
-      ? findClosestAmmoType(_rightHandPos, AMMO_BOX_CONFIG.interactRadius)
-      : null;
-    const leftClosestRevolverAmmo = hasLeft
-      ? findClosestAmmoType(_leftHandPos, AMMO_BOX_CONFIG.interactRadius * 1.2)
-      : null;
-    const rightClosestRevolverAmmo = hasRight
-      ? findClosestAmmoType(_rightHandPos, AMMO_BOX_CONFIG.interactRadius * 1.2)
-      : null;
+    const leftClosestSlot = hasLeft
+      ? findClosestAmmoSlot(_leftHandPos, AMMO_BOX_CONFIG.interactRadius)
+      : -1;
+    const rightClosestSlot = hasRight
+      ? findClosestAmmoSlot(_rightHandPos, AMMO_BOX_CONFIG.interactRadius)
+      : -1;
+    const leftClosestRevolverSlot = hasLeft
+      ? findClosestAmmoSlot(_leftHandPos, AMMO_BOX_CONFIG.interactRadius * 1.2)
+      : -1;
+    const rightClosestRevolverSlot = hasRight
+      ? findClosestAmmoSlot(_rightHandPos, AMMO_BOX_CONFIG.interactRadius * 1.2)
+      : -1;
 
-    // Refill (or unload-then-swap mismatched clips) across active rear ammo crates
-    for (const def of AMMO_CRATE_DEFS) {
-      if (!isAmmoDefAvailable(def.type)) {
-        world.setAmmoBoxHighlight(false, false, def.type);
-        continue;
-      }
-      world.ammoAnchors[def.type].getWorldPosition(_ammoBoxPos);
-      let anyRefilling = false;
-      const boxHasRounds =
-        def.type === 'standard'
-          ? gameState.standardAmmo > 0
-          : gameState.specialAmmo[def.type] > 0;
+    const shelfRefilling = new Array<boolean>(SIDE_SHELF_SLOT_COUNT).fill(false);
+
+    // 1. Placed side-shelf ammo boxes refill mags sitting on them, mags held nearby, and revolvers held nearby
+    for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+      const s = gameState.sideShelfSlots[i];
+      if (!s || s.kind !== 'ammo') continue;
+      const boxType = s.id;
+      const magLoc = getMagLocForShelfSlot(i);
+      const boxHasRounds = s.amount > 0;
+
       for (const mag of gameState.magazines) {
-        const inBox = mag.location === def.loc;
+        const inBox = mag.location === magLoc;
         const heldNearBox =
-          (mag.location === 'hand-left' && leftClosestAmmo === def.type) ||
-          (mag.location === 'hand-right' && rightClosestAmmo === def.type);
-
+          (mag.location === 'hand-left' && leftClosestSlot === i) ||
+          (mag.location === 'hand-right' && rightClosestSlot === i);
         if (!(inBox || heldNearBox)) continue;
 
         const magRate = getMagTransferRate(mag.maxAmmo);
 
-        // If the clip holds a different ammo type, unload it back to its matching box first (only if this box has ammo to load)
-        if (mag.ammo > 0 && mag.ammoType !== def.type) {
+        // If the clip holds a different ammo type, unload it back to matching box first
+        if (mag.ammo > 0 && mag.ammoType !== boxType) {
           if (!boxHasRounds) {
             mag.refillAccum = 0;
             continue;
@@ -1685,24 +2398,22 @@ export function createGameEngine(
             mag.refillAccum -= wantRemove;
             const removed = Math.min(mag.ammo, wantRemove);
             mag.ammo -= removed;
-            if (mag.ammoType === 'standard') {
-              gameState.standardAmmo += removed;
-            } else if (hasAmmoOnShelf(gameState, mag.ammoType)) {
-              gameState.specialAmmo[mag.ammoType] += removed;
+            if (mag.ammoType === 'standard' || hasAmmoOnShelf(gameState, mag.ammoType)) {
+              addAmmoToShelves(gameState, mag.ammoType, removed);
             }
             if (mag.ammo <= 0) {
               mag.ammo = 0;
-              mag.ammoType = def.type;
+              mag.ammoType = boxType;
               mag.refillAccum = 0;
             }
             audio.playAmmoTick();
             dirtyHud = true;
           }
-          anyRefilling = true;
+          shelfRefilling[i] = true;
           continue;
         }
 
-        if (mag.ammo >= mag.maxAmmo || !boxHasRounds) {
+        if (mag.ammo >= mag.maxAmmo || s.amount <= 0) {
           mag.refillAccum = 0;
           continue;
         }
@@ -1711,40 +2422,32 @@ export function createGameEngine(
         const wantAdd = Math.floor(mag.refillAccum);
         if (wantAdd > 0) {
           mag.refillAccum -= wantAdd;
-          const room = mag.maxAmmo - mag.ammo;
-          let added = Math.min(room, wantAdd);
-          if (def.type === 'standard') {
-            added = Math.min(added, gameState.standardAmmo);
-            gameState.standardAmmo -= added;
-          } else {
-            added = Math.min(added, gameState.specialAmmo[def.type]);
-            gameState.specialAmmo[def.type] -= added;
-          }
+          const added = Math.min(mag.maxAmmo - mag.ammo, wantAdd, s.amount);
           if (added > 0) {
-            if (mag.ammo === 0) {
-              mag.ammoType = def.type;
-            }
+            s.amount -= added;
+            if (mag.ammo === 0) mag.ammoType = boxType;
             mag.ammo += added;
+            syncTotalsFromShelves(gameState);
             audio.playAmmoTick();
             dirtyHud = true;
           }
         }
-        anyRefilling = true;
+        shelfRefilling[i] = true;
       }
 
-      // Revolver VR direct reload: hold the revolver itself onto an ammo box (unload-then-swap if mismatched)
-      const revolverRate = 6 / 2.0; // 2s full cylinder fill/unload
+      // Revolver VR direct reload at placed ammo box
+      const revolverRate = 6 / 2.0;
       for (const gun of gameState.guns) {
         const gCfg = WEAPONS[gun.weaponId];
         if (!gCfg.usesInternalCylinder) continue;
         const heldNearBox =
-          (gun.location === 'hand-left' && leftClosestRevolverAmmo === def.type) ||
-          (gun.location === 'hand-right' && rightClosestRevolverAmmo === def.type);
+          (gun.location === 'hand-left' && leftClosestRevolverSlot === i) ||
+          (gun.location === 'hand-right' && rightClosestRevolverSlot === i);
+        if (!heldNearBox) continue;
         const curAmmo = gun.internalAmmo ?? 0;
         const curType = gun.internalAmmoType ?? 'standard';
-        if (!heldNearBox) continue;
 
-        if (curAmmo > 0 && curType !== def.type) {
+        if (curAmmo > 0 && curType !== boxType) {
           if (!boxHasRounds) {
             gun.internalRefillAccum = 0;
             continue;
@@ -1754,34 +2457,23 @@ export function createGameEngine(
           if (wantRemove > 0) {
             gun.internalRefillAccum -= wantRemove;
             const removed = Math.min(curAmmo, wantRemove);
-            const nextAmmo = curAmmo - removed;
-            gun.internalAmmo = nextAmmo;
-            if (curType === 'standard') {
-              gameState.standardAmmo += removed;
-            } else if (hasAmmoOnShelf(gameState, curType)) {
-              gameState.specialAmmo[curType] += removed;
+            gun.internalAmmo = curAmmo - removed;
+            if (curType === 'standard' || hasAmmoOnShelf(gameState, curType)) {
+              addAmmoToShelves(gameState, curType, removed);
             }
-            if (nextAmmo <= 0) {
+            if (gun.internalAmmo <= 0) {
               gun.internalAmmo = 0;
-              gun.internalAmmoType = def.type;
+              gun.internalAmmoType = boxType;
               gun.internalRefillAccum = 0;
             }
             audio.playAmmoTick();
             dirtyHud = true;
           }
-          anyRefilling = true;
+          shelfRefilling[i] = true;
           continue;
         }
 
-        if (curAmmo >= gCfg.magSize) {
-          gun.internalRefillAccum = 0;
-          continue;
-        }
-        const avail =
-          def.type === 'standard'
-            ? gameState.standardAmmo
-            : gameState.specialAmmo[def.type];
-        if (avail <= 0) {
+        if (curAmmo >= gCfg.magSize || s.amount <= 0) {
           gun.internalRefillAccum = 0;
           continue;
         }
@@ -1789,35 +2481,191 @@ export function createGameEngine(
         const wantAdd = Math.floor(gun.internalRefillAccum);
         if (wantAdd > 0) {
           gun.internalRefillAccum -= wantAdd;
-          const added = Math.min(gCfg.magSize - curAmmo, wantAdd, avail);
+          const added = Math.min(gCfg.magSize - curAmmo, wantAdd, s.amount);
           if (added > 0) {
-            if (def.type === 'standard') gameState.standardAmmo -= added;
-            else gameState.specialAmmo[def.type] -= added;
-            if (curAmmo === 0) gun.internalAmmoType = def.type;
+            s.amount -= added;
+            if (curAmmo === 0) gun.internalAmmoType = boxType;
             gun.internalAmmo = curAmmo + added;
+            syncTotalsFromShelves(gameState);
             audio.playAmmoTick();
             dirtyHud = true;
           }
         }
-        anyRefilling = true;
+        shelfRefilling[i] = true;
       }
-
-      const handNearBox =
-        (leftTarget?.kind === 'ammobox' && leftTarget.ammoType === def.type) ||
-        (rightTarget?.kind === 'ammobox' && rightTarget.ammoType === def.type);
-      const quickNearBox =
-        (leftTarget?.kind === 'quickAmmoSwap' && leftTarget.ammoType === def.type) ||
-        (rightTarget?.kind === 'quickAmmoSwap' && rightTarget.ammoType === def.type);
-      world.setAmmoBoxHighlight(handNearBox, anyRefilling, def.type, quickNearBox);
     }
 
-    // Highlight upper 2-slot throwable crates
-    for (const tType of THROWABLE_ORDER) {
+    // 2. Holding an ammo box in one hand close to a mag or revolver in the other hand reloads it directly!
+    if (hasLeft && hasRight && _leftHandPos.distanceTo(_rightHandPos) <= HAND_RELOAD_RADIUS) {
+      const pairs: Array<[HandSide, HandSide]> = [
+        ['hand-left', 'hand-right'],
+        ['hand-right', 'hand-left'],
+      ];
+      for (const [boxHand, itemHand] of pairs) {
+        const box = gameState.heldBoxes[boxHand];
+        if (!box || box.kind !== 'ammo' || box.amount <= 0) continue;
+        const mag = getMagInHand(gameState, itemHand);
+        if (mag) {
+          const magRate = getMagTransferRate(mag.maxAmmo);
+          if (mag.ammo > 0 && mag.ammoType !== box.id) {
+            mag.refillAccum += magRate * dt;
+            const wantRemove = Math.floor(mag.refillAccum);
+            if (wantRemove > 0) {
+              mag.refillAccum -= wantRemove;
+              const removed = Math.min(mag.ammo, wantRemove);
+              mag.ammo -= removed;
+              if (mag.ammoType === 'standard' || hasAmmoOnShelf(gameState, mag.ammoType)) {
+                addAmmoToShelves(gameState, mag.ammoType, removed);
+              }
+              if (mag.ammo <= 0) {
+                mag.ammo = 0;
+                mag.ammoType = box.id;
+                mag.refillAccum = 0;
+              }
+              audio.playAmmoTick();
+              dirtyHud = true;
+            }
+          } else if (mag.ammo < mag.maxAmmo) {
+            mag.refillAccum += magRate * dt;
+            const wantAdd = Math.floor(mag.refillAccum);
+            if (wantAdd > 0) {
+              mag.refillAccum -= wantAdd;
+              const added = Math.min(mag.maxAmmo - mag.ammo, wantAdd, box.amount);
+              if (added > 0) {
+                box.amount -= added;
+                if (mag.ammo === 0) mag.ammoType = box.id;
+                mag.ammo += added;
+                if (box.amount <= 0) gameState.heldBoxes[boxHand] = null;
+                syncTotalsFromShelves(gameState);
+                audio.playAmmoTick();
+                dirtyHud = true;
+              }
+            }
+          }
+          continue;
+        }
+        const gun = getGunInHand(gameState, itemHand);
+        if (gun && WEAPONS[gun.weaponId].usesInternalCylinder) {
+          const gCfg = WEAPONS[gun.weaponId];
+          const curAmmo = gun.internalAmmo ?? 0;
+          const curType = gun.internalAmmoType ?? 'standard';
+          const revolverRate = 6 / 2.0;
+          if (curAmmo > 0 && curType !== box.id) {
+            gun.internalRefillAccum = (gun.internalRefillAccum ?? 0) + revolverRate * dt;
+            const wantRemove = Math.floor(gun.internalRefillAccum);
+            if (wantRemove > 0) {
+              gun.internalRefillAccum -= wantRemove;
+              const removed = Math.min(curAmmo, wantRemove);
+              gun.internalAmmo = curAmmo - removed;
+              if (curType === 'standard' || hasAmmoOnShelf(gameState, curType)) {
+                addAmmoToShelves(gameState, curType, removed);
+              }
+              if (gun.internalAmmo <= 0) {
+                gun.internalAmmo = 0;
+                gun.internalAmmoType = box.id;
+                gun.internalRefillAccum = 0;
+              }
+              audio.playAmmoTick();
+              dirtyHud = true;
+            }
+          } else if (curAmmo < gCfg.magSize) {
+            gun.internalRefillAccum = (gun.internalRefillAccum ?? 0) + revolverRate * dt;
+            const wantAdd = Math.floor(gun.internalRefillAccum);
+            if (wantAdd > 0) {
+              gun.internalRefillAccum -= wantAdd;
+              const added = Math.min(gCfg.magSize - curAmmo, wantAdd, box.amount);
+              if (added > 0) {
+                box.amount -= added;
+                if (curAmmo === 0) gun.internalAmmoType = box.id;
+                gun.internalAmmo = curAmmo + added;
+                if (box.amount <= 0) gameState.heldBoxes[boxHand] = null;
+                syncTotalsFromShelves(gameState);
+                audio.playAmmoTick();
+                dirtyHud = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Highlight side-shelf slots
+    for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+      const s = gameState.sideShelfSlots[i];
+      const quickActive =
+        (leftTarget?.kind === 'quickAmmoSwap' && leftTarget.slotIdx === i) ||
+        (rightTarget?.kind === 'quickAmmoSwap' && rightTarget.slotIdx === i);
       const hovered =
-        (leftTarget?.kind === 'throwableBox' && leftTarget.throwableType === tType) ||
-        (rightTarget?.kind === 'throwableBox' && rightTarget.throwableType === tType);
-      world.setThrowableBoxHighlight(hovered, tType);
+        (leftTarget?.kind === 'sideShelf' && leftTarget.slotIdx === i) ||
+        (rightTarget?.kind === 'sideShelf' && rightTarget.slotIdx === i);
+      const topHovered =
+        (leftTarget?.kind === 'sideShelf' &&
+          leftTarget.slotIdx === i &&
+          Boolean(leftTarget.topGrab)) ||
+        (rightTarget?.kind === 'sideShelf' &&
+          rightTarget.slotIdx === i &&
+          Boolean(rightTarget.topGrab));
+      const leftBox = gameState.heldBoxes['hand-left'];
+      const rightBox = gameState.heldBoxes['hand-right'];
+      const mergeMatch =
+        hovered &&
+        s !== null &&
+        s.kind !== 'attachment' &&
+        ((leftBox && leftBox.kind === s.kind && leftBox.id === s.id) ||
+          (rightBox && rightBox.kind === s.kind && rightBox.id === s.id));
+      world.setSideShelfHighlight(
+        i,
+        shelfRefilling[i]
+          ? 'refill'
+          : quickActive
+            ? 'quick'
+            : mergeMatch
+              ? 'merge'
+              : topHovered
+                ? 'top'
+                : hovered
+                  ? 'hover'
+                  : 'none',
+      );
     }
+
+    // Highlight rear-right Artillery grenade-box slot
+    const artyHovered =
+      leftTarget?.kind === 'artillerySlot' ||
+      rightTarget?.kind === 'artillerySlot';
+    const artyTop =
+      (leftTarget?.kind === 'artillerySlot' && Boolean(leftTarget.topGrab)) ||
+      (rightTarget?.kind === 'artillerySlot' && Boolean(rightTarget.topGrab));
+    const artyBox = gameState.artilleryBox;
+    const artyMerge =
+      artyHovered &&
+      artyBox !== null &&
+      ((gameState.heldBoxes['hand-left']?.kind === 'throwable' &&
+        gameState.heldBoxes['hand-left']?.id === artyBox.id) ||
+        (gameState.heldBoxes['hand-right']?.kind === 'throwable' &&
+          gameState.heldBoxes['hand-right']?.id === artyBox.id));
+    world.setArtillerySlotHighlight(
+      artyMerge ? 'merge' : artyTop ? 'top' : artyHovered ? 'hover' : 'none',
+    );
+
+    // Highlight rear Attachment Remover bay / gun cradle / 6 puck pads
+    const holdingRemover =
+      gameState.heldDeployables['hand-left'] === 'attachmentRemover' ||
+      gameState.heldDeployables['hand-right'] === 'attachmentRemover';
+    const padHighlights = new Array<boolean>(REMOVER_PAD_COUNT).fill(false);
+    for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+      padHighlights[i] =
+        (leftTarget?.kind === 'removerPad' && leftTarget.padIdx === i) ||
+        (rightTarget?.kind === 'removerPad' && rightTarget.padIdx === i);
+    }
+    const removerGunHint =
+      (leftTarget?.kind === 'removerGun' || rightTarget?.kind === 'removerGun') &&
+      gameState.hasAttachmentRemover;
+    world.setRemoverHighlight(
+      removerGunHint,
+      holdingRemover && !gameState.hasAttachmentRemover,
+      padHighlights,
+    );
 
     // Highlight pedestals when carrying a turret base, valid gun for an empty turret, or aiming empty hand at a mounted unit
     for (const pid of ['front', 'left', 'right'] as const) {
@@ -1870,13 +2718,21 @@ export function createGameEngine(
       leftTarget?.kind === 'overdriveLever' ||
       rightTarget?.kind === 'overdriveLever';
     world.setLeverOverdriveHighlight(handNearLever);
+    world.setTeslaLeverHighlight(
+      leftTarget?.kind === 'teslaLever' || rightTarget?.kind === 'teslaLever',
+    );
+    world.setArtilleryLeverHighlight(
+      leftTarget?.kind === 'artilleryLever' ||
+        rightTarget?.kind === 'artilleryLever',
+    );
 
     const handNearScrap =
       leftTarget?.kind === 'scrap' || rightTarget?.kind === 'scrap';
     world.setScrapHighlight(
       handNearScrap,
       Boolean(getMagAtLocation(gameState, 'scrap')) ||
-        Boolean(getGunAtLocation(gameState, 'scrap')),
+        Boolean(getGunAtLocation(gameState, 'scrap')) ||
+        Boolean(gameState.scrapAttachment),
     );
 
     const magWellTarget =
@@ -2232,8 +3088,7 @@ export function createGameEngine(
       if (gameState.desktopAmmoType !== 'standard') {
         if (gameState.specialAmmo[gameState.desktopAmmoType] > 0) {
           ammoType = gameState.desktopAmmoType;
-          consumed = Math.min(gameState.specialAmmo[ammoType], ammoCost);
-          gameState.specialAmmo[ammoType] -= consumed;
+          consumed = consumeAmmoFromShelves(gameState, ammoType, ammoCost);
           if (gameState.specialAmmo[ammoType] <= 0) {
             gameState.desktopAmmoType = 'standard';
           }
@@ -2245,9 +3100,9 @@ export function createGameEngine(
         if (gameState.standardAmmo <= 0) {
           return false;
         }
-        consumed = Math.min(gameState.standardAmmo, ammoCost);
-        gameState.standardAmmo -= consumed;
+        consumed = consumeAmmoFromShelves(gameState, 'standard', ammoCost);
       }
+      if (consumed <= 0) return false;
     }
 
     const pelletCount =
@@ -2579,6 +3434,62 @@ export function createGameEngine(
       startNextWave();
       return true;
     }
+    if (action === 'toggleTesla') {
+      if (!gameState.hasTeslaCart) return false;
+      gameState.teslaEnabled = !gameState.teslaEnabled;
+      audio.playLeverSwitch(gameState.teslaEnabled);
+      emitHudNow();
+      return true;
+    }
+    if (action === 'toggleArtillery') {
+      if (!gameState.hasArtilleryCart) return false;
+      gameState.artilleryEnabled = !gameState.artilleryEnabled;
+      audio.playLeverSwitch(gameState.artilleryEnabled);
+      emitHudNow();
+      return true;
+    }
+    if (action === 'artillery:slot') {
+      if (gameState.inVR) return false;
+      const ab = gameState.artilleryBox;
+      // Right-click unloads 1 crate back to shelves
+      if (secondary && ab && ab.amount > 0) {
+        const take = Math.min(THROWABLES[ab.id].crateCount, ab.amount);
+        const leftover = addThrowableToShelves(gameState, ab.id, take);
+        const removed = take - leftover;
+        if (removed > 0) {
+          ab.amount -= removed;
+          if (ab.amount <= 0) gameState.artilleryBox = null;
+          audio.playHolster();
+          emitHudNow();
+          return true;
+        }
+        audio.playErrorBuzz();
+        return false;
+      }
+      // Left-click loads up to 1 crate of selected desktop throwable from shelves
+      const loadType = ab?.id ?? gameState.desktopThrowable;
+      if (!loadType || gameState.throwableReserve[loadType] <= 0) {
+        audio.playErrorBuzz();
+        return false;
+      }
+      const perCrate = THROWABLES[loadType].crateCount;
+      const cap = perCrate * ARTILLERY_CONFIG.maxStackBoxes;
+      const current = ab ? ab.amount : 0;
+      const space = cap - current;
+      if (space <= 0) {
+        audio.playErrorBuzz();
+        return false;
+      }
+      const toLoad = Math.min(perCrate, space, gameState.throwableReserve[loadType]);
+      const taken = consumeThrowableFromShelves(gameState, loadType, toLoad);
+      if (taken > 0) {
+        gameState.artilleryBox = { id: loadType, amount: current + taken };
+        audio.playMagIn();
+        emitHudNow();
+        return true;
+      }
+      return false;
+    }
     if (action === 'crushScrap') {
       crushScrap();
       return true;
@@ -2596,6 +3507,83 @@ export function createGameEngine(
       const parts = action.split(':');
       buyStationItem(Number(parts[1]), Number(parts[2]), vrHand);
       return true;
+    }
+    if (action.startsWith('shelf:')) {
+      if (gameState.inVR) return false;
+      const idx = Number(action.slice(6));
+      const s = gameState.sideShelfSlots[idx];
+      if (!s) return false;
+      if (s.kind === 'attachment') {
+        const primary = getPrimaryGun(gameState);
+        if (primary && gunNeedsAttachment(primary, s.id)) {
+          setGunAttachment(primary, s.id, true);
+          gameState.sideShelfSlots[idx] = null;
+          audio.playMagIn();
+          emitHudNow();
+          return true;
+        }
+        audio.playErrorBuzz();
+        return false;
+      }
+      if (s.kind === 'ammo') {
+        gameState.desktopAmmoType = s.id;
+        audio.playHolster();
+        emitHudNow();
+        return true;
+      }
+      if (s.kind === 'throwable') {
+        gameState.desktopThrowable = s.id;
+        audio.playHolster();
+        emitHudNow();
+        return true;
+      }
+      return false;
+    }
+    if (action === 'remover:gun') {
+      if (gameState.inVR || !gameState.hasAttachmentRemover) return false;
+      const docked = getGunAtLocation(gameState, 'remover');
+      if (!docked) {
+        const primary = getPrimaryGun(gameState);
+        if (!primary) return false;
+        dockGunInRemover(primary);
+        const nextGun = gameState.guns.find(
+          (g) => !isTurretLocation(g.location) && g.location !== 'remover',
+        );
+        gameState.activeGunId = nextGun ? nextGun.id : 0;
+        audio.playMagOut();
+        emitHudNow();
+        return true;
+      }
+      reattachFromRemoverPads(docked);
+      docked.location = getFirstFreeHolster(gameState) ?? 'holster-left';
+      gameState.activeGunId = docked.id;
+      audio.playMagIn();
+      emitHudNow();
+      return true;
+    }
+    if (action.startsWith('remover:pad:')) {
+      if (gameState.inVR || !gameState.hasAttachmentRemover) return false;
+      const padIdx = Number(action.slice(12));
+      const att = gameState.removerAttachments[padIdx];
+      if (!att) return false;
+      const primary = getPrimaryGun(gameState);
+      if (primary && gunNeedsAttachment(primary, att)) {
+        setGunAttachment(primary, att, true);
+        gameState.removerAttachments[padIdx] = null;
+        audio.playMagIn();
+        emitHudNow();
+        return true;
+      }
+      const freeSlot = getFirstFreeSideShelfSlot(gameState);
+      if (freeSlot !== -1) {
+        gameState.sideShelfSlots[freeSlot] = { kind: 'attachment', id: att };
+        gameState.removerAttachments[padIdx] = null;
+        audio.playHolster();
+        emitHudNow();
+        return true;
+      }
+      audio.playErrorBuzz();
+      return false;
     }
     return false;
   };
@@ -2679,7 +3667,7 @@ export function createGameEngine(
           if (!type || gameState.throwableReserve[type] <= 0) {
             return false;
           }
-          gameState.throwableReserve[type] -= 1;
+          consumeThrowableFromShelves(gameState, type, 1);
           if (gameState.throwableReserve[type] <= 0) {
             const next = THROWABLE_ORDER.find(
               (t) => gameState.throwableReserve[t] > 0,
@@ -3047,6 +4035,10 @@ export function createGameEngine(
 
         if (gameState.zombies.length === 0) {
           gameState.phase = 'shop';
+          gameState.teslaOnCooldown = false;
+          gameState.artilleryCooldown = 0;
+          gameState.artilleryFlareQueue = 0;
+          gameState.artilleryFlareTimer = 0;
           if (gameState.overdriveCooldownWaves > 0) {
             gameState.overdriveCooldownWaves = Math.max(
               0,
@@ -3174,6 +4166,37 @@ export function createGameEngine(
           weapons.spawnSparks(_zombiePos, 0xcbd5e1, 5);
           audio.playBarbedHit();
           if (res.killed) audio.playZombiePop();
+        }
+
+        // Tesla Cart automatic shockwave discharge on train hit (once per wave when READY)
+        if (
+          gameState.hasTeslaCart &&
+          gameState.teslaEnabled &&
+          !gameState.teslaOnCooldown
+        ) {
+          gameState.teslaOnCooldown = true;
+          _teslaArcTargets.length = 0;
+          const rSq = TESLA_CART_CONFIG.range * TESLA_CART_CONFIG.range;
+          for (let i = gameState.zombies.length - 1; i >= 0; i--) {
+            const z = gameState.zombies[i];
+            if (z.state === 'dying') continue;
+            if (z.x * z.x + z.z * z.z > rSq) continue;
+            const zScale = ZOMBIE_TYPES[z.type].scale;
+            const hitPos = new THREE.Vector3(z.x, 1.15 * zScale, z.z);
+            _teslaArcTargets.push(hitPos);
+            z.shockTimer = Math.max(z.shockTimer, TESLA_CART_CONFIG.stunDuration);
+            const res = zombies.damageZombie(
+              gameState,
+              z.id,
+              TESLA_CART_CONFIG.damage,
+              false,
+            );
+            damageNumbers.spawn(hitPos, res.appliedDamage, 'shock', false);
+            if (res.killed) audio.playZombiePop();
+          }
+          world.triggerTeslaArcs(_teslaArcTargets);
+          audio.playTeslaDischarge();
+          dirtyHud = true;
         }
       },
       (toxicZombie) => {
@@ -3309,6 +4332,108 @@ export function createGameEngine(
       FOG_UNIFORMS.uBeamParams.value[i].w = 0;
     }
 
+    // Artillery Cart auto-firing (loads grenades/flares from rear ARTY AMMO slot)
+    if (
+      gameState.phase === 'wave' &&
+      gameState.hasArtilleryCart &&
+      gameState.artilleryEnabled &&
+      gameState.artilleryBox &&
+      gameState.artilleryBox.amount > 0
+    ) {
+      const ab = gameState.artilleryBox;
+      const launchArtilleryRound = (type: ThrowableId, tx: number, tz: number) => {
+        _artyTargetPos.set(tx, 0.08, tz);
+        world.aimArtilleryAt(_artyTargetPos, true);
+        world.artilleryMuzzleAnchor.getWorldPosition(_artyMuzzlePos);
+        const dx = tx - _artyMuzzlePos.x;
+        const dz = tz - _artyMuzzlePos.z;
+        const horizDist = Math.hypot(dx, dz);
+        const flightTime = Math.max(0.75, Math.min(1.65, 0.55 + horizDist * 0.055));
+        const vy =
+          (0.08 - _artyMuzzlePos.y + 0.5 * THROWABLE_PHYSICS.gravity * flightTime * flightTime) /
+          flightTime;
+        gameState.activeThrowables.push({
+          id: gameState.nextThrowableId++,
+          type,
+          stage: 'flying',
+          x: _artyMuzzlePos.x,
+          y: _artyMuzzlePos.y,
+          z: _artyMuzzlePos.z,
+          vx: dx / flightTime,
+          vy,
+          vz: dz / flightTime,
+          timer: THROWABLES[type].duration,
+          maxTimer: THROWABLES[type].duration,
+          tickTimer: 0,
+        });
+        audio.playArtilleryFire();
+        dirtyHud = true;
+      };
+
+      if (ab.id === 'flare') {
+        if (gameState.artilleryFlareQueue > 0) {
+          gameState.artilleryFlareTimer -= dt;
+          if (gameState.artilleryFlareTimer <= 0) {
+            const idx = ARTILLERY_CONFIG.flareCount - gameState.artilleryFlareQueue;
+            const spreadAngles = [-0.95, -0.32, 0.32, 0.95];
+            const angle =
+              (spreadAngles[idx % spreadAngles.length] ?? 0) +
+              (Math.random() - 0.5) * 0.25;
+            const dist =
+              ARTILLERY_CONFIG.flareMinDist +
+              Math.random() *
+                (ARTILLERY_CONFIG.flareMaxDist - ARTILLERY_CONFIG.flareMinDist);
+            // Fire out into the front arc (negative Z) past dense fog edge
+            launchArtilleryRound('flare', Math.sin(angle) * dist, -Math.cos(angle) * dist);
+            ab.amount -= 1;
+            gameState.artilleryFlareQueue -= 1;
+            gameState.artilleryFlareTimer = ARTILLERY_CONFIG.flareInterval;
+            if (ab.amount <= 0) {
+              gameState.artilleryBox = null;
+              gameState.artilleryFlareQueue = 0;
+            }
+          }
+        } else {
+          const anyFlareActive = gameState.activeThrowables.some(
+            (t) => t.type === 'flare',
+          );
+          if (!anyFlareActive) {
+            gameState.artilleryFlareQueue = Math.min(
+              ARTILLERY_CONFIG.flareCount,
+              ab.amount,
+            );
+            gameState.artilleryFlareTimer = 0;
+          }
+        }
+      } else {
+        gameState.artilleryCooldown = Math.max(0, gameState.artilleryCooldown - dt);
+        if (gameState.artilleryCooldown <= 0) {
+          let bestZ: ZombieData | null = null;
+          let bestDist = Infinity;
+          for (let i = 0; i < gameState.zombies.length; i++) {
+            const z = gameState.zombies[i];
+            if (z.state === 'dying') continue;
+            const d = Math.hypot(z.x, z.z);
+            if (d < ARTILLERY_CONFIG.minRange || d > ARTILLERY_CONFIG.maxRange) {
+              continue;
+            }
+            if (d < bestDist) {
+              bestDist = d;
+              bestZ = z;
+            }
+          }
+          if (bestZ) {
+            launchArtilleryRound(ab.id, bestZ.x, bestZ.z);
+            ab.amount -= 1;
+            if (ab.amount <= 0) {
+              gameState.artilleryBox = null;
+            }
+            gameState.artilleryCooldown = ARTILLERY_CONFIG.fireInterval;
+          }
+        }
+      }
+    }
+
     // Update flying/lingering throwables & pack active white flares into fog-clearing uniforms
     updateActiveThrowables(dt);
     let flareIdx = 0;
@@ -3329,10 +4454,13 @@ export function createGameEngine(
       dt,
       gameState,
       camera,
-      world.ammoAnchors,
+      world.sideShelfAnchors,
       world.scrapAnchor,
       world.rackAnchors,
       world.pedestalTurretGunMounts,
+      world.removerGunAnchor,
+      world.removerPadAnchors,
+      world.artillerySlotAnchor,
     );
 
     // Host-authoritative Auto-Turret targeting, fixed-speed tracking, and firing

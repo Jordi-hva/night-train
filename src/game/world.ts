@@ -1,9 +1,7 @@
 import * as THREE from 'three';
 import {
-  AMMO_BOX_CONFIG,
   AMMO_TYPES,
   ATTACHMENTS,
-  AmmoTypeId,
   CART_CONFIG,
   CITY_SAFE_ZONE_KM,
   COLORS,
@@ -12,10 +10,9 @@ import {
   FOG_UNIFORMS,
   MAG_TIERS,
   STATION_STALL_ITEMS,
-  THROWABLE_ORDER,
+  TESLA_CART_CONFIG,
   THROWABLES,
   TRADER_CONFIG,
-  ThrowableId,
   UPGRADES,
   WEAPONS,
   ZOMBIE_TYPES,
@@ -24,31 +21,41 @@ import {
 } from './config';
 import {
   CartDefenseSide,
-  DeployableId,
   GameState,
   PedestalId,
   RACK_SLOTS,
+  REMOVER_PAD_COUNT,
   RackSlot,
+  SIDE_SHELF_SLOT_COUNT,
   ShopOffer,
   ZombieSide,
-  findShelfSlotForAmmo,
-  findShelfSlotForThrowable,
+  findSideShelfSlotForAmmo,
+  findSideShelfSlotForThrowable,
+  getArtilleryStatus,
+  getAttachmentScrapRefund,
   getGunAtLocation,
   getLanternFogScale,
   getMagAtLocation,
   getOfferCost,
   getPrimaryGun,
   getRepairCost,
+  getTeslaStatus,
   gunNeedsAttachment,
   hasAnyFreeHand,
-  isSharedShelfFull,
+  isSideShelfFull,
 } from './state';
 
 export type WorldInteractAction =
   | 'nextWave'
+  | 'toggleTesla'
+  | 'toggleArtillery'
   | `offer:${number}`
   | `station:${number}:${number}`
   | `turret:${PedestalId}`
+  | `shelf:${number}`
+  | 'artillery:slot'
+  | 'remover:gun'
+  | `remover:pad:${number}`
   | 'crushScrap'
   | 'restart';
 
@@ -78,25 +85,38 @@ interface OfferCardSlot {
 export interface WorldController {
   cartGroup: THREE.Group;
   interactables: THREE.Object3D[];
-  ammoRefillAnchor: THREE.Object3D;
-  ammoAnchors: Record<AmmoTypeId, THREE.Object3D>;
-  throwableAnchors: Record<ThrowableId, THREE.Object3D>;
+  sideShelfAnchors: THREE.Object3D[];
+  artillerySlotAnchor: THREE.Object3D;
+  artilleryMuzzleAnchor: THREE.Object3D;
+  removerGunAnchor: THREE.Object3D;
+  removerPadAnchors: THREE.Object3D[];
+  removerInstallAnchor: THREE.Object3D;
   scrapAnchor: THREE.Object3D;
   leverAnchor: THREE.Object3D;
+  teslaLeverAnchor: THREE.Object3D;
+  artilleryLeverAnchor: THREE.Object3D;
   rackAnchors: Record<RackSlot, THREE.Object3D>;
   pedestalAnchors: Record<PedestalId, THREE.Object3D>;
   pedestalTurretGunMounts: Record<PedestalId, THREE.Object3D>;
   getTurretInteractables: () => THREE.Object3D[];
   defenseAnchors: Record<CartDefenseSide, THREE.Object3D>;
-  setAmmoBoxHighlight: (
-    highlighted: boolean,
-    refilling: boolean,
-    type?: AmmoTypeId,
-    quickHighlight?: boolean,
+  setSideShelfHighlight: (
+    slotIdx: number,
+    mode: 'none' | 'hover' | 'merge' | 'refill' | 'quick' | 'top',
   ) => void;
-  setThrowableBoxHighlight: (highlighted: boolean, type: ThrowableId) => void;
+  setArtillerySlotHighlight: (mode: 'none' | 'hover' | 'merge' | 'top') => void;
+  setRemoverHighlight: (
+    gunHighlight: boolean,
+    installHint: boolean,
+    padHighlights: boolean[],
+  ) => void;
   setScrapHighlight: (highlighted: boolean, hasItemInTray: boolean) => void;
   setLeverOverdriveHighlight: (active: boolean) => void;
+  setTeslaLeverHighlight: (active: boolean) => void;
+  setArtilleryLeverHighlight: (active: boolean) => void;
+  triggerTeslaArcs: (targets: THREE.Vector3[]) => void;
+  getTeslaOrbWorldPosition: (out: THREE.Vector3) => THREE.Vector3;
+  aimArtilleryAt: (target: THREE.Vector3, fireFlash?: boolean) => void;
   setPedestalHighlight: (id: PedestalId, active: boolean) => void;
   setRackHighlight: (slot: RackSlot, active: boolean) => void;
   setDefenseGhosts: (
@@ -1207,6 +1227,339 @@ export function createWorld(scene: THREE.Scene): WorldController {
     }
   }
 
+  // --- Open, See-Through Tesla Cart & Artillery Cart (placed between Player Cart and Passenger Cart) ---
+  const SUPPORT_CART_LEN = 2.9;
+  const SUPPORT_CART_GAP = 0.44;
+  const SUPPORT_CART_STRIDE = SUPPORT_CART_LEN + SUPPORT_CART_GAP;
+  const supportRailTopGeo = trackDisposable(new THREE.BoxGeometry(0.055, 0.045, SUPPORT_CART_LEN - 0.14));
+  const supportRailMidGeo = trackDisposable(new THREE.BoxGeometry(0.036, 0.028, SUPPORT_CART_LEN - 0.14));
+  const supportPostGeo = trackDisposable(new THREE.BoxGeometry(0.05, 0.94, 0.05));
+  const supportSpindleGeo = trackDisposable(new THREE.BoxGeometry(0.026, 0.86, 0.026));
+  const supportEndBarGeo = trackDisposable(new THREE.BoxGeometry(0.84, 0.045, 0.045));
+  const supportEndMidGeo = trackDisposable(new THREE.BoxGeometry(0.84, 0.028, 0.03));
+  const supportGateGeo = trackDisposable(new THREE.BoxGeometry(0.56, 0.038, 0.032));
+  const supportDeckGeo = trackDisposable(new THREE.BoxGeometry(2.26, 0.08, SUPPORT_CART_LEN));
+  const supportFrameGeo = trackDisposable(new THREE.BoxGeometry(2.3, 0.16, SUPPORT_CART_LEN + 0.06));
+  const supportCouplerGeo = trackDisposable(new THREE.BoxGeometry(0.28, 0.12, 0.48));
+  const supportBumperGeo = trackDisposable(new THREE.CylinderGeometry(0.075, 0.075, 0.14, 8));
+
+  const buildOpenSupportCartFrame = (parent: THREE.Group, accentColor: number) => {
+    const frame = new THREE.Mesh(supportFrameGeo, wagonIronMat);
+    frame.position.set(0, 0.72, 0);
+    const deck = new THREE.Mesh(supportDeckGeo, wagonDeckMat);
+    deck.position.set(0, 0.84, 0);
+    parent.add(frame, deck);
+
+    // Accent side decal stripes
+    const decalMat = trackDisposable(new THREE.MeshBasicMaterial({ color: accentColor }));
+    const decalGeo = trackDisposable(new THREE.BoxGeometry(0.025, 0.06, 1.4));
+    for (const sx of [-1, 1]) {
+      const decal = new THREE.Mesh(decalGeo, decalMat);
+      decal.position.set(sx * 1.158, 0.72, 0);
+      parent.add(decal);
+
+      // Passenger-style open side railings (brass top, iron mid + spindles)
+      const topRail = new THREE.Mesh(supportRailTopGeo, wagonBrassMat);
+      topRail.position.set(sx * 1.09, 1.79, 0);
+      const midRail = new THREE.Mesh(supportRailMidGeo, wagonIronMat);
+      midRail.position.set(sx * 1.09, 1.34, 0);
+      parent.add(topRail, midRail);
+
+      for (const rz of [-1.36, 1.36]) {
+        const post = new THREE.Mesh(supportPostGeo, wagonIronMat);
+        post.position.set(sx * 1.09, 1.35, rz);
+        parent.add(post);
+      }
+      for (const rz of [-0.9, -0.45, 0, 0.45, 0.9]) {
+        const sp = new THREE.Mesh(supportSpindleGeo, wagonIronMat);
+        sp.position.set(sx * 1.09, 1.32, rz);
+        parent.add(sp);
+      }
+    }
+
+    // End railings + classic buffers matching the passenger cart balconies
+    for (const endSign of [-1, 1]) {
+      const oz = endSign * 1.36;
+      for (const sx of [-1, 1]) {
+        const eTop = new THREE.Mesh(supportEndBarGeo, wagonBrassMat);
+        eTop.position.set(sx * 0.68, 1.79, oz);
+        const eMid = new THREE.Mesh(supportEndMidGeo, wagonIronMat);
+        eMid.position.set(sx * 0.68, 1.34, oz);
+        parent.add(eTop, eMid);
+        for (const rx of [0.38, 0.64, 0.9]) {
+          const sp = new THREE.Mesh(supportSpindleGeo, wagonIronMat);
+          sp.position.set(sx * rx, 1.32, oz);
+          parent.add(sp);
+        }
+        const bumper = new THREE.Mesh(supportBumperGeo, wagonIronMat);
+        bumper.rotation.x = Math.PI / 2;
+        bumper.position.set(sx * 0.74, 0.68, endSign * (SUPPORT_CART_LEN * 0.5 + 0.08));
+        parent.add(bumper);
+      }
+      const gate = new THREE.Mesh(supportGateGeo, wagonBrassMat);
+      gate.position.set(0, 1.44, oz);
+      parent.add(gate);
+    }
+
+    // Front coupler bar linking forward toward the previous cart
+    const cBar = new THREE.Mesh(supportCouplerGeo, trimMat);
+    cBar.position.set(0, 0.62, -SUPPORT_CART_LEN * 0.5 - 0.22);
+    parent.add(cBar);
+
+    // Wheel axles (rotating with train motion)
+    for (const wz of [-0.95, 0.95]) {
+      const axle = new THREE.Mesh(wagonAxleGeo, wheelMat);
+      axle.rotation.z = Math.PI / 2;
+      axle.position.set(0, 0.37, wz);
+      parent.add(axle);
+      for (const wx of [-0.72, 0.72]) {
+        const wheel = new THREE.Mesh(wagonWheelGeo, wheelMat);
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(wx, 0.37, wz);
+        parent.add(wheel);
+        wheelMeshes.push(wheel);
+      }
+    }
+  };
+
+  // --- Tesla Cart (open see-through coil tower) ---
+  const teslaCartGroup = new THREE.Group();
+  teslaCartGroup.visible = false;
+  cartGroup.add(teslaCartGroup);
+  buildOpenSupportCartFrame(teslaCartGroup, 0x22d3ee);
+
+  const teslaBase = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.46, 0.58, 0.38, 8)),
+    wagonIronMat,
+  );
+  teslaBase.position.set(0, 1.07, 0);
+  const teslaStem = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.14, 0.24, 1.72, 8)),
+    wagonTrimMat,
+  );
+  teslaStem.position.set(0, 2.08, 0);
+  teslaCartGroup.add(teslaBase, teslaStem);
+
+  const copperMat = makeLambert(0xb87333);
+  for (let i = 0; i < 4; i++) {
+    const r = 0.36 - i * 0.04;
+    const coil = new THREE.Mesh(
+      trackDisposable(new THREE.TorusGeometry(r, 0.042, 6, 12)),
+      copperMat,
+    );
+    coil.rotation.x = Math.PI / 2;
+    coil.position.set(0, 1.65 + i * 0.3, 0);
+    teslaCartGroup.add(coil);
+  }
+
+  const teslaCrownTorus = new THREE.Mesh(
+    trackDisposable(new THREE.TorusGeometry(0.42, 0.068, 8, 16)),
+    wagonBrassMat,
+  );
+  teslaCrownTorus.rotation.x = Math.PI / 2;
+  teslaCrownTorus.position.set(0, 2.95, 0);
+  teslaCartGroup.add(teslaCrownTorus);
+
+  const teslaOrbMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+  );
+  const teslaOrb = new THREE.Mesh(
+    trackDisposable(new THREE.IcosahedronGeometry(0.24, 1)),
+    teslaOrbMat,
+  );
+  teslaOrb.position.set(0, 3.08, 0);
+  teslaCartGroup.add(teslaOrb);
+
+  const teslaOrbAnchor = new THREE.Object3D();
+  teslaOrbAnchor.position.set(0, 3.08, 0);
+  teslaCartGroup.add(teslaOrbAnchor);
+
+  const teslaWaveRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const teslaWaveRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.85, 1.05, 24)),
+    teslaWaveRingMat,
+  );
+  teslaWaveRing.rotation.x = -Math.PI / 2;
+  teslaWaveRing.position.set(0, 1.4, 0);
+  teslaWaveRing.visible = false;
+  teslaCartGroup.add(teslaWaveRing);
+
+  // Subtle bolt decal plates on left/right side rails
+  const makeBadgeTex = (bg: string, fg: string, glyph: string) => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const x = c.getContext('2d')!;
+    x.fillStyle = bg;
+    x.fillRect(0, 0, 128, 128);
+    x.strokeStyle = fg;
+    x.lineWidth = 8;
+    x.strokeRect(6, 6, 116, 116);
+    x.fillStyle = fg;
+    x.font = 'bold 64px sans-serif';
+    x.textAlign = 'center';
+    x.textBaseline = 'middle';
+    x.fillText(glyph, 64, 68);
+    const t = trackDisposable(new THREE.CanvasTexture(c));
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  const teslaBadgeMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ map: makeBadgeTex('#082f49', '#38bdf8', '⚡') }),
+  );
+  const teslaBadgeGeo = trackDisposable(new THREE.PlaneGeometry(0.32, 0.32));
+  for (const sx of [-1, 1]) {
+    const b = new THREE.Mesh(teslaBadgeGeo, teslaBadgeMat);
+    b.position.set(sx * 0.42, 1.08, 0);
+    b.rotation.y = sx * (Math.PI / 2);
+    teslaCartGroup.add(b);
+  }
+
+  // Pooled 3D lightning bolt segments (added to scene root so targets use exact world coords)
+  const MAX_TESLA_BOLTS = 14;
+  const BOLT_SEGS = 4;
+  const boltMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xa5f3fc,
+      transparent: true,
+      opacity: 0.96,
+    }),
+  );
+  const boltSegGeo = trackDisposable(new THREE.BoxGeometry(0.065, 0.065, 1));
+  const boltMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < MAX_TESLA_BOLTS * BOLT_SEGS; i++) {
+    const m = new THREE.Mesh(boltSegGeo, boltMat);
+    m.visible = false;
+    scene.add(m);
+    boltMeshes.push(m);
+  }
+  let teslaArcTimer = 0;
+  const teslaArcTargets: THREE.Vector3[] = [];
+  const _tStart = new THREE.Vector3();
+  const _tA = new THREE.Vector3();
+  const _tB = new THREE.Vector3();
+  const _tMid = new THREE.Vector3();
+  const _tDir = new THREE.Vector3();
+
+  // --- Artillery Cart (open see-through mortar platform) ---
+  const artilleryCartGroup = new THREE.Group();
+  artilleryCartGroup.visible = false;
+  cartGroup.add(artilleryCartGroup);
+  buildOpenSupportCartFrame(artilleryCartGroup, 0xf59e0b);
+
+  const artyBadgeMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ map: makeBadgeTex('#291c07', '#fbbf24', '✦') }),
+  );
+  for (const sx of [-1, 1]) {
+    const b = new THREE.Mesh(teslaBadgeGeo, artyBadgeMat);
+    b.position.set(sx * 0.48, 1.08, 0);
+    b.rotation.y = sx * (Math.PI / 2);
+    artilleryCartGroup.add(b);
+  }
+
+  const artyBase = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.58, 0.68, 0.28, 10)),
+    wagonIronMat,
+  );
+  artyBase.position.set(0, 1.02, 0);
+  artilleryCartGroup.add(artyBase);
+
+  const artilleryYawPivot = new THREE.Group();
+  artilleryYawPivot.position.set(0, 1.18, 0);
+  artilleryCartGroup.add(artilleryYawPivot);
+
+  for (const sx of [-0.26, 0.26]) {
+    const cheek = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.1, 0.56, 0.62)),
+      wagonTrimMat,
+    );
+    cheek.position.set(sx, 0.28, 0);
+    artilleryYawPivot.add(cheek);
+  }
+  const artyShield = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.76, 0.44, 0.06)),
+    makeLambert(0x3f4756),
+  );
+  artyShield.position.set(0, 0.34, -0.32);
+  artyShield.rotation.x = -0.22;
+  artilleryYawPivot.add(artyShield);
+
+  const artilleryPitchPivot = new THREE.Group();
+  artilleryPitchPivot.position.set(0, 0.42, 0);
+  artilleryPitchPivot.rotation.x = 0.65;
+  artilleryYawPivot.add(artilleryPitchPivot);
+
+  const artyBarrel = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.15, 0.21, 1.55, 10)),
+    wagonIronMat,
+  );
+  artyBarrel.rotation.x = -Math.PI / 2;
+  artyBarrel.position.set(0, 0, -0.52);
+  artilleryPitchPivot.add(artyBarrel);
+
+  for (const bz of [-0.12, -0.96, -1.24]) {
+    const band = new THREE.Mesh(
+      trackDisposable(new THREE.CylinderGeometry(0.19, 0.19, 0.09, 10)),
+      wagonBrassMat,
+    );
+    band.rotation.x = -Math.PI / 2;
+    band.position.set(0, 0, bz);
+    artilleryPitchPivot.add(band);
+  }
+
+  const artilleryMuzzleAnchor = new THREE.Object3D();
+  artilleryMuzzleAnchor.position.set(0, 0, -1.34);
+  artilleryPitchPivot.add(artilleryMuzzleAnchor);
+
+  const artyFlashMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0,
+    }),
+  );
+  const artyFlash = new THREE.Mesh(
+    trackDisposable(new THREE.IcosahedronGeometry(0.32, 0)),
+    artyFlashMat,
+  );
+  artyFlash.position.set(0, 0, -1.42);
+  artyFlash.visible = false;
+  artilleryPitchPivot.add(artyFlash);
+  let artyFlashTimer = 0;
+  let artyRecoil = 0;
+
+  const updateTrainCoupling = (state: GameState) => {
+    let cursorZ = halfL; // rear edge of player cart
+    if (state.hasTeslaCart) {
+      const centerZ = cursorZ + SUPPORT_CART_GAP + SUPPORT_CART_LEN * 0.5;
+      teslaCartGroup.visible = true;
+      teslaCartGroup.position.set(0, 0, centerZ);
+      cursorZ = centerZ + SUPPORT_CART_LEN * 0.5;
+    } else {
+      teslaCartGroup.visible = false;
+    }
+    if (state.hasArtilleryCart) {
+      const centerZ = cursorZ + SUPPORT_CART_GAP + SUPPORT_CART_LEN * 0.5;
+      artilleryCartGroup.visible = true;
+      artilleryCartGroup.position.set(0, 0, centerZ);
+      cursorZ = centerZ + SUPPORT_CART_LEN * 0.5;
+    } else {
+      artilleryCartGroup.visible = false;
+    }
+    const desiredWagonZ = cursorZ + 0.52 + 3.05;
+    wGroup.position.z = desiredWagonZ;
+    // Keep front coupler right behind the player cart when empty or hidden behind the first support cart
+    coupler.position.z = halfL + 0.25;
+    couplerKnuckle.position.z = halfL + 0.48;
+  };
+
   // --- Deployable Armor Plating & Rail Spikes (Left / Right / Front) + Placement Ghosts ---
   const lightArmorMat = makeLambert(0x64748b);
   const heavyArmorMat = makeLambert(0x334155);
@@ -1829,7 +2182,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   headlampLens.position.set(0, deckY + 0.28, -halfL - noseLen - 0.12);
   cartGroup.add(headlampLens);
 
-  // --- Wide Front Command Dashboard (Throttle Lever + Hull/Armor/Spikes Screen + future control bay) ---
+  // --- Wide Front Command Dashboard (Throttle Lever + Centered Status Screen + Tesla/Artillery Levers) ---
   const interactables: THREE.Object3D[] = [];
 
   const dashConsole = new THREE.Group();
@@ -1837,14 +2190,14 @@ export function createWorld(scene: THREE.Scene): WorldController {
   cartGroup.add(dashConsole);
 
   const consoleBody = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.66, 0.68, 0.26)),
+    trackDisposable(new THREE.BoxGeometry(2.1, 0.68, 0.26)),
     trimMat,
   );
   consoleBody.position.set(0, 0.34, 0);
   dashConsole.add(consoleBody);
 
   const consoleLip = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.72, 0.05, 0.34)),
+    trackDisposable(new THREE.BoxGeometry(2.16, 0.05, 0.34)),
     railBarMat,
   );
   consoleLip.position.set(0, 0.69, 0.02);
@@ -1852,7 +2205,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
   // Left Wing: Throttle / Overdrive Lever
   const leverBay = new THREE.Group();
-  leverBay.position.set(-0.56, 0, 0);
+  leverBay.position.set(-0.78, 0, 0);
   dashConsole.add(leverBay);
 
   const readyStripMat = trackDisposable(
@@ -1913,12 +2266,110 @@ export function createWorld(scene: THREE.Scene): WorldController {
   leverPivot.add(leverHitbox);
   interactables.push(leverHitbox);
 
-  // Center/Right: Wide Diegetic Display (Wave, Cash, Hull HP, L/F/R Armor & Spikes, Overdrive)
+  // Right Wing: Tesla & Artillery Toggle Levers (hidden until each cart is owned)
+  const buildSystemLever = (
+    x: number,
+    labelText: string,
+    accentHex: number,
+    action: WorldInteractAction,
+  ) => {
+    const bay = new THREE.Group();
+    bay.position.set(x, 0, 0);
+    bay.visible = false;
+    dashConsole.add(bay);
+
+    const lblCanvas = document.createElement('canvas');
+    lblCanvas.width = 160;
+    lblCanvas.height = 48;
+    const lblCtx = lblCanvas.getContext('2d')!;
+    lblCtx.fillStyle = '#0f172a';
+    lblCtx.fillRect(0, 0, 160, 48);
+    lblCtx.fillStyle = '#' + accentHex.toString(16).padStart(6, '0');
+    lblCtx.font = 'bold 24px system-ui, sans-serif';
+    lblCtx.textAlign = 'center';
+    lblCtx.textBaseline = 'middle';
+    lblCtx.fillText(labelText, 80, 25);
+    const lblTex = trackDisposable(new THREE.CanvasTexture(lblCanvas));
+    lblTex.colorSpace = THREE.SRGBColorSpace;
+    const lblMesh = new THREE.Mesh(
+      trackDisposable(new THREE.PlaneGeometry(0.21, 0.064)),
+      trackDisposable(new THREE.MeshBasicMaterial({ map: lblTex })),
+    );
+    lblMesh.position.set(0, 0.59, 0.136);
+    bay.add(lblMesh);
+
+    const stripMat = trackDisposable(
+      new THREE.MeshBasicMaterial({ color: 0x334155 }),
+    );
+    const strip = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.21, 0.04, 0.025)),
+      stripMat,
+    );
+    strip.position.set(0, 0.525, 0.136);
+    bay.add(strip);
+
+    const pivot = new THREE.Group();
+    pivot.position.set(0, 0.69, 0);
+    bay.add(pivot);
+
+    const shaft = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.036, 0.24, 0.036)),
+      railBarMat,
+    );
+    shaft.position.set(0, 0.12, 0);
+    pivot.add(shaft);
+
+    const knobMat = trackDisposable(
+      new THREE.MeshBasicMaterial({ color: accentHex }),
+    );
+    const knob = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.14, 0.06, 0.07)),
+      knobMat,
+    );
+    knob.position.set(0, 0.24, 0);
+    pivot.add(knob);
+
+    const anchor = new THREE.Object3D();
+    anchor.position.set(0, 0.24, 0);
+    pivot.add(anchor);
+
+    const ringMat = trackDisposable(
+      new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+      }),
+    );
+    const ring = new THREE.Mesh(
+      trackDisposable(new THREE.RingGeometry(0.09, 0.12, 16)),
+      ringMat,
+    );
+    ring.position.set(0, 0.24, 0.048);
+    ring.visible = false;
+    pivot.add(ring);
+
+    const hitbox = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.28, 0.4, 0.34)),
+      trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+    );
+    hitbox.position.set(0, 0.18, 0);
+    hitbox.userData.interactAction = action;
+    pivot.add(hitbox);
+    interactables.push(hitbox);
+
+    return { bay, pivot, anchor, ring, knobMat, stripMat };
+  };
+
+  const teslaLever = buildSystemLever(0.66, 'TESLA', 0x22d3ee, 'toggleTesla');
+  const artilleryLever = buildSystemLever(0.9, 'ARTY', 0xf59e0b, 'toggleArtillery');
+
+  // Center: Wide Diegetic Display (Wave, Cash, Hull HP, L/F/R Armor & Spikes, Overdrive, Tesla/Artillery)
   const dashFrame = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.06, 0.54, 0.05)),
+    trackDisposable(new THREE.BoxGeometry(1.12, 0.56, 0.05)),
     trimMat,
   );
-  dashFrame.position.set(0.18, 0.88, 0.02);
+  dashFrame.position.set(-0.04, 0.88, 0.02);
   dashFrame.rotation.x = -0.32;
   dashConsole.add(dashFrame);
 
@@ -1930,10 +2381,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
   dashTex.colorSpace = THREE.SRGBColorSpace;
 
   const dashScreen = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(0.98, 0.48)),
+    trackDisposable(new THREE.PlaneGeometry(1.04, 0.5)),
     trackDisposable(new THREE.MeshBasicMaterial({ map: dashTex })),
   );
-  dashScreen.position.set(0.18, 0.88, 0.048);
+  dashScreen.position.set(-0.04, 0.88, 0.048);
   dashScreen.rotation.x = -0.32;
   dashConsole.add(dashScreen);
 
@@ -2168,6 +2619,53 @@ export function createWorld(scene: THREE.Scene): WorldController {
     drawSpikes('right');
     drawSpikes('front');
 
+    // Tesla & Artillery Status Badges in the left/right display margins
+    const teslaStatus = getTeslaStatus(state);
+    const drawMiniBadge = (
+      x: number,
+      y: number,
+      title: string,
+      statusText: string,
+      border: string,
+      bg: string,
+      fg: string,
+    ) => {
+      dashCtx.fillStyle = bg;
+      dashCtx.fillRect(x, y, 134, 62);
+      dashCtx.strokeStyle = border;
+      dashCtx.lineWidth = 3;
+      dashCtx.strokeRect(x, y, 134, 62);
+      dashCtx.textAlign = 'center';
+      dashCtx.fillStyle = '#94a3b8';
+      dashCtx.font = 'bold 14px monospace';
+      dashCtx.fillText(title, x + 67, y + 22);
+      dashCtx.fillStyle = fg;
+      dashCtx.font = 'bold 16px monospace';
+      dashCtx.fillText(statusText, x + 67, y + 48);
+    };
+
+    if (teslaStatus !== 'unowned') {
+      const tStyle =
+        teslaStatus === 'ready'
+          ? { text: 'READY', border: '#22d3ee', bg: '#083344', fg: '#67e8f9' }
+          : teslaStatus === 'charging'
+            ? { text: 'CHARGING', border: '#f59e0b', bg: '#451a03', fg: '#fde68a' }
+            : { text: 'DISABLED', border: '#475569', bg: '#0f172a', fg: '#64748b' };
+      drawMiniBadge(20, 18, 'TESLA', tStyle.text, tStyle.border, tStyle.bg, tStyle.fg);
+    }
+
+    const artyStatus = getArtilleryStatus(state);
+    if (artyStatus !== 'unowned') {
+      const amt = state.artilleryBox?.amount ?? 0;
+      const aStyle =
+        artyStatus === 'ready'
+          ? { text: `READY · ${amt}`, border: '#22c55e', bg: '#052e16', fg: '#86efac' }
+          : artyStatus === 'outOfAmmo'
+            ? { text: 'NO AMMO', border: '#ef4444', bg: '#450a0a', fg: '#fca5a5' }
+            : { text: 'DISABLED', border: '#475569', bg: '#0f172a', fg: '#64748b' };
+      drawMiniBadge(486, 18, 'ARTILLERY', aStyle.text, aStyle.border, aStyle.bg, aStyle.fg);
+    }
+
     // OVERDRIVE / DEPARTURE Lamp Bar
     const odReady = state.phase === 'wave' && state.overdriveCooldownWaves === 0;
     const odLocked = state.phase === 'wave' && state.overdriveCooldownWaves > 0;
@@ -2218,53 +2716,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
     dashTex.needsUpdate = true;
   };
 
-  // --- Rear Floor-Standing Full-Width Weapon Rack (8 upright slots + solid backboard hiding under-shelf space) ---
-  const rackGroup = new THREE.Group();
-  rackGroup.position.set(0, deckY, 1.12);
-  cartGroup.add(rackGroup);
-
-  const rackBase = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(2.26, 0.07, 0.22)),
-    trimMat,
-  );
-  rackBase.position.y = 0.035;
-  rackGroup.add(rackBase);
-
-  // Full solid backboard spanning deck -> shelf height (0.86m) so nothing beneath the shelf shows through
-  const rackBackboard = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(2.26, 0.86, 0.04)),
-    deckMat,
-  );
-  rackBackboard.position.set(0, 0.43, 0.095);
-  rackGroup.add(rackBackboard);
-
-  const rackBackCap = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(2.28, 0.035, 0.06)),
-    trimMat,
-  );
-  rackBackCap.position.set(0, 0.86, 0.095);
-  rackGroup.add(rackBackCap);
-
-  const rackCheekGeo = trackDisposable(new THREE.BoxGeometry(0.045, 0.86, 0.2));
-  for (const cx of [-1.11, 1.11]) {
-    const cheek = new THREE.Mesh(rackCheekGeo, deckMat);
-    cheek.position.set(cx, 0.43, 0.01);
-    rackGroup.add(cheek);
-  }
-
-  const rackFrontBar = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(2.22, 0.032, 0.025)),
-    railBarMat,
-  );
-  rackFrontBar.position.set(0, 0.19, -0.082);
-  rackGroup.add(rackFrontBar);
-
-  const rackDivGeo = trackDisposable(new THREE.BoxGeometry(0.016, 0.11, 0.18));
-  for (const dx of [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75]) {
-    const div = new THREE.Mesh(rackDivGeo, railBarMat);
-    div.position.set(dx, 0.11, 0);
-    rackGroup.add(div);
-  }
+  // --- Rear Wall Layout: Scrap (Left) | 2-Slot Rack | Mod Remover Bay (Center) | 2-Slot Rack | Future Console (Right) ---
+  const REAR_DOCK_TOP_Y = 0.86;
+  const REAR_DOCK_SURFACE_Y = REAR_DOCK_TOP_Y + 0.025;
 
   const rackAnchors = {} as Record<RackSlot, THREE.Object3D>;
   const rackRings = {} as Record<RackSlot, THREE.Mesh>;
@@ -2277,52 +2731,90 @@ export function createWorld(scene: THREE.Scene): WorldController {
     }),
   );
   const rackRingGeo = trackDisposable(new THREE.RingGeometry(0.055, 0.075, 16));
-  const rackSlotXs: number[] = [
-    -0.875, -0.625, -0.375, -0.125, 0.125, 0.375, 0.625, 0.875,
-  ];
-  for (let i = 0; i < RACK_SLOTS.length; i++) {
-    const slot = RACK_SLOTS[i];
-    const rx = rackSlotXs[i];
-    const a = new THREE.Object3D();
-    a.position.set(rx, 0.34, 0);
-    rackGroup.add(a);
-    rackAnchors[slot] = a;
-    const ring = new THREE.Mesh(rackRingGeo, rackRingMat);
-    ring.position.set(rx, 0.36, -0.092);
-    ring.visible = false;
-    rackGroup.add(ring);
-    rackRings[slot] = ring;
-  }
+  const twoRackBaseGeo = trackDisposable(new THREE.BoxGeometry(0.5, 0.07, 0.22));
+  const twoRackBackGeo = trackDisposable(new THREE.BoxGeometry(0.5, 0.86, 0.04));
+  const twoRackCapGeo = trackDisposable(new THREE.BoxGeometry(0.52, 0.035, 0.06));
+  const twoRackCheekGeo = trackDisposable(new THREE.BoxGeometry(0.04, 0.86, 0.2));
+  const twoRackBarGeo = trackDisposable(new THREE.BoxGeometry(0.46, 0.032, 0.025));
+  const rackDivGeo = trackDisposable(new THREE.BoxGeometry(0.016, 0.11, 0.18));
 
-  const SHELF_TOP_Y = 0.86;
-  const SHELF_TOP_SURFACE_Y = SHELF_TOP_Y + 0.025; // 0.885 above deck
+  const buildTwoSlotRack = (centerX: number, slotA: RackSlot, slotB: RackSlot) => {
+    const g = new THREE.Group();
+    g.position.set(centerX, deckY, 1.42);
+    cartGroup.add(g);
 
-  // --- Scrap / Unload Station (far right end of cart, flush with ammo shelf height, elevated readable sign) ---
+    const base = new THREE.Mesh(twoRackBaseGeo, trimMat);
+    base.position.y = 0.035;
+    g.add(base);
+
+    const backboard = new THREE.Mesh(twoRackBackGeo, deckMat);
+    backboard.position.set(0, 0.43, 0.095);
+    g.add(backboard);
+
+    const cap = new THREE.Mesh(twoRackCapGeo, trimMat);
+    cap.position.set(0, 0.86, 0.095);
+    g.add(cap);
+
+    for (const cx of [-0.23, 0.23]) {
+      const cheek = new THREE.Mesh(twoRackCheekGeo, deckMat);
+      cheek.position.set(cx, 0.43, 0.01);
+      g.add(cheek);
+    }
+
+    const bar = new THREE.Mesh(twoRackBarGeo, railBarMat);
+    bar.position.set(0, 0.19, -0.082);
+    g.add(bar);
+
+    const div = new THREE.Mesh(rackDivGeo, railBarMat);
+    div.position.set(0, 0.11, 0);
+    g.add(div);
+
+    const pair: Array<{ slot: RackSlot; x: number }> = [
+      { slot: slotA, x: -0.115 },
+      { slot: slotB, x: 0.115 },
+    ];
+    for (const p of pair) {
+      const a = new THREE.Object3D();
+      a.position.set(p.x, 0.34, 0);
+      g.add(a);
+      rackAnchors[p.slot] = a;
+      const ring = new THREE.Mesh(rackRingGeo, rackRingMat);
+      ring.position.set(p.x, 0.36, -0.092);
+      ring.visible = false;
+      g.add(ring);
+      rackRings[p.slot] = ring;
+    }
+  };
+
+  buildTwoSlotRack(-0.55, 'rack-0', 'rack-1');
+  buildTwoSlotRack(0.55, 'rack-2', 'rack-3');
+
+  // --- Scrap / Unload Station (far LEFT rear corner, readable forward-facing sign) ---
   const scrapPedestal = new THREE.Group();
-  scrapPedestal.position.set(0.96, deckY, 1.43);
+  scrapPedestal.position.set(-1.0, deckY, 1.44);
   scrapPedestal.rotation.y = Math.PI;
   cartGroup.add(scrapPedestal);
 
   const scrapPedBody = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.36, SHELF_TOP_SURFACE_Y, 0.26)),
+    trackDisposable(new THREE.BoxGeometry(0.36, REAR_DOCK_SURFACE_Y, 0.26)),
     trimMat,
   );
-  scrapPedBody.position.set(0, SHELF_TOP_SURFACE_Y * 0.5, 0);
+  scrapPedBody.position.set(0, REAR_DOCK_SURFACE_Y * 0.5, 0);
   scrapPedestal.add(scrapPedBody);
 
   const scrapBayGroup = new THREE.Group();
-  scrapBayGroup.position.set(0, SHELF_TOP_SURFACE_Y, 0);
+  scrapBayGroup.position.set(0, REAR_DOCK_SURFACE_Y, 0);
   scrapPedestal.add(scrapBayGroup);
 
   const scrapBase = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(0.16, 0.026, 0.18)),
     makeLambert(0x3a1c1c),
   );
-  scrapBase.position.set(-0.088, 0.013, 0.01);
+  scrapBase.position.set(0.088, 0.013, 0.01);
   scrapBayGroup.add(scrapBase);
 
   const scrapAnchor = new THREE.Object3D();
-  scrapAnchor.position.set(-0.088, 0.082, 0.01);
+  scrapAnchor.position.set(0.088, 0.082, 0.01);
   scrapBayGroup.add(scrapAnchor);
 
   const scrapRingMat = trackDisposable(
@@ -2338,7 +2830,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     scrapRingMat,
   );
   scrapRing.rotation.x = -Math.PI / 2;
-  scrapRing.position.set(-0.088, 0.032, 0.01);
+  scrapRing.position.set(0.088, 0.032, 0.01);
   scrapRing.visible = false;
   scrapBayGroup.add(scrapRing);
 
@@ -2346,7 +2838,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     trackDisposable(new THREE.BoxGeometry(0.145, 0.06, 0.17)),
     makeLambert(0xca8a04),
   );
-  crushPedestalBlock.position.set(0.088, 0.03, 0.01);
+  crushPedestalBlock.position.set(-0.088, 0.03, 0.01);
   scrapBayGroup.add(crushPedestalBlock);
 
   const crushCapMat = makeLambert(0xdc2626);
@@ -2354,359 +2846,351 @@ export function createWorld(scene: THREE.Scene): WorldController {
     trackDisposable(new THREE.CylinderGeometry(0.054, 0.062, 0.046, 12)),
     crushCapMat,
   );
-  crushCap.position.set(0.088, 0.08, 0.01);
+  crushCap.position.set(-0.088, 0.08, 0.01);
   scrapBayGroup.add(crushCap);
 
-  // Short rear riser behind tray & CRUSH button so the sign sits clearly above the weapon rack & shelf
-  const scrapRiser = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.36, 0.34, 0.03)),
-    trimMat,
-  );
-  scrapRiser.position.set(0, SHELF_TOP_SURFACE_Y + 0.17, -0.115);
-  scrapPedestal.add(scrapRiser);
-
+  // No backboard on Scrap Station — compact label sits on the front face under the plateau
   const crushCanvas = document.createElement('canvas');
   crushCanvas.width = 256;
-  crushCanvas.height = 96;
+  crushCanvas.height = 80;
   const crushCtx = crushCanvas.getContext('2d')!;
   const crushTex = trackDisposable(new THREE.CanvasTexture(crushCanvas));
   crushTex.colorSpace = THREE.SRGBColorSpace;
   const crushSign = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(0.34, 0.135)),
+    trackDisposable(new THREE.PlaneGeometry(0.32, 0.1)),
     trackDisposable(new THREE.MeshBasicMaterial({ map: crushTex })),
   );
-  crushSign.position.set(0, SHELF_TOP_SURFACE_Y + 0.255, -0.098);
+  // scrapPedestal is rotated PI around Y, so local +Z faces forward toward the player!
+  crushSign.position.set(0, REAR_DOCK_SURFACE_Y - 0.12, 0.132);
   scrapPedestal.add(crushSign);
 
   const crushHitbox = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(0.22, 0.24, 0.24)),
     trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
   );
-  crushHitbox.position.set(0.088, 0.1, 0.01);
+  crushHitbox.position.set(-0.088, 0.1, 0.01);
   crushHitbox.userData.interactAction = 'crushScrap' satisfies WorldInteractAction;
   scrapBayGroup.add(crushHitbox);
   interactables.push(crushHitbox);
 
-  // --- Single Continuous Rear Shelf: 4 Shared Slots (Special Ammo OR Grenades) + Permanent STD Ammo ---
-  const ammoBenchGroup = new THREE.Group();
-  ammoBenchGroup.position.set(
-    AMMO_BOX_CONFIG.localX,
-    AMMO_BOX_CONFIG.localY,
-    AMMO_BOX_CONFIG.localZ,
+  // --- Center Rear Attachment Remover Station (completely hidden until bought; NO backboard; 3x2 recessed holes) ---
+  const removerGroup = new THREE.Group();
+  removerGroup.position.set(0, deckY, 1.42);
+  cartGroup.add(removerGroup);
+
+  const removerInstallAnchor = new THREE.Object3D();
+  removerInstallAnchor.position.set(0, REAR_DOCK_SURFACE_Y + 0.12, -0.02);
+  removerGroup.add(removerInstallAnchor);
+
+  const removerInstallRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+    }),
   );
-  cartGroup.add(ammoBenchGroup);
+  const removerInstallRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.11, 0.145, 18)),
+    removerInstallRingMat,
+  );
+  removerInstallRing.rotation.x = -Math.PI / 2;
+  removerInstallRing.position.set(0, REAR_DOCK_SURFACE_Y + 0.02, -0.02);
+  removerInstallRing.visible = false;
+  removerGroup.add(removerInstallRing);
 
-  const SHELF_LEG_H = SHELF_TOP_Y - 0.025;
-  const benchLegsGeo = trackDisposable(new THREE.BoxGeometry(0.055, SHELF_LEG_H, 0.055));
-  for (const bx of [-1.06, -0.19, 0.68]) {
-    for (const bz of [-0.095, 0.095]) {
-      const leg = new THREE.Mesh(benchLegsGeo, trimMat);
-      leg.position.set(bx, SHELF_LEG_H * 0.5, bz);
-      ammoBenchGroup.add(leg);
-    }
-  }
+  // Owned Attachment Remover hardware (visible ONLY when state.hasAttachmentRemover === true)
+  const removerInstalledGroup = new THREE.Group();
+  removerInstalledGroup.visible = false;
+  removerGroup.add(removerInstalledGroup);
 
-  // Single shelf spanning x = -1.12 .. +0.74 (width 1.86, center -0.19)
-  const unifiedShelfTop = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.86, 0.05, 0.26)),
+  const removerBaseBody = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.56, REAR_DOCK_TOP_Y, 0.34)),
+    trimMat,
+  );
+  removerBaseBody.position.set(0, REAR_DOCK_TOP_Y * 0.5, 0);
+  removerInstalledGroup.add(removerBaseBody);
+
+  const removerTop = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.58, 0.04, 0.36)),
     deckMat,
   );
-  unifiedShelfTop.position.set(-0.19, SHELF_TOP_Y, 0);
-  ammoBenchGroup.add(unifiedShelfTop);
+  removerTop.position.set(0, REAR_DOCK_TOP_Y + 0.02, 0);
+  removerInstalledGroup.add(removerTop);
 
-  const shelfEdgeTrim = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(1.86, 0.022, 0.016)),
-    trackDisposable(new THREE.MeshBasicMaterial({ color: 0x94a3b8 })),
+  // Compact front label under plateau (player looks at -Z face of removerGroup)
+  const remLabelCanvas = document.createElement('canvas');
+  remLabelCanvas.width = 256;
+  remLabelCanvas.height = 80;
+  const remLCtx = remLabelCanvas.getContext('2d')!;
+  remLCtx.fillStyle = '#0f172a';
+  remLCtx.fillRect(0, 0, 256, 80);
+  remLCtx.strokeStyle = '#38bdf8';
+  remLCtx.lineWidth = 6;
+  remLCtx.strokeRect(3, 3, 250, 74);
+  remLCtx.fillStyle = '#7dd3fc';
+  remLCtx.font = 'bold 38px sans-serif';
+  remLCtx.textAlign = 'center';
+  remLCtx.fillText('MODS', 128, 54);
+  const remLabelTex = trackDisposable(new THREE.CanvasTexture(remLabelCanvas));
+  remLabelTex.colorSpace = THREE.SRGBColorSpace;
+  const remLabel = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(0.32, 0.1)),
+    trackDisposable(new THREE.MeshBasicMaterial({ map: remLabelTex })),
   );
-  shelfEdgeTrim.position.set(-0.19, SHELF_TOP_Y + 0.012, -0.132);
-  ammoBenchGroup.add(shelfEdgeTrim);
+  remLabel.position.set(0, REAR_DOCK_SURFACE_Y - 0.12, -0.172);
+  remLabel.rotation.y = Math.PI;
+  removerInstalledGroup.add(remLabel);
 
-  // Vertical divider fins between all 5 crate slots (0.36m center-to-center, 0.14m clear air gap)
-  const shelfDividerGeo = trackDisposable(new THREE.BoxGeometry(0.018, 0.095, 0.24));
-  for (const fx of [-0.73, -0.37, -0.01, 0.35]) {
-    const fin = new THREE.Mesh(shelfDividerGeo, railBarMat);
-    fin.position.set(fx, SHELF_TOP_Y + 0.07, 0);
-    ammoBenchGroup.add(fin);
+  // Gun cradle sits along the back edge of the top plateau
+  const cradlePad = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.38, 0.028, 0.12)),
+    makeLambert(0x1e293b),
+  );
+  cradlePad.position.set(0, REAR_DOCK_TOP_Y + 0.052, 0.095);
+  removerInstalledGroup.add(cradlePad);
+
+  const removerGunAnchor = new THREE.Object3D();
+  removerGunAnchor.position.set(0, REAR_DOCK_TOP_Y + 0.12, 0.095);
+  removerInstalledGroup.add(removerGunAnchor);
+
+  const removerGunRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const removerGunRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.075, 0.1, 16)),
+    removerGunRingMat,
+  );
+  removerGunRing.rotation.x = -Math.PI / 2;
+  removerGunRing.position.set(0, REAR_DOCK_TOP_Y + 0.072, 0.095);
+  removerGunRing.visible = false;
+  removerInstalledGroup.add(removerGunRing);
+
+  const removerGunHitbox = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.4, 0.18, 0.16)),
+    trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+  );
+  removerGunHitbox.position.set(0, REAR_DOCK_TOP_Y + 0.12, 0.095);
+  removerGunHitbox.userData.interactAction = 'remover:gun' satisfies WorldInteractAction;
+  removerInstalledGroup.add(removerGunHitbox);
+  interactables.push(removerGunHitbox);
+
+  // 6 indented circular holes (3x2 grid) along the front edge of the plateau
+  const removerPadAnchors: THREE.Object3D[] = [];
+  const removerPadRings: THREE.Mesh[] = [];
+  const holeInteriorGeo = trackDisposable(new THREE.CylinderGeometry(0.052, 0.052, 0.012, 12));
+  const holeInteriorMat = trackDisposable(new THREE.MeshBasicMaterial({ color: 0x070b14 }));
+  const holeRimGeo = trackDisposable(new THREE.RingGeometry(0.051, 0.064, 14));
+  const holeRimMat = makeLambert(0x475569);
+  const padRingGeo = trackDisposable(new THREE.RingGeometry(0.06, 0.075, 16));
+  const padRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    }),
+  );
+  for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    const px = (col - 1) * 0.165;
+    const pz = row === 0 ? -0.105 : -0.01;
+    const hole = new THREE.Mesh(holeInteriorGeo, holeInteriorMat);
+    hole.position.set(px, REAR_DOCK_TOP_Y + 0.036, pz);
+    removerInstalledGroup.add(hole);
+
+    const rim = new THREE.Mesh(holeRimGeo, holeRimMat);
+    rim.rotation.x = -Math.PI / 2;
+    rim.position.set(px, REAR_DOCK_TOP_Y + 0.043, pz);
+    removerInstalledGroup.add(rim);
+
+    const anchor = new THREE.Object3D();
+    anchor.position.set(px, REAR_DOCK_TOP_Y + 0.046, pz);
+    removerInstalledGroup.add(anchor);
+    removerPadAnchors.push(anchor);
+
+    const pr = new THREE.Mesh(padRingGeo, padRingMat);
+    pr.rotation.x = -Math.PI / 2;
+    pr.position.set(px, REAR_DOCK_TOP_Y + 0.046, pz);
+    pr.visible = false;
+    removerInstalledGroup.add(pr);
+    removerPadRings.push(pr);
+
+    const pHit = new THREE.Mesh(
+      trackDisposable(new THREE.BoxGeometry(0.13, 0.1, 0.09)),
+      trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+    );
+    pHit.position.set(px, REAR_DOCK_TOP_Y + 0.075, pz);
+    pHit.userData.interactAction = `remover:pad:${i}` satisfies WorldInteractAction;
+    removerInstalledGroup.add(pHit);
+    interactables.push(pHit);
   }
 
-  // Recessed diamond markers on the 4 shared slots (STD sits permanently at slot 5 on the right next to Scrap)
-  const emptySlotMat = trackDisposable(
+  // --- Rear Right Artillery Grenade-Box Slot (NO backboard, compact front label) ---
+  const artySlotStation = new THREE.Group();
+  artySlotStation.position.set(1.0, deckY, 1.44);
+  artySlotStation.rotation.y = Math.PI;
+  cartGroup.add(artySlotStation);
+
+  const artySlotBody = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.36, REAR_DOCK_SURFACE_Y, 0.28)),
+    trimMat,
+  );
+  artySlotBody.position.set(0, REAR_DOCK_SURFACE_Y * 0.5, 0);
+  artySlotStation.add(artySlotBody);
+
+  const artySlotTray = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.3, 0.018, 0.24)),
+    makeLambert(0x2d2412),
+  );
+  artySlotTray.position.set(0, REAR_DOCK_SURFACE_Y + 0.009, 0);
+  artySlotStation.add(artySlotTray);
+
+  const artyLabelCanvas = document.createElement('canvas');
+  artyLabelCanvas.width = 256;
+  artyLabelCanvas.height = 80;
+  const alCtx = artyLabelCanvas.getContext('2d')!;
+  alCtx.fillStyle = '#0f172a';
+  alCtx.fillRect(0, 0, 256, 80);
+  alCtx.strokeStyle = '#f59e0b';
+  alCtx.lineWidth = 6;
+  alCtx.strokeRect(3, 3, 250, 74);
+  alCtx.fillStyle = '#fcd34d';
+  alCtx.font = 'bold 34px sans-serif';
+  alCtx.textAlign = 'center';
+  alCtx.fillText('ARTY AMMO', 128, 52);
+  const artyLabelTex = trackDisposable(new THREE.CanvasTexture(artyLabelCanvas));
+  artyLabelTex.colorSpace = THREE.SRGBColorSpace;
+  const artyLabel = new THREE.Mesh(
+    trackDisposable(new THREE.PlaneGeometry(0.32, 0.1)),
+    trackDisposable(new THREE.MeshBasicMaterial({ map: artyLabelTex })),
+  );
+  artyLabel.position.set(0, REAR_DOCK_SURFACE_Y - 0.12, 0.142);
+  artySlotStation.add(artyLabel);
+
+  const artillerySlotAnchor = new THREE.Object3D();
+  artillerySlotAnchor.position.set(0, REAR_DOCK_SURFACE_Y + 0.018, 0);
+  artySlotStation.add(artillerySlotAnchor);
+
+  const artySlotRingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const artySlotRing = new THREE.Mesh(
+    trackDisposable(new THREE.RingGeometry(0.11, 0.14, 18)),
+    artySlotRingMat,
+  );
+  artySlotRing.rotation.x = -Math.PI / 2;
+  artySlotRing.position.set(0, REAR_DOCK_SURFACE_Y + 0.022, 0);
+  artySlotRing.visible = false;
+  artySlotStation.add(artySlotRing);
+
+  const artySlotHitbox = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.34, 0.34, 0.28)),
+    trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+  );
+  artySlotHitbox.position.set(0, REAR_DOCK_SURFACE_Y + 0.16, 0);
+  artySlotHitbox.userData.interactAction = 'artillery:slot' satisfies WorldInteractAction;
+  artySlotStation.add(artySlotHitbox);
+  interactables.push(artySlotHitbox);
+
+  // --- Full-Length Left & Right Side Shelves (5 slots each = 10 total shared slots) ---
+  const SIDE_SHELF_TOP_Y = 0.56;
+  const SIDE_SHELF_SURFACE_Y = SIDE_SHELF_TOP_Y + 0.022;
+  const SIDE_SHELF_ZS: number[] = [-1.0, -0.5, 0, 0.5, 1.0];
+  const sideShelfAnchors: THREE.Object3D[] = [];
+  const sideShelfRings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+
+  const sideShelfBoardGeo = trackDisposable(new THREE.BoxGeometry(0.26, 0.044, 2.52));
+  const sideShelfTrimGeo = trackDisposable(new THREE.BoxGeometry(0.016, 0.02, 2.52));
+  const sideShelfLegGeo = trackDisposable(new THREE.BoxGeometry(0.045, SIDE_SHELF_TOP_Y - 0.02, 0.045));
+  const sideShelfDivGeo = trackDisposable(new THREE.BoxGeometry(0.24, 0.048, 0.016));
+  const sideMarkerGeo = trackDisposable(new THREE.RingGeometry(0.068, 0.085, 4));
+  const sideMarkerMat = trackDisposable(
     new THREE.MeshBasicMaterial({ color: 0x334155, side: THREE.DoubleSide }),
   );
-  const emptySlotGeo = trackDisposable(new THREE.RingGeometry(0.072, 0.09, 4));
-  const SHARED_SLOT_XS: number[] = [-0.91, -0.55, -0.19, 0.17];
-  const STD_SLOT_X = 0.53;
-  for (const sx of SHARED_SLOT_XS) {
-    const marker = new THREE.Mesh(emptySlotGeo, emptySlotMat);
-    marker.rotation.x = -Math.PI / 2;
-    marker.rotation.z = Math.PI / 4;
-    marker.position.set(sx, SHELF_TOP_Y + 0.028, 0);
-    ammoBenchGroup.add(marker);
-  }
+  const sideRingGeo = trackDisposable(new THREE.RingGeometry(0.095, 0.118, 16));
 
-  const ALL_AMMO_LIST: AmmoTypeId[] = [
-    'standard',
-    'shock',
-    'freeze',
-    'explosive',
-    'toxic',
-    'ap',
-  ];
+  for (const side of [-1, 1] as const) {
+    const sg = new THREE.Group();
+    sg.position.set(side * 1.03, deckY, 0);
+    cartGroup.add(sg);
 
-  const ammoAnchors: Record<AmmoTypeId, THREE.Object3D> = {
-    standard: new THREE.Object3D(),
-    shock: new THREE.Object3D(),
-    freeze: new THREE.Object3D(),
-    explosive: new THREE.Object3D(),
-    toxic: new THREE.Object3D(),
-    ap: new THREE.Object3D(),
-  };
-  const ammoRings: Record<
-    AmmoTypeId,
-    { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }
-  > = {} as Record<AmmoTypeId, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
-  const ammoCrateGroups: Record<AmmoTypeId, THREE.Group> = {} as Record<
-    AmmoTypeId,
-    THREE.Group
-  >;
-  const ammoCrateBars: Partial<
-    Record<
-      AmmoTypeId,
-      {
-        canvas: HTMLCanvasElement;
-        ctx: CanvasRenderingContext2D;
-        tex: THREE.CanvasTexture;
-        lidMat: THREE.MeshLambertMaterial;
-      }
-    >
-  > = {};
+    const board = new THREE.Mesh(sideShelfBoardGeo, deckMat);
+    board.position.set(0, SIDE_SHELF_TOP_Y, 0);
+    sg.add(board);
 
-  const crateGeo = trackDisposable(new THREE.BoxGeometry(0.22, 0.165, 0.22));
-  const ringGeoAmmo = trackDisposable(new THREE.RingGeometry(0.06, 0.08, 16));
-  const CRATE_CENTER_Y = SHELF_TOP_Y + 0.025 + 0.0825; // flush on top of shelf
-
-  for (const type of ALL_AMMO_LIST) {
-    const cfg = AMMO_TYPES[type];
-    const g = new THREE.Group();
-    g.position.set(type === 'standard' ? STD_SLOT_X : SHARED_SLOT_XS[0], 0, 0);
-    g.visible = type === 'standard';
-    ammoBenchGroup.add(g);
-    ammoCrateGroups[type] = g;
-
-    const crateMat = makeLambert(cfg.crateColor);
-    const crate = new THREE.Mesh(crateGeo, crateMat);
-    crate.position.set(0, CRATE_CENTER_Y, 0);
-    g.add(crate);
-
-    const clasp = new THREE.Mesh(
-      trackDisposable(new THREE.BoxGeometry(0.072, 0.05, 0.018)),
-      brassMat,
+    const lip = new THREE.Mesh(
+      sideShelfTrimGeo,
+      trackDisposable(new THREE.MeshBasicMaterial({ color: 0x94a3b8 })),
     );
-    clasp.position.set(0, CRATE_CENTER_Y + 0.025, -0.114);
-    g.add(clasp);
+    lip.position.set(-side * 0.132, SIDE_SHELF_TOP_Y + 0.012, 0);
+    sg.add(lip);
 
-    const anchor = ammoAnchors[type];
-    anchor.position.set(0, CRATE_CENTER_Y + 0.13, 0);
-    g.add(anchor);
-
-    const rMat = trackDisposable(
-      new THREE.MeshBasicMaterial({
-        color: 0x64748b,
-        transparent: true,
-        opacity: 0.45,
-        side: THREE.DoubleSide,
-      }),
-    );
-    const rMesh = new THREE.Mesh(ringGeoAmmo, rMat);
-    rMesh.rotation.x = -Math.PI / 2;
-    rMesh.position.set(0, CRATE_CENTER_Y + 0.09, 0);
-    rMesh.visible = false;
-    g.add(rMesh);
-    ammoRings[type] = { mesh: rMesh, mat: rMat };
-
-    const cCanvas = document.createElement('canvas');
-    cCanvas.width = 192;
-    cCanvas.height = 80;
-    const cCtx = cCanvas.getContext('2d')!;
-    const cTex = trackDisposable(new THREE.CanvasTexture(cCanvas));
-    cTex.colorSpace = THREE.SRGBColorSpace;
-    const sign = new THREE.Mesh(
-      trackDisposable(new THREE.PlaneGeometry(0.21, 0.088)),
-      trackDisposable(new THREE.MeshBasicMaterial({ map: cTex })),
-    );
-    sign.position.set(0, CRATE_CENTER_Y - 0.012, -0.126);
-    sign.rotation.y = Math.PI;
-    g.add(sign);
-
-    ammoCrateBars[type] = {
-      canvas: cCanvas,
-      ctx: cCtx,
-      tex: cTex,
-      lidMat: crateMat,
-    };
-  }
-
-  // Throwable Crate slots on the LEFT wing of the exact same rear shelf
-  const throwableAnchors: Record<ThrowableId, THREE.Object3D> = {
-    frag: new THREE.Object3D(),
-    shock: new THREE.Object3D(),
-    freeze: new THREE.Object3D(),
-    toxic: new THREE.Object3D(),
-    flare: new THREE.Object3D(),
-  };
-  const throwableRings: Record<
-    ThrowableId,
-    { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }
-  > = {} as Record<ThrowableId, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
-  const throwableCrateGroups: Record<ThrowableId, THREE.Group> = {} as Record<
-    ThrowableId,
-    THREE.Group
-  >;
-  const throwableCrateBars: Partial<
-    Record<
-      ThrowableId,
-      {
-        canvas: HTMLCanvasElement;
-        ctx: CanvasRenderingContext2D;
-        tex: THREE.CanvasTexture;
-        lidMat: THREE.MeshLambertMaterial;
-      }
-    >
-  > = {};
-  const tCrateGeo = trackDisposable(new THREE.BoxGeometry(0.22, 0.165, 0.22));
-  const tStripeGeo = trackDisposable(new THREE.BoxGeometry(0.226, 0.028, 0.226));
-
-  for (const tType of THROWABLE_ORDER) {
-    const cfg = THROWABLES[tType];
-    const g = new THREE.Group();
-    g.position.set(SHARED_SLOT_XS[0], 0, 0);
-    g.visible = false;
-    ammoBenchGroup.add(g);
-    throwableCrateGroups[tType] = g;
-
-    const crateMat = makeLambert(cfg.crateColor);
-    const crate = new THREE.Mesh(tCrateGeo, crateMat);
-    crate.position.set(0, CRATE_CENTER_Y, 0);
-    g.add(crate);
-
-    const stripe = new THREE.Mesh(
-      tStripeGeo,
-      trackDisposable(new THREE.MeshBasicMaterial({ color: cfg.color })),
-    );
-    stripe.position.set(0, CRATE_CENTER_Y + 0.056, 0);
-    g.add(stripe);
-
-    const anchor = throwableAnchors[tType];
-    anchor.position.set(0, CRATE_CENTER_Y + 0.13, 0);
-    g.add(anchor);
-
-    const rMat = trackDisposable(
-      new THREE.MeshBasicMaterial({
-        color: 0xfbbf24,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-      }),
-    );
-    const rMesh = new THREE.Mesh(ringGeoAmmo, rMat);
-    rMesh.rotation.x = -Math.PI / 2;
-    rMesh.position.set(0, CRATE_CENTER_Y + 0.09, 0);
-    rMesh.visible = false;
-    g.add(rMesh);
-    throwableRings[tType] = { mesh: rMesh, mat: rMat };
-
-    const tCanvas = document.createElement('canvas');
-    tCanvas.width = 192;
-    tCanvas.height = 80;
-    const tCtx = tCanvas.getContext('2d')!;
-    const tTex = trackDisposable(new THREE.CanvasTexture(tCanvas));
-    tTex.colorSpace = THREE.SRGBColorSpace;
-    const sign = new THREE.Mesh(
-      trackDisposable(new THREE.PlaneGeometry(0.21, 0.088)),
-      trackDisposable(new THREE.MeshBasicMaterial({ map: tTex })),
-    );
-    sign.position.set(0, CRATE_CENTER_Y - 0.012, -0.126);
-    sign.rotation.y = Math.PI;
-    g.add(sign);
-
-    throwableCrateBars[tType] = {
-      canvas: tCanvas,
-      ctx: tCtx,
-      tex: tTex,
-      lidMat: crateMat,
-    };
-  }
-
-  const ammoRefillAnchor = ammoAnchors.standard;
-  let lastSpecialAmmoSig = '';
-  const drawAmmoCrateSigns = (state: GameState) => {
-    for (const type of ALL_AMMO_LIST) {
-      const grp = ammoCrateGroups[type];
-      if (type === 'standard') {
-        grp.visible = true;
-        grp.position.x = STD_SLOT_X;
-      } else {
-        const slotIdx = findShelfSlotForAmmo(state, type);
-        if (slotIdx === -1) {
-          grp.visible = false;
-          continue;
-        }
-        grp.visible = true;
-        grp.position.x = SHARED_SLOT_XS[slotIdx];
-      }
-
-      const ref = ammoCrateBars[type];
-      if (!ref) continue;
-      const cfg = AMMO_TYPES[type];
-      const count = type === 'standard' ? state.standardAmmo : state.specialAmmo[type];
-      const hex = `#${cfg.bulletColor.toString(16).padStart(6, '0')}`;
-      ref.ctx.fillStyle = count > 0 ? '#0f172a' : '#111827';
-      ref.ctx.fillRect(0, 0, 192, 80);
-      ref.ctx.strokeStyle = count > 0 ? hex : '#334155';
-      ref.ctx.lineWidth = 6;
-      ref.ctx.strokeRect(3, 3, 186, 74);
-      ref.ctx.fillStyle = count > 0 ? hex : '#475569';
-      ref.ctx.font = 'bold 26px monospace';
-      ref.ctx.textAlign = 'center';
-      ref.ctx.fillText(cfg.shortLabel, 96, 33);
-      ref.ctx.fillStyle = count > 0 ? '#f8fafc' : '#64748b';
-      ref.ctx.font = 'bold 26px monospace';
-      ref.ctx.fillText(count > 0 ? `${count}` : 'EMPTY', 96, 65);
-      ref.tex.needsUpdate = true;
-      ref.lidMat.color.setHex(count > 0 ? cfg.crateColor : 0x1e2430);
+    for (const lz of [-1.18, -0.4, 0.4, 1.18]) {
+      const leg = new THREE.Mesh(sideShelfLegGeo, trimMat);
+      leg.position.set(side * 0.08, (SIDE_SHELF_TOP_Y - 0.02) * 0.5, lz);
+      sg.add(leg);
     }
 
-    for (const tType of THROWABLE_ORDER) {
-      const grp = throwableCrateGroups[tType];
-      const slotIdx = findShelfSlotForThrowable(state, tType);
-      if (slotIdx === -1) {
-        grp.visible = false;
-        continue;
-      }
-      grp.visible = true;
-      grp.position.x = SHARED_SLOT_XS[slotIdx];
-
-      const ref = throwableCrateBars[tType];
-      if (!ref) continue;
-      const cfg = THROWABLES[tType];
-      const count = state.throwableReserve[tType];
-      const hex = `#${cfg.color.toString(16).padStart(6, '0')}`;
-      ref.ctx.fillStyle = count > 0 ? '#0f172a' : '#111827';
-      ref.ctx.fillRect(0, 0, 192, 80);
-      ref.ctx.strokeStyle = count > 0 ? hex : '#334155';
-      ref.ctx.lineWidth = 6;
-      ref.ctx.strokeRect(3, 3, 186, 74);
-      ref.ctx.fillStyle = count > 0 ? hex : '#475569';
-      ref.ctx.font = 'bold 24px monospace';
-      ref.ctx.textAlign = 'center';
-      ref.ctx.fillText(`GRN ${cfg.shortLabel}`, 96, 32);
-      ref.ctx.fillStyle = count > 0 ? '#f8fafc' : '#64748b';
-      ref.ctx.font = 'bold 26px monospace';
-      ref.ctx.fillText(count > 0 ? `x${count}` : 'EMPTY', 96, 65);
-      ref.tex.needsUpdate = true;
-      ref.lidMat.color.setHex(count > 0 ? cfg.crateColor : 0x1e2430);
+    for (const fz of [-0.75, -0.25, 0.25, 0.75]) {
+      const fin = new THREE.Mesh(sideShelfDivGeo, railBarMat);
+      fin.position.set(0, SIDE_SHELF_TOP_Y + 0.04, fz);
+      sg.add(fin);
     }
-  };
+
+    for (let i = 0; i < SIDE_SHELF_ZS.length; i++) {
+      const slotIdx = (side === -1 ? 0 : 5) + i;
+      const sz = SIDE_SHELF_ZS[i];
+
+      const marker = new THREE.Mesh(sideMarkerGeo, sideMarkerMat);
+      marker.rotation.x = -Math.PI / 2;
+      marker.rotation.z = Math.PI / 4;
+      marker.position.set(0, SIDE_SHELF_SURFACE_Y + 0.002, sz);
+      sg.add(marker);
+
+      const anchor = new THREE.Object3D();
+      anchor.position.set(0, SIDE_SHELF_SURFACE_Y, sz);
+      // Orient crates/pucks toward cart center so text faces standing players
+      anchor.rotation.y = side === -1 ? -Math.PI / 2 : Math.PI / 2;
+      sg.add(anchor);
+      sideShelfAnchors[slotIdx] = anchor;
+
+      const rMat = trackDisposable(
+        new THREE.MeshBasicMaterial({
+          color: 0xfbbf24,
+          transparent: true,
+          opacity: 0.9,
+          side: THREE.DoubleSide,
+        }),
+      );
+      const rMesh = new THREE.Mesh(sideRingGeo, rMat);
+      rMesh.rotation.x = -Math.PI / 2;
+      rMesh.position.set(0, SIDE_SHELF_SURFACE_Y + 0.01, sz);
+      rMesh.visible = false;
+      sg.add(rMesh);
+      sideShelfRings[slotIdx] = { mesh: rMesh, mat: rMat };
+
+      const hit = new THREE.Mesh(
+        trackDisposable(new THREE.BoxGeometry(0.28, 0.28, 0.4)),
+        trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
+      );
+      hit.position.set(0, SIDE_SHELF_SURFACE_Y + 0.1, sz);
+      hit.userData.interactAction = `shelf:${slotIdx}` satisfies WorldInteractAction;
+      sg.add(hit);
+      interactables.push(hit);
+    }
+  }
 
   // --- Animated 3D Trader Truck (parks along +X side during shop phase) ---
   const truckGroup = new THREE.Group();
@@ -2890,6 +3374,34 @@ export function createWorld(scene: THREE.Scene): WorldController {
   displayGroup.position.set(-0.22, 1.76, 0.6);
   displayGroup.rotation.y = -Math.PI / 2;
   truckBody.add(displayGroup);
+
+  // Solid dark backing board & metallic bezel behind header and offer cards so nothing floats
+  const shopBackingMat = trackDisposable(
+    new THREE.MeshBasicMaterial({ color: 0x0b1220 }),
+  );
+  const shopFrameMat = makeLambert(0x334155);
+  const shopBackingBoard = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(2.26, 1.32, 0.036)),
+    shopBackingMat,
+  );
+  shopBackingBoard.position.set(0, 0.06, -0.008);
+  displayGroup.add(shopBackingBoard);
+
+  const shopBorderTop = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(2.3, 0.036, 0.05)),
+    shopFrameMat,
+  );
+  shopBorderTop.position.set(0, 0.72, -0.004);
+  const shopBorderBot = shopBorderTop.clone();
+  shopBorderBot.position.y = -0.6;
+  const shopBorderL = new THREE.Mesh(
+    trackDisposable(new THREE.BoxGeometry(0.036, 1.356, 0.05)),
+    shopFrameMat,
+  );
+  shopBorderL.position.set(-1.14, 0.06, -0.004);
+  const shopBorderR = shopBorderL.clone();
+  shopBorderR.position.x = 1.14;
+  displayGroup.add(shopBorderTop, shopBorderBot, shopBorderL, shopBorderR);
 
   const headerCanvas = document.createElement('canvas');
   headerCanvas.width = 768;
@@ -3626,14 +4138,21 @@ export function createWorld(scene: THREE.Scene): WorldController {
         gunNeedsAttachment(g, offer.attachmentId),
       );
     } else if (offer.kind === 'ammoCrate') {
-      alreadyOwnedOrFull =
-        offer.ammoType !== 'standard' &&
-        findShelfSlotForAmmo(state, offer.ammoType) === -1 &&
-        isSharedShelfFull(state);
+      if (state.inVR) {
+        needsFreeHand = !freeHandAvailable;
+      } else {
+        alreadyOwnedOrFull =
+          findSideShelfSlotForAmmo(state, offer.ammoType, true) === -1 &&
+          isSideShelfFull(state);
+      }
     } else if (offer.kind === 'throwableCrate') {
-      alreadyOwnedOrFull =
-        findShelfSlotForThrowable(state, offer.throwableType) === -1 &&
-        isSharedShelfFull(state);
+      if (state.inVR) {
+        needsFreeHand = !freeHandAvailable;
+      } else {
+        alreadyOwnedOrFull =
+          findSideShelfSlotForThrowable(state, offer.throwableType, true) === -1 &&
+          isSideShelfFull(state);
+      }
     } else {
       needsFreeHand = !freeHandAvailable;
     }
@@ -3724,8 +4243,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const drawCrushSign = (state: GameState) => {
     const scrapMag = getMagAtLocation(state, 'scrap');
     const scrapGun = getGunAtLocation(state, 'scrap');
+    const scrapAtt = state.scrapAttachment;
     const isLastGun = Boolean(scrapGun) && state.guns.length <= 1;
-    const hasCrushable = Boolean(scrapMag) || (Boolean(scrapGun) && !isLastGun);
+    const hasCrushable =
+      Boolean(scrapMag) || Boolean(scrapAtt) || (Boolean(scrapGun) && !isLastGun);
     const crushHovered = hoveredObject === crushHitbox;
     crushCtx.fillStyle = hasCrushable
       ? crushHovered
@@ -3752,33 +4273,22 @@ export function createWorld(scene: THREE.Scene): WorldController {
     if (scrapMag) {
       const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
       crushCtx.fillText(
-        scrapMag.ammo > 0 ? 'UNLOADING...' : 'CRUSH CLIP',
+        scrapMag.ammo > 0 ? 'UNLOADING' : `+$${refund}`,
         crushCanvas.width / 2,
-        42,
+        52,
       );
-      crushCtx.fillStyle = '#fde047';
-      crushCtx.font = 'bold 24px monospace';
-      crushCtx.fillText(
-        scrapMag.ammo > 0 ? `${scrapMag.ammo} rds · +$${refund}` : `+$${refund}`,
-        crushCanvas.width / 2,
-        76,
-      );
+    } else if (scrapAtt) {
+      const refund = getAttachmentScrapRefund(scrapAtt);
+      crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 52);
     } else if (scrapGun) {
       if (isLastGun) {
-        crushCtx.fillText('KEEP 1 GUN', crushCanvas.width / 2, 42);
-        crushCtx.font = '18px sans-serif';
-        crushCtx.fillText('Cannot scrap last', crushCanvas.width / 2, 74);
+        crushCtx.fillText('KEEP 1', crushCanvas.width / 2, 52);
       } else {
         const refund = WEAPONS[scrapGun.weaponId].scrapRefund;
-        crushCtx.fillText('CRUSH GUN', crushCanvas.width / 2, 42);
-        crushCtx.fillStyle = '#fde047';
-        crushCtx.font = 'bold 24px monospace';
-        crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 76);
+        crushCtx.fillText(`+$${refund}`, crushCanvas.width / 2, 52);
       }
     } else {
-      crushCtx.fillText('SCRAP / UNLOAD', crushCanvas.width / 2, 42);
-      crushCtx.font = '18px sans-serif';
-      crushCtx.fillText('Drop gun or clip', crushCanvas.width / 2, 74);
+      crushCtx.fillText('SCRAP', crushCanvas.width / 2, 52);
     }
     crushTex.needsUpdate = true;
     crushCapMat.color.setHex(
@@ -3969,6 +4479,60 @@ export function createWorld(scene: THREE.Scene): WorldController {
       return `Mount ${WEAPONS[primary.weaponId].name} on Turret [E / Click]`;
     }
 
+    if (action.startsWith('shelf:')) {
+      const idx = Number(action.slice(6));
+      const item = state.sideShelfSlots[idx];
+      if (!item) return null;
+      if (item.kind === 'ammo') {
+        const cfg = AMMO_TYPES[item.id];
+        return `${cfg.shortLabel} Ammo (${item.amount}/${cfg.crateRounds}) · [E / Click] Select`;
+      }
+      if (item.kind === 'throwable') {
+        const cfg = THROWABLES[item.id];
+        return `${cfg.label} (x${item.amount}) · [E / Click] Equip`;
+      }
+      const attCfg = ATTACHMENTS[item.id];
+      const primary = getPrimaryGun(state);
+      return primary && gunNeedsAttachment(primary, item.id)
+        ? `${attCfg.label} · [E / Click] Attach to ${WEAPONS[primary.weaponId].name}`
+        : `${attCfg.label} (Loose Mod)`;
+    }
+
+    if (action === 'remover:gun') {
+      if (!state.hasAttachmentRemover) return null;
+      const docked = getGunAtLocation(state, 'remover');
+      if (docked) {
+        return `Retrieve ${WEAPONS[docked.weaponId].name} (re-attaches remaining mods) [E / Click]`;
+      }
+      const primary = getPrimaryGun(state);
+      return primary
+        ? `Dock ${WEAPONS[primary.weaponId].name} to detach mods [E / Click]`
+        : 'Mod Remover · Equip a gun to detach mods';
+    }
+
+    if (action.startsWith('remover:pad:')) {
+      const padIdx = Number(action.slice(12));
+      const attId = state.removerAttachments[padIdx];
+      if (!attId) return null;
+      return `${ATTACHMENTS[attId].label} · [E / Click] Move to Shelf`;
+    }
+
+    if (action === 'toggleTesla') {
+      if (!state.hasTeslaCart) return null;
+      return `Tesla Cart: ${state.teslaEnabled ? 'ON' : 'OFF'} · [E / Click] Toggle`;
+    }
+    if (action === 'toggleArtillery') {
+      if (!state.hasArtilleryCart) return null;
+      return `Artillery Cart: ${state.artilleryEnabled ? 'ON' : 'OFF'} · [E / Click] Toggle`;
+    }
+    if (action === 'artillery:slot') {
+      if (state.artilleryBox) {
+        const cfg = THROWABLES[state.artilleryBox.id];
+        return `Artillery Ammo: ${cfg.label} (x${state.artilleryBox.amount}) · [E / Click] Load/Swap`;
+      }
+      return 'Artillery Ammo Slot · [E / Click] Load Grenade Box';
+    }
+
     if (state.phase !== 'shop' && state.phase !== 'station') return null;
 
     if (action === 'nextWave') {
@@ -4005,16 +4569,21 @@ export function createWorld(scene: THREE.Scene): WorldController {
     if (action === 'crushScrap') {
       const scrapMag = getMagAtLocation(state, 'scrap');
       const scrapGun = getGunAtLocation(state, 'scrap');
+      const scrapAtt = state.scrapAttachment;
       if (scrapMag) {
         const refund = MAG_TIERS[scrapMag.maxAmmo].scrapRefund;
         return `Crush ${scrapMag.maxAmmo}-Rd Clip for +$${refund} [Trigger / E / Click]`;
+      }
+      if (scrapAtt) {
+        const refund = getAttachmentScrapRefund(scrapAtt);
+        return `Crush ${ATTACHMENTS[scrapAtt].label} for +$${refund} [Trigger / E / Click]`;
       }
       if (scrapGun) {
         if (state.guns.length <= 1) return 'Cannot crush your last weapon';
         const refund = WEAPONS[scrapGun.weaponId].scrapRefund;
         return `Crush ${WEAPONS[scrapGun.weaponId].name} for +$${refund} [Trigger / E / Click]`;
       }
-      return 'Drop a gun or clip onto the Scrap Tray first';
+      return 'Drop a gun, clip, or mod onto the Scrap Tray first';
     }
     if (action.startsWith('offer:')) {
       const idx = Number(action.slice(6));
@@ -4026,7 +4595,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
       if (
         (offer.kind === 'magazine' ||
           offer.kind === 'weapon' ||
-          offer.kind === 'deployable') &&
+          offer.kind === 'deployable' ||
+          (state.inVR &&
+            (offer.kind === 'ammoCrate' || offer.kind === 'throwableCrate'))) &&
         !hasAnyFreeHand(state)
       ) {
         return 'You need an empty hand for this';
@@ -4046,12 +4617,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }
       if (offer.kind === 'attachment') {
         const cfg = ATTACHMENTS[offer.attachmentId];
-        const needed = state.guns.some((g) =>
-          gunNeedsAttachment(g, offer.attachmentId),
-        );
-        if (!needed) return `${cfg.label} · Equipped`;
         return state.cash >= cost
-          ? `Buy ${cfg.label} · $${cost}`
+          ? state.inVR
+            ? `Buy ${cfg.label} (hold gun or empty hand) · $${cost}`
+            : `Buy ${cfg.label} · $${cost}`
           : `${cfg.label} · Need $${cost}`;
       }
       if (offer.kind === 'weapon') {
@@ -4065,10 +4634,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
       if (offer.kind === 'ammoCrate') {
         const cfg = AMMO_TYPES[offer.ammoType];
         const slotFull =
-          offer.ammoType !== 'standard' &&
-          findShelfSlotForAmmo(state, offer.ammoType) === -1 &&
-          isSharedShelfFull(state);
-        if (slotFull) return 'Rear shelf is full (4/4 shared ammo/grenade slots)';
+          !state.inVR &&
+          findSideShelfSlotForAmmo(state, offer.ammoType, true) === -1 &&
+          isSideShelfFull(state);
+        if (slotFull) return 'Side shelves are full (10/10 slots)';
         return state.cash >= cost
           ? `Buy ${cfg.label} (+${cfg.crateRounds} rds) · $${cost}`
           : `${cfg.label} · Need $${cost}`;
@@ -4076,9 +4645,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
       if (offer.kind === 'throwableCrate') {
         const cfg = THROWABLES[offer.throwableType];
         const slotFull =
-          findShelfSlotForThrowable(state, offer.throwableType) === -1 &&
-          isSharedShelfFull(state);
-        if (slotFull) return 'Rear shelf is full (4/4 shared ammo/grenade slots)';
+          !state.inVR &&
+          findSideShelfSlotForThrowable(state, offer.throwableType, true) === -1 &&
+          isSideShelfFull(state);
+        if (slotFull) return 'Side shelves are full (10/10 slots)';
         return state.cash >= cost
           ? `Buy ${cfg.label} (+${cfg.crateCount}) · $${cost}`
           : `${cfg.label} · Need $${cost}`;
@@ -4103,11 +4673,16 @@ export function createWorld(scene: THREE.Scene): WorldController {
   return {
     cartGroup,
     interactables,
-    ammoRefillAnchor,
-    ammoAnchors,
-    throwableAnchors,
+    sideShelfAnchors,
+    artillerySlotAnchor,
+    artilleryMuzzleAnchor,
+    removerGunAnchor,
+    removerPadAnchors,
+    removerInstallAnchor,
     scrapAnchor,
     leverAnchor,
+    teslaLeverAnchor: teslaLever.anchor,
+    artilleryLeverAnchor: artilleryLever.anchor,
     rackAnchors,
     pedestalAnchors,
     pedestalTurretGunMounts,
@@ -4115,33 +4690,54 @@ export function createWorld(scene: THREE.Scene): WorldController {
       return turretInteractables;
     },
     defenseAnchors,
-    setAmmoBoxHighlight(
-      highlighted: boolean,
-      refilling: boolean,
-      type: AmmoTypeId = 'standard',
-      quickHighlight = false,
+    setSideShelfHighlight(
+      slotIdx: number,
+      mode: 'none' | 'hover' | 'merge' | 'refill' | 'quick' | 'top',
     ) {
-      const r = ammoRings[type];
+      const r = sideShelfRings[slotIdx];
       if (!r) return;
-      r.mesh.visible = highlighted || refilling || quickHighlight;
-      if (quickHighlight) {
+      if (mode === 'none') {
+        r.mesh.visible = false;
+        return;
+      }
+      r.mesh.visible = true;
+      if (mode === 'merge') {
         r.mat.color.setHex(0x38bdf8);
         r.mat.opacity = 0.96;
-      } else if (refilling) {
+      } else if (mode === 'refill') {
         r.mat.color.setHex(0x34d399);
-        r.mat.opacity = 0.92;
-      } else if (highlighted) {
+        r.mat.opacity = 0.94;
+      } else if (mode === 'quick') {
+        r.mat.color.setHex(0x38bdf8);
+        r.mat.opacity = 0.94;
+      } else if (mode === 'top') {
+        r.mat.color.setHex(0xa3e635);
+        r.mat.opacity = 0.95;
+      } else {
         r.mat.color.setHex(0xfbbf24);
         r.mat.opacity = 0.88;
       }
     },
-    setThrowableBoxHighlight(highlighted: boolean, type: ThrowableId) {
-      const r = throwableRings[type];
-      if (!r) return;
-      r.mesh.visible = highlighted;
-      if (highlighted) {
-        r.mat.color.setHex(THROWABLES[type].color);
-        r.mat.opacity = 0.92;
+    setArtillerySlotHighlight(mode: 'none' | 'hover' | 'merge' | 'top') {
+      if (mode === 'none') {
+        artySlotRing.visible = false;
+        return;
+      }
+      artySlotRing.visible = true;
+      artySlotRingMat.color.setHex(
+        mode === 'merge' ? 0x38bdf8 : mode === 'top' ? 0xa3e635 : 0xfbbf24,
+      );
+      artySlotRingMat.opacity = 0.94;
+    },
+    setRemoverHighlight(
+      gunHighlight: boolean,
+      installHint: boolean,
+      padHighlights: boolean[],
+    ) {
+      removerGunRing.visible = gunHighlight;
+      removerInstallRing.visible = installHint;
+      for (let i = 0; i < removerPadRings.length; i++) {
+        removerPadRings[i].visible = Boolean(padHighlights[i]);
       }
     },
     setScrapHighlight(highlighted: boolean, hasItemInTray: boolean) {
@@ -4157,6 +4753,39 @@ export function createWorld(scene: THREE.Scene): WorldController {
     setLeverOverdriveHighlight(active: boolean) {
       leverRing.visible = active;
       leverHandleMat.color.setHex(active ? 0xff7a18 : COLORS.throttleRed);
+    },
+    setTeslaLeverHighlight(active: boolean) {
+      teslaLever.ring.visible = active;
+    },
+    setArtilleryLeverHighlight(active: boolean) {
+      artilleryLever.ring.visible = active;
+    },
+    triggerTeslaArcs(targets: THREE.Vector3[]) {
+      teslaArcTargets.length = 0;
+      const cap = Math.min(targets.length, MAX_TESLA_BOLTS);
+      for (let i = 0; i < cap; i++) {
+        teslaArcTargets.push(targets[i].clone());
+      }
+      teslaArcTimer = TESLA_CART_CONFIG.arcVisualDuration;
+      teslaWaveRing.visible = true;
+    },
+    getTeslaOrbWorldPosition(out: THREE.Vector3) {
+      return teslaOrbAnchor.getWorldPosition(out);
+    },
+    aimArtilleryAt(target: THREE.Vector3, fireFlash = false) {
+      artilleryCartGroup.getWorldPosition(_tStart);
+      const dx = target.x - _tStart.x;
+      const dz = target.z - _tStart.z;
+      const horiz = Math.hypot(dx, dz);
+      // Local barrel points down -Z
+      artilleryYawPivot.rotation.y = Math.atan2(-dx, -dz);
+      const elev = Math.max(0.32, Math.min(1.05, 0.78 - horiz * 0.015));
+      artilleryPitchPivot.rotation.x = elev;
+      if (fireFlash) {
+        artyFlashTimer = 0.24;
+        artyRecoil = 0.22;
+        artyFlash.visible = true;
+      }
     },
     setPedestalHighlight(id: PedestalId, active: boolean) {
       const pv = pedestalVisuals[id];
@@ -4434,14 +5063,108 @@ export function createWorld(scene: THREE.Scene): WorldController {
         dv.spikes.visible = spk.maxHp > 0 && spk.hp > 0;
       }
 
-      // Update ammo & throwable crate shelf positions & counters when changed
-      const shelfSig = state.shelfSlots
-        .map((s) => (s ? `${s.kind[0]}:${s.id}` : ''))
-        .join(',');
-      const specialSig = `${state.standardAmmo}|${shelfSig}|${state.specialAmmo.shock}|${state.specialAmmo.freeze}|${state.specialAmmo.explosive}|${state.specialAmmo.toxic}|${state.specialAmmo.ap}|${state.throwableReserve.frag}|${state.throwableReserve.shock}|${state.throwableReserve.freeze}|${state.throwableReserve.toxic}|${state.throwableReserve.flare}`;
-      if (specialSig !== lastSpecialAmmoSig) {
-        lastSpecialAmmoSig = specialSig;
-        drawAmmoCrateSigns(state);
+      // Sync Attachment Remover dock visibility (completely hidden until bought)
+      removerInstalledGroup.visible = state.hasAttachmentRemover;
+
+      // Sync Tesla & Artillery carts, train coupling, front dashboard levers, and VFX animations
+      updateTrainCoupling(state);
+      teslaLever.bay.visible = state.hasTeslaCart;
+      artilleryLever.bay.visible = state.hasArtilleryCart;
+
+      const tStatus = getTeslaStatus(state);
+      teslaLever.pivot.rotation.x = THREE.MathUtils.damp(
+        teslaLever.pivot.rotation.x,
+        state.teslaEnabled ? -0.45 : 0.42,
+        12,
+        dt,
+      );
+      teslaLever.stripMat.color.setHex(
+        tStatus === 'ready'
+          ? 0x22d3ee
+          : tStatus === 'charging'
+            ? 0xf59e0b
+            : 0x334155,
+      );
+      teslaOrbMat.color.setHex(
+        teslaArcTimer > 0
+          ? 0xe0f2fe
+          : tStatus === 'ready'
+            ? 0x38bdf8
+            : tStatus === 'charging'
+              ? 0xf59e0b
+              : 0x334155,
+      );
+
+      const aStatus = getArtilleryStatus(state);
+      artilleryLever.pivot.rotation.x = THREE.MathUtils.damp(
+        artilleryLever.pivot.rotation.x,
+        state.artilleryEnabled ? -0.45 : 0.42,
+        12,
+        dt,
+      );
+      artilleryLever.stripMat.color.setHex(
+        aStatus === 'ready'
+          ? 0x22c55e
+          : aStatus === 'outOfAmmo'
+            ? 0xef4444
+            : 0x334155,
+      );
+
+      if (artyFlashTimer > 0) {
+        artyFlashTimer = Math.max(0, artyFlashTimer - dt);
+        artyFlash.visible = artyFlashTimer > 0;
+        const f = artyFlashTimer / 0.24;
+        artyFlash.scale.setScalar(0.75 + (1 - f) * 1.4);
+        artyFlashMat.opacity = f * 0.92;
+      }
+      artyRecoil = THREE.MathUtils.damp(artyRecoil, 0, 9, dt);
+      artyBarrel.position.z = -0.52 + artyRecoil;
+
+      if (teslaArcTimer > 0) {
+        teslaArcTimer = Math.max(0, teslaArcTimer - dt);
+        const progress = 1 - teslaArcTimer / TESLA_CART_CONFIG.arcVisualDuration;
+        teslaWaveRing.visible = true;
+        teslaWaveRing.scale.setScalar(1 + progress * TESLA_CART_CONFIG.range);
+        teslaWaveRingMat.opacity = (1 - progress) * 0.85;
+        teslaOrbAnchor.getWorldPosition(_tStart);
+        boltMat.opacity = Math.max(0.2, 1 - progress * 0.8);
+        let used = 0;
+        for (let b = 0; b < teslaArcTargets.length && b < MAX_TESLA_BOLTS; b++) {
+          const tgt = teslaArcTargets[b];
+          for (let s = 0; s < BOLT_SEGS; s++) {
+            const f0 = s / BOLT_SEGS;
+            const f1 = (s + 1) / BOLT_SEGS;
+            _tA.lerpVectors(_tStart, tgt, f0);
+            _tB.lerpVectors(_tStart, tgt, f1);
+            if (s > 0) {
+              _tA.x += (Math.random() - 0.5) * 0.45;
+              _tA.y += (Math.random() - 0.5) * 0.45;
+              _tA.z += (Math.random() - 0.5) * 0.45;
+            }
+            if (s < BOLT_SEGS - 1) {
+              _tB.x += (Math.random() - 0.5) * 0.45;
+              _tB.y += (Math.random() - 0.5) * 0.45;
+              _tB.z += (Math.random() - 0.5) * 0.45;
+            }
+            const segLen = _tA.distanceTo(_tB);
+            if (segLen < 0.01) continue;
+            _tMid.lerpVectors(_tA, _tB, 0.5);
+            const m = boltMeshes[used++];
+            m.visible = true;
+            m.position.copy(_tMid);
+            m.scale.set(1, 1, segLen);
+            _tDir.copy(_tB);
+            m.lookAt(_tDir);
+          }
+        }
+        for (let i = used; i < boltMeshes.length; i++) {
+          boltMeshes[i].visible = false;
+        }
+      } else {
+        teslaWaveRing.visible = false;
+        for (let i = 0; i < boltMeshes.length; i++) {
+          if (boltMeshes[i].visible) boltMeshes[i].visible = false;
+        }
       }
 
       // Trader Truck arrival / idle / opening / parked-departure state machine
@@ -4593,7 +5316,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
       const remAlive = state.zombies.filter((z) => z.state !== 'dying').length;
       const defSig = `${state.cartArmor.left.tier}:${Math.ceil(state.cartArmor.left.hp)}:${Math.ceil(state.cartSpikes.left.hp)}|${state.cartArmor.front.tier}:${Math.ceil(state.cartArmor.front.hp)}:${Math.ceil(state.cartSpikes.front.hp)}|${state.cartArmor.right.tier}:${Math.ceil(state.cartArmor.right.hp)}:${Math.ceil(state.cartSpikes.right.hp)}`;
-      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}|${warnUnarmedNow ? 1 : 0}|${defSig}`;
+      const sysSig = `${getTeslaStatus(state)}|${getArtilleryStatus(state)}:${state.artilleryBox?.amount ?? 0}`;
+      const dashSig = `${state.phase}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}|${warnUnarmedNow ? 1 : 0}|${defSig}|${sysSig}`;
       if (dashSig !== lastDashSig) {
         lastDashSig = dashSig;
         drawDashboard(state);
@@ -4609,7 +5333,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
       const scrapMag = getMagAtLocation(state, 'scrap');
       const scrapGun = getGunAtLocation(state, 'scrap');
-      const scrapSig = `${scrapMag?.id ?? 0}:${scrapMag?.ammo ?? 0}|${scrapGun?.id ?? 0}|${state.guns.length}|${hoveredObject === crushHitbox ? 1 : 0}`;
+      const scrapAtt = state.scrapAttachment;
+      const scrapSig = `${scrapMag?.id ?? 0}:${scrapMag?.ammo ?? 0}|${scrapGun?.id ?? 0}|${scrapAtt ?? ''}|${state.guns.length}|${hoveredObject === crushHitbox ? 1 : 0}`;
       if (scrapSig !== lastScrapSig) {
         lastScrapSig = scrapSig;
         drawCrushSign(state);
@@ -4632,10 +5357,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
           )
           .join(',');
         const errSig = anyErrorFlash ? 'err' : 'ok';
-        const shelfKey = state.shelfSlots
-          .map((s) => (s ? `${s.kind[0]}:${s.id}` : ''))
+        const shelfKey = state.sideShelfSlots
+          .map((s) => (s ? `${s.kind[0]}:${s.id}:${s.kind === 'attachment' ? 1 : s.amount}` : ''))
           .join(',');
-        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.standardAmmo}|${shelfKey}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${state.heldThrowables['hand-left'] ?? ''}:${state.heldThrowables['hand-right'] ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
+        const key = `${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.hasAttachmentRemover ? 1 : 0}|${state.standardAmmo}|${shelfKey}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${state.heldThrowables['hand-left'] ?? ''}:${state.heldThrowables['hand-right'] ?? ''}|${state.heldBoxes['hand-left']?.id ?? ''}:${state.heldBoxes['hand-right']?.id ?? ''}|${state.heldAttachments['hand-left']?.id ?? ''}:${state.heldAttachments['hand-right']?.id ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${scrapAtt ?? ''}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
         if (key !== lastShopKey) {
           lastShopKey = key;
           drawShopBoard(state);

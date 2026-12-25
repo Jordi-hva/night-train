@@ -1161,6 +1161,128 @@ class NightTrainAudio {
       br.start(now, Math.random() * 0.6, dur + 0.02);
     }
   }
+
+  public playLeverSwitch(on: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(on ? 210 : 280, now);
+    osc.frequency.exponentialRampToValueAtTime(on ? 420 : 140, now + 0.065);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1100;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  public playTeslaDischarge(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Electric coil hum-snap descending sweep
+    const sweep = this.ctx.createOscillator();
+    sweep.type = 'sawtooth';
+    sweep.frequency.setValueAtTime(980, now);
+    sweep.frequency.exponentialRampToValueAtTime(140, now + 0.52);
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1350, now);
+    bp.Q.value = 2.4;
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.24, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+    sweep.connect(bp);
+    bp.connect(sg);
+    sg.connect(this.masterGain);
+    sweep.start(now);
+    sweep.stop(now + 0.58);
+
+    // Multi-burst crackle arcs
+    for (let i = 0; i < 4; i++) {
+      const t = now + i * 0.085 + Math.random() * 0.025;
+      if (this.noiseBuffer) {
+        const n = this.ctx.createBufferSource();
+        n.buffer = this.noiseBuffer;
+        const hp = this.ctx.createBiquadFilter();
+        hp.type = 'bandpass';
+        hp.frequency.setValueAtTime(2200 + Math.random() * 1400, t);
+        hp.Q.value = 1.6;
+        const ng = this.ctx.createGain();
+        ng.gain.setValueAtTime(0.28 - i * 0.04, t);
+        ng.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+        n.connect(hp);
+        hp.connect(ng);
+        ng.connect(this.masterGain);
+        n.start(t, Math.random() * 0.5, 0.11);
+      }
+      const zap = this.ctx.createOscillator();
+      zap.type = 'square';
+      zap.frequency.setValueAtTime(1600 - i * 180 + Math.random() * 300, t);
+      zap.frequency.exponentialRampToValueAtTime(190, t + 0.075);
+      const zg = this.ctx.createGain();
+      zg.gain.setValueAtTime(0.11, t);
+      zg.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+      zap.connect(zg);
+      zg.connect(this.masterGain);
+      zap.start(t);
+      zap.stop(t + 0.09);
+    }
+  }
+
+  public playArtilleryFire(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Deep hollow mortar "THOOMP"
+    const body = this.ctx.createOscillator();
+    body.type = 'sine';
+    body.frequency.setValueAtTime(168, now);
+    body.frequency.exponentialRampToValueAtTime(42, now + 0.34);
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(0.46, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    body.connect(bg);
+    bg.connect(this.masterGain);
+    body.start(now);
+    body.stop(now + 0.44);
+
+    // Metallic tube ring
+    const tube = this.ctx.createOscillator();
+    tube.type = 'triangle';
+    tube.frequency.setValueAtTime(320, now);
+    tube.frequency.exponentialRampToValueAtTime(112, now + 0.16);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.18, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    tube.connect(tg);
+    tg.connect(this.masterGain);
+    tube.start(now);
+    tube.stop(now + 0.24);
+
+    // Air burst pop
+    if (this.noiseBuffer) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(920, now);
+      lp.frequency.exponentialRampToValueAtTime(190, now + 0.32);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.32, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      n.connect(lp);
+      lp.connect(ng);
+      ng.connect(this.masterGain);
+      n.start(now, 0.05, 0.38);
+    }
+  }
 }
 
 export const audio = new NightTrainAudio();

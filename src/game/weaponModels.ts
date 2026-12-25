@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { COLORS, WeaponId } from './config';
+import { AttachmentId, COLORS, WeaponId } from './config';
 
 export interface WeaponMaterials {
   wood: THREE.MeshLambertMaterial;
@@ -40,6 +40,7 @@ export interface WeaponRig {
   scopeLensMat: THREE.MeshBasicMaterial | null;
   laserModule: THREE.Group;
   flashlightGroup: THREE.Group;
+  flashConeMesh: THREE.Mesh | null;
   bayonetGroup: THREE.Group;
   bayonetBaseZ: number;
   bayonetTip: THREE.Object3D;
@@ -223,7 +224,7 @@ function buildFlashlightModule(
   y: number,
   z: number,
   track: <T extends { dispose: () => void }>(item: T) => T,
-): THREE.Group {
+): { group: THREE.Group; cone: THREE.Mesh } {
   const g = new THREE.Group();
   g.position.set(x, y, z);
   g.visible = false;
@@ -257,7 +258,121 @@ function buildFlashlightModule(
   cone.position.z = -0.05 - coneLen * 0.5;
   g.add(cone);
   parent.add(g);
-  return g;
+  return { group: g, cone };
+}
+
+/**
+ * Uniform neutral-slate magnetic puck topped with the actual low-poly attachment geometry.
+ * Intentionally uses NO rarity-dependent coloring so all pucks share one clean hardware look.
+ */
+export function buildAttachmentPuckMesh(
+  id: AttachmentId,
+  mats: WeaponMaterials,
+  track: <T extends { dispose: () => void }>(item: T) => T,
+): THREE.Group {
+  const root = new THREE.Group();
+
+  const puckBaseMat = track(
+    new THREE.MeshLambertMaterial({ color: 0x262f3d, flatShading: true }),
+  );
+  const puckRimMat = track(
+    new THREE.MeshLambertMaterial({ color: 0x94a3b8, flatShading: true }),
+  );
+  const base = new THREE.Mesh(
+    track(new THREE.CylinderGeometry(0.056, 0.06, 0.018, 12)),
+    puckBaseMat,
+  );
+  base.position.y = 0.009;
+  const rim = new THREE.Mesh(
+    track(new THREE.TorusGeometry(0.056, 0.0055, 6, 16)),
+    puckRimMat,
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 0.018;
+  root.add(base, rim);
+
+  const model = new THREE.Group();
+  model.position.y = 0.032;
+  root.add(model);
+
+  if (id === 'laser') {
+    addBox(model, 0.032, 0.026, 0.066, mats.darkFrame, 0, 0.006, 0, track);
+    addBox(model, 0.012, 0.012, 0.008, mats.laserLens, 0, 0.006, -0.036, track);
+    addBox(model, 0.024, 0.008, 0.044, mats.steel, 0, -0.008, 0, track);
+  } else if (id === 'reflex') {
+    addBox(model, 0.052, 0.01, 0.052, mats.darkFrame, 0, -0.008, 0, track);
+    addBox(model, 0.006, 0.042, 0.034, mats.darkFrame, -0.023, 0.016, 0, track);
+    addBox(model, 0.006, 0.042, 0.034, mats.darkFrame, 0.023, 0.016, 0, track);
+    addBox(model, 0.052, 0.006, 0.034, mats.darkFrame, 0, 0.037, 0, track);
+    const lens = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.04, 0.034, 0.004)),
+      mats.lensGlass,
+    );
+    lens.position.set(0, 0.016, 0);
+    const dot = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.008, 0.008, 0.008)),
+      mats.laserLens,
+    );
+    dot.position.set(0, 0.016, 0.004);
+    model.add(lens, dot);
+  } else if (id === 'barrel') {
+    const tube = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.013, 0.013, 0.088, 8)),
+      mats.gunmetal,
+    );
+    tube.rotation.z = Math.PI / 2;
+    tube.position.set(0, 0.01, 0);
+    const collar = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.018, 0.018, 0.022, 8)),
+      mats.steel,
+    );
+    collar.rotation.z = Math.PI / 2;
+    collar.position.set(-0.024, 0.01, 0);
+    const tip = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.016, 0.016, 0.016, 8)),
+      mats.darkFrame,
+    );
+    tip.rotation.z = Math.PI / 2;
+    tip.position.set(0.036, 0.01, 0);
+    model.add(tube, collar, tip);
+  } else if (id === 'flashlight') {
+    const body = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.016, 0.015, 0.068, 8)),
+      mats.darkFrame,
+    );
+    body.rotation.x = Math.PI / 2;
+    body.position.y = 0.008;
+    const bezel = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.021, 0.016, 0.018, 8)),
+      mats.steel,
+    );
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.set(0, 0.008, -0.038);
+    const lens = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.016, 0.016, 0.004, 8)),
+      mats.flashLens,
+    );
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(0, 0.008, -0.048);
+    model.add(body, bezel, lens);
+  } else if (id === 'bayonet') {
+    addBox(model, 0.012, 0.016, 0.03, mats.olive, 0, 0.008, 0.026, track);
+    addBox(model, 0.016, 0.034, 0.007, mats.darkFrame, 0, 0.01, 0.008, track);
+    addBox(model, 0.006, 0.018, 0.068, mats.bladeSteel, 0, 0.01, -0.028, track);
+    const tip = new THREE.Mesh(
+      track(new THREE.ConeGeometry(0.011, 0.024, 4)),
+      mats.bladeSteel,
+    );
+    tip.rotation.x = -Math.PI / 2;
+    tip.position.set(0, 0.01, -0.072);
+    model.add(tip);
+  } else {
+    // quickMag flared funnel well
+    addBox(model, 0.056, 0.022, 0.068, mats.quickMagTrim, 0, 0.012, 0, track);
+    addBox(model, 0.068, 0.012, 0.08, mats.darkFrame, 0, -0.002, 0, track);
+  }
+
+  return root;
 }
 
 function buildBayonet(
@@ -569,6 +684,7 @@ export function buildWeaponRig(
       scopeLensMat: null,
       laserModule: emptyGroup(),
       flashlightGroup: emptyGroup(),
+      flashConeMesh: null,
       bayonetGroup: emptyGroup(),
       bayonetBaseZ: 0,
       bayonetTip: meleeTip,
@@ -1217,7 +1333,7 @@ export function buildWeaponRig(
   const flashlightX = weaponId === 'pistol' ? -0.028 : -0.036;
   const flashlightY = weaponId === 'pistol' ? -0.008 : muzzleY - 0.006;
   const flashlightZ = baseMuzzleZ + (weaponId === 'pistol' ? 0.06 : 0.16);
-  const flashlightGroup = buildFlashlightModule(
+  const { group: flashlightGroup, cone: flashConeMesh } = buildFlashlightModule(
     root,
     mats,
     flashlightX,
@@ -1286,6 +1402,7 @@ export function buildWeaponRig(
     scopeLensMat,
     laserModule,
     flashlightGroup,
+    flashConeMesh,
     bayonetGroup,
     bayonetBaseZ,
     bayonetTip,

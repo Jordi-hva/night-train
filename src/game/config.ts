@@ -723,9 +723,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'standard',
     label: 'Standard Ammo Box',
     shortLabel: 'STD',
-    description: '500 rds · Standard rounds',
-    price: 120,
-    crateRounds: 500,
+    description: '250 rds · Standard rounds',
+    price: 60,
+    crateRounds: 250,
     rarity: 'common',
     bulletColor: 0xa89b72,
     tracerColor: 0xd6c99a,
@@ -925,7 +925,10 @@ export type DeployableId =
   | 'turret'
   | 'lightArmor'
   | 'heavyArmor'
-  | 'spikes';
+  | 'spikes'
+  | 'attachmentRemover'
+  | 'teslaCart'
+  | 'artilleryCart';
 
 export interface DeployableConfig {
   id: DeployableId;
@@ -940,6 +943,9 @@ export const DEPLOYABLE_ORDER: DeployableId[] = [
   'lightArmor',
   'heavyArmor',
   'spikes',
+  'attachmentRemover',
+  'teslaCart',
+  'artilleryCart',
 ];
 
 export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
@@ -971,7 +977,46 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
     price: 85,
     rarity: 'common',
   },
+  attachmentRemover: {
+    id: 'attachmentRemover',
+    label: 'Mod Remover',
+    description: 'Detach & swap gun mods',
+    price: 280,
+    rarity: 'rare',
+  },
+  teslaCart: {
+    id: 'teslaCart',
+    label: 'Tesla Cart',
+    description: 'Stuns nearby zombies when hit',
+    price: 450,
+    rarity: 'veryRare',
+  },
+  artilleryCart: {
+    id: 'artilleryCart',
+    label: 'Artillery Cart',
+    description: 'Auto-fires rear grenade box',
+    price: 500,
+    rarity: 'veryRare',
+  },
 };
+
+export const TESLA_CART_CONFIG = {
+  range: 14,
+  damage: 4,
+  stunDuration: 4.5,
+  arcVisualDuration: 0.95,
+} as const;
+
+export const ARTILLERY_CONFIG = {
+  fireInterval: 5.5,
+  minRange: 4.8,
+  maxRange: 18.5,
+  flareCount: 4,
+  flareInterval: 0.35,
+  flareMinDist: 16,
+  flareMaxDist: 21,
+  maxStackBoxes: 2,
+} as const;
 
 export const TURRET_CONFIG = {
   turnSpeedRad: 1.65, // Weapon-independent swivel speed (~95 deg/s)
@@ -1057,9 +1102,9 @@ export const CART_CONFIG = {
 export const AMMO_BOX_CONFIG = {
   localX: 0,
   localY: CART_CONFIG.deckY,
-  localZ: 1.43,
+  localZ: 1.4,
   refillRate: 6.0, // fixed quick rounds per second
-  interactRadius: 0.19,
+  interactRadius: 0.21,
 } as const;
 
 export const STARTING_CASH = 250; // Normal default; actual value comes from DIFFICULTIES[id].startingCash

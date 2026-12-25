@@ -39,55 +39,96 @@ export type GamePhase = 'title' | 'station' | 'wave' | 'shop' | 'driving' | 'gam
 export type ZombieSide = 'left' | 'right' | 'front';
 export type CartDefenseSide = 'left' | 'right' | 'front';
 export type PedestalId = 'front' | 'left' | 'right';
-export type RackSlot =
-  | 'rack-0'
-  | 'rack-1'
-  | 'rack-2'
-  | 'rack-3'
-  | 'rack-4'
-  | 'rack-5'
-  | 'rack-6'
-  | 'rack-7';
+export type RackSlot = 'rack-0' | 'rack-1' | 'rack-2' | 'rack-3';
 
 export const RACK_SLOTS: readonly RackSlot[] = [
   'rack-0',
   'rack-1',
   'rack-2',
   'rack-3',
-  'rack-4',
-  'rack-5',
-  'rack-6',
-  'rack-7',
 ];
 
 export function isRackLocation(loc: GunLocation): loc is RackSlot {
   return loc.startsWith('rack-');
 }
 
+export const ATTACHMENT_ORDER: readonly AttachmentId[] = [
+  'laser',
+  'reflex',
+  'barrel',
+  'flashlight',
+  'bayonet',
+  'quickMag',
+];
+
+export const REMOVER_PAD_COUNT = 6;
+export const SIDE_SHELF_SLOT_COUNT = 10; // 0..4 left shelf, 5..9 right shelf
+export const SIDE_SHELF_PER_SIDE = 5;
+
 export type BeltMagSlot = 'belt-0' | 'belt-1' | 'belt-2';
 export type HolsterSlot = 'holster-left' | 'holster-right';
 export type HandSide = 'hand-left' | 'hand-right';
 
 export type TurretLocation = 'turret-front' | 'turret-left' | 'turret-right';
-export type GunLocation = HandSide | HolsterSlot | RackSlot | TurretLocation | 'scrap';
-export type MagLocation =
+export type GunLocation =
   | HandSide
-  | BeltMagSlot
-  | 'gun'
-  | 'ammobox'
-  | 'ammobox-shock'
-  | 'ammobox-freeze'
-  | 'ammobox-explosive'
-  | 'ammobox-toxic'
-  | 'ammobox-ap'
-  | 'scrap';
+  | HolsterSlot
+  | RackSlot
+  | TurretLocation
+  | 'scrap'
+  | 'remover';
+
+export type ShelfMagLocation =
+  | 'shelf-0'
+  | 'shelf-1'
+  | 'shelf-2'
+  | 'shelf-3'
+  | 'shelf-4'
+  | 'shelf-5'
+  | 'shelf-6'
+  | 'shelf-7'
+  | 'shelf-8'
+  | 'shelf-9';
+
+export type MagLocation = HandSide | BeltMagSlot | 'gun' | ShelfMagLocation | 'scrap';
+
+export function isShelfMagLocation(loc: MagLocation): loc is ShelfMagLocation {
+  return loc.startsWith('shelf-');
+}
+
+export function getShelfSlotFromMagLoc(loc: MagLocation): number {
+  if (!loc.startsWith('shelf-')) return -1;
+  const idx = Number(loc.slice(6));
+  return Number.isInteger(idx) && idx >= 0 && idx < SIDE_SHELF_SLOT_COUNT ? idx : -1;
+}
+
+export function getMagLocForShelfSlot(slotIdx: number): ShelfMagLocation {
+  return `shelf-${slotIdx}` as ShelfMagLocation;
+}
+
 export type { AmmoTypeId, DeployableId, ThrowableId };
 
-export const SHARED_SHELF_SLOT_COUNT = 4;
+export type SideShelfItem =
+  | { kind: 'ammo'; id: AmmoTypeId; amount: number }
+  | { kind: 'throwable'; id: ThrowableId; amount: number }
+  | { kind: 'attachment'; id: AttachmentId };
 
-export type ShelfSlotItem =
-  | { kind: 'ammo'; id: SpecialAmmoId }
-  | { kind: 'throwable'; id: ThrowableId };
+export type HeldBoxState =
+  | { kind: 'ammo'; id: AmmoTypeId; amount: number; originSlot: number | null }
+  | {
+      kind: 'throwable';
+      id: ThrowableId;
+      amount: number;
+      originSlot: number | null;
+      originArtillery?: boolean;
+    };
+
+export interface HeldAttachmentState {
+  id: AttachmentId;
+  originSlot: number | null;
+  originRemoverPad?: number | null;
+  fromScrap?: boolean;
+}
 
 export interface MagazineData {
   id: number;
@@ -245,7 +286,21 @@ export interface GameState {
   upgrades: UpgradeLevels;
   standardAmmo: number;
   specialAmmo: Record<SpecialAmmoId, number>;
-  shelfSlots: Array<ShelfSlotItem | null>;
+  sideShelfSlots: Array<SideShelfItem | null>;
+  heldBoxes: Record<HandSide, HeldBoxState | null>;
+  heldAttachments: Record<HandSide, HeldAttachmentState | null>;
+  hasAttachmentRemover: boolean;
+  removerAttachments: Array<AttachmentId | null>;
+  scrapAttachment: AttachmentId | null;
+  hasTeslaCart: boolean;
+  teslaEnabled: boolean;
+  teslaOnCooldown: boolean;
+  hasArtilleryCart: boolean;
+  artilleryEnabled: boolean;
+  artilleryBox: { id: ThrowableId; amount: number } | null;
+  artilleryCooldown: number;
+  artilleryFlareQueue: number;
+  artilleryFlareTimer: number;
   desktopAmmoType: AmmoTypeId;
   throwableReserve: Record<ThrowableId, number>;
   heldThrowables: Record<HandSide, ThrowableId | null>;
@@ -397,7 +452,38 @@ export function createInitialState(): GameState {
       toxic: 0,
       ap: 0,
     },
-    shelfSlots: [null, null, null, null],
+    sideShelfSlots: [
+      { kind: 'ammo', id: 'standard', amount: 250 },
+      null,
+      null,
+      null,
+      null,
+      { kind: 'ammo', id: 'standard', amount: 250 },
+      null,
+      null,
+      null,
+      null,
+    ],
+    heldBoxes: {
+      'hand-left': null,
+      'hand-right': null,
+    },
+    heldAttachments: {
+      'hand-left': null,
+      'hand-right': null,
+    },
+    hasAttachmentRemover: false,
+    removerAttachments: [null, null, null, null, null, null],
+    scrapAttachment: null,
+    hasTeslaCart: false,
+    teslaEnabled: true,
+    teslaOnCooldown: false,
+    hasArtilleryCart: false,
+    artilleryEnabled: true,
+    artilleryBox: null,
+    artilleryCooldown: 0,
+    artilleryFlareQueue: 0,
+    artilleryFlareTimer: 0,
     desktopAmmoType: 'standard',
     throwableReserve: {
       frag: 0,
@@ -598,7 +684,9 @@ export function isHandEmpty(state: GameState, hand: HandSide): boolean {
     !getGunInHand(state, hand) &&
     !getMagInHand(state, hand) &&
     !state.heldDeployables[hand] &&
-    !state.heldThrowables[hand]
+    !state.heldThrowables[hand] &&
+    !state.heldBoxes[hand] &&
+    !state.heldAttachments[hand]
   );
 }
 
@@ -617,13 +705,19 @@ export function hasAnyFreeHand(state: GameState): boolean {
   return getFreeHands(state).length > 0;
 }
 
-export function getFirstFreeMagSlot(state: GameState): BeltMagSlot | 'ammobox' | null {
+export function getFirstFreeMagSlot(state: GameState): BeltMagSlot | ShelfMagLocation | null {
   for (const slot of ['belt-0', 'belt-1', 'belt-2'] as const) {
     if (!getMagAtLocation(state, slot) && !state.beltThrowables[slot]) {
       return slot;
     }
   }
-  if (!getMagAtLocation(state, 'ammobox')) return 'ammobox';
+  for (let i = 0; i < state.sideShelfSlots.length; i++) {
+    const item = state.sideShelfSlots[i];
+    if (item?.kind === 'ammo') {
+      const loc = getMagLocForShelfSlot(i);
+      if (!getMagAtLocation(state, loc)) return loc;
+    }
+  }
   return null;
 }
 
@@ -634,24 +728,270 @@ export function getFirstFreeRackSlot(state: GameState): RackSlot | null {
   return null;
 }
 
-export function findShelfSlotForAmmo(state: GameState, id: SpecialAmmoId): number {
-  return state.shelfSlots.findIndex((s) => s?.kind === 'ammo' && s.id === id);
+export function getFirstFreeSideShelfSlot(state: GameState): number {
+  return state.sideShelfSlots.findIndex((s) => s === null);
 }
 
-export function findShelfSlotForThrowable(state: GameState, id: ThrowableId): number {
-  return state.shelfSlots.findIndex((s) => s?.kind === 'throwable' && s.id === id);
+export function isSideShelfFull(state: GameState): boolean {
+  return state.sideShelfSlots.every(Boolean);
+}
+
+export function findSideShelfSlotForAmmo(
+  state: GameState,
+  id: AmmoTypeId,
+  requireSpace = false,
+): number {
+  const cap = AMMO_TYPES[id].crateRounds;
+  for (let i = 0; i < state.sideShelfSlots.length; i++) {
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'ammo' && s.id === id && (!requireSpace || s.amount < cap)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export function findSideShelfSlotForThrowable(
+  state: GameState,
+  id: ThrowableId,
+  requireSpace = false,
+): number {
+  const cap = THROWABLES[id].crateCount;
+  for (let i = 0; i < state.sideShelfSlots.length; i++) {
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'throwable' && s.id === id && (!requireSpace || s.amount < cap)) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 export function hasAmmoOnShelf(state: GameState, id: AmmoTypeId): boolean {
-  return id === 'standard' || findShelfSlotForAmmo(state, id) !== -1;
+  if (findSideShelfSlotForAmmo(state, id) !== -1) return true;
+  for (const h of ['hand-left', 'hand-right'] as const) {
+    const b = state.heldBoxes[h];
+    if (b?.kind === 'ammo' && b.id === id && b.amount > 0) return true;
+  }
+  return false;
 }
 
 export function hasThrowableOnShelf(state: GameState, id: ThrowableId): boolean {
-  return findShelfSlotForThrowable(state, id) !== -1;
+  return findSideShelfSlotForThrowable(state, id) !== -1;
 }
 
-export function isSharedShelfFull(state: GameState): boolean {
-  return state.shelfSlots.every(Boolean);
+export function syncTotalsFromShelves(state: GameState): void {
+  let std = 0;
+  const spec: Record<SpecialAmmoId, number> = {
+    shock: 0,
+    freeze: 0,
+    explosive: 0,
+    toxic: 0,
+    ap: 0,
+  };
+  const thr: Record<ThrowableId, number> = {
+    frag: 0,
+    shock: 0,
+    freeze: 0,
+    toxic: 0,
+    flare: 0,
+  };
+  for (const s of state.sideShelfSlots) {
+    if (!s) continue;
+    if (s.kind === 'ammo') {
+      if (s.id === 'standard') std += s.amount;
+      else spec[s.id] += s.amount;
+    } else if (s.kind === 'throwable') {
+      thr[s.id] += s.amount;
+    }
+  }
+  for (const h of ['hand-left', 'hand-right'] as const) {
+    const b = state.heldBoxes[h];
+    if (!b) continue;
+    if (b.kind === 'ammo') {
+      if (b.id === 'standard') std += b.amount;
+      else spec[b.id] += b.amount;
+    } else {
+      thr[b.id] += b.amount;
+    }
+  }
+  state.standardAmmo = std;
+  state.specialAmmo = spec;
+  state.throwableReserve = thr;
+}
+
+export function addAmmoToShelves(
+  state: GameState,
+  id: AmmoTypeId,
+  amount: number,
+  preferredSlot = -1,
+): number {
+  const cap = AMMO_TYPES[id].crateRounds;
+  let rem = Math.max(0, amount);
+  const tryMerge = (i: number) => {
+    if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'ammo' && s.id === id && s.amount < cap) {
+      const add = Math.min(cap - s.amount, rem);
+      s.amount += add;
+      rem -= add;
+    }
+  };
+  if (preferredSlot >= 0) tryMerge(preferredSlot);
+  for (let i = 0; i < state.sideShelfSlots.length && rem > 0; i++) tryMerge(i);
+  while (rem > 0) {
+    const free = getFirstFreeSideShelfSlot(state);
+    if (free === -1) break;
+    const put = Math.min(cap, rem);
+    state.sideShelfSlots[free] = { kind: 'ammo', id, amount: put };
+    rem -= put;
+  }
+  syncTotalsFromShelves(state);
+  return rem;
+}
+
+export function consumeAmmoFromShelves(
+  state: GameState,
+  id: AmmoTypeId,
+  amount: number,
+  preferredSlot = -1,
+): number {
+  let rem = Math.max(0, amount);
+  let taken = 0;
+  const tryTake = (i: number) => {
+    if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'ammo' && s.id === id && s.amount > 0) {
+      const t = Math.min(s.amount, rem);
+      s.amount -= t;
+      rem -= t;
+      taken += t;
+      if (s.amount <= 0) {
+        const magOnSlot = getMagAtLocation(state, getMagLocForShelfSlot(i));
+        if (!magOnSlot) {
+          state.sideShelfSlots[i] = null;
+        }
+      }
+    }
+  };
+  if (preferredSlot >= 0) tryTake(preferredSlot);
+  for (let i = 0; i < state.sideShelfSlots.length && rem > 0; i++) tryTake(i);
+  for (const h of ['hand-left', 'hand-right'] as const) {
+    if (rem <= 0) break;
+    const b = state.heldBoxes[h];
+    if (b?.kind === 'ammo' && b.id === id && b.amount > 0) {
+      const t = Math.min(b.amount, rem);
+      b.amount -= t;
+      rem -= t;
+      taken += t;
+      if (b.amount <= 0) {
+        state.heldBoxes[h] = null;
+      }
+    }
+  }
+  syncTotalsFromShelves(state);
+  return taken;
+}
+
+export function addThrowableToShelves(
+  state: GameState,
+  id: ThrowableId,
+  amount: number,
+  preferredSlot = -1,
+): number {
+  const cap = THROWABLES[id].crateCount;
+  let rem = Math.max(0, amount);
+  const tryMerge = (i: number) => {
+    if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'throwable' && s.id === id && s.amount < cap) {
+      const add = Math.min(cap - s.amount, rem);
+      s.amount += add;
+      rem -= add;
+    }
+  };
+  if (preferredSlot >= 0) tryMerge(preferredSlot);
+  for (let i = 0; i < state.sideShelfSlots.length && rem > 0; i++) tryMerge(i);
+  while (rem > 0) {
+    const free = getFirstFreeSideShelfSlot(state);
+    if (free === -1) break;
+    const put = Math.min(cap, rem);
+    state.sideShelfSlots[free] = { kind: 'throwable', id, amount: put };
+    rem -= put;
+  }
+  syncTotalsFromShelves(state);
+  return rem;
+}
+
+export function consumeThrowableFromShelves(
+  state: GameState,
+  id: ThrowableId,
+  amount: number,
+  preferredSlot = -1,
+): number {
+  let rem = Math.max(0, amount);
+  let taken = 0;
+  const tryTake = (i: number) => {
+    if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'throwable' && s.id === id && s.amount > 0) {
+      const t = Math.min(s.amount, rem);
+      s.amount -= t;
+      rem -= t;
+      taken += t;
+      if (s.amount <= 0) {
+        state.sideShelfSlots[i] = null;
+      }
+    }
+  };
+  if (preferredSlot >= 0) tryTake(preferredSlot);
+  for (let i = 0; i < state.sideShelfSlots.length && rem > 0; i++) tryTake(i);
+  syncTotalsFromShelves(state);
+  return taken;
+}
+
+export function getGunAttachmentIds(gun: GunData): AttachmentId[] {
+  const out: AttachmentId[] = [];
+  if (gun.hasLaser) out.push('laser');
+  if (gun.hasReflex) out.push('reflex');
+  if (gun.hasExtendedBarrel) out.push('barrel');
+  if (gun.hasFlashlight) out.push('flashlight');
+  if (gun.hasBayonet) out.push('bayonet');
+  if (gun.hasQuickMag) out.push('quickMag');
+  return out;
+}
+
+export function setGunAttachment(
+  gun: GunData,
+  id: AttachmentId,
+  value: boolean,
+): void {
+  if (id === 'laser') gun.hasLaser = value;
+  else if (id === 'reflex') gun.hasReflex = value;
+  else if (id === 'barrel') gun.hasExtendedBarrel = value;
+  else if (id === 'flashlight') gun.hasFlashlight = value;
+  else if (id === 'bayonet') gun.hasBayonet = value;
+  else gun.hasQuickMag = value;
+}
+
+export function getAttachmentScrapRefund(id: AttachmentId): number {
+  return Math.max(25, Math.round((ATTACHMENTS[id].price * 0.45) / 5) * 5);
+}
+
+export function getTeslaStatus(
+  state: GameState,
+): 'unowned' | 'disabled' | 'ready' | 'charging' {
+  if (!state.hasTeslaCart) return 'unowned';
+  if (!state.teslaEnabled) return 'disabled';
+  return state.teslaOnCooldown ? 'charging' : 'ready';
+}
+
+export function getArtilleryStatus(
+  state: GameState,
+): 'unowned' | 'disabled' | 'ready' | 'outOfAmmo' {
+  if (!state.hasArtilleryCart) return 'unowned';
+  if (!state.artilleryEnabled) return 'disabled';
+  if (!state.artilleryBox || state.artilleryBox.amount <= 0) return 'outOfAmmo';
+  return 'ready';
 }
 
 export function getEffectiveDamageForGun(gun: GunData | undefined): number {
@@ -812,36 +1152,52 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     } else if (depId === 'spikes') {
       if (!hasEmptySpikesSide) continue;
       pushIfAffordable({ kind: 'deployable', deployableId: depId }, 1.0);
+    } else if (depId === 'attachmentRemover') {
+      if (state.hasAttachmentRemover) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.85);
+    } else if (depId === 'teslaCart') {
+      if (state.hasTeslaCart) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.55);
+    } else if (depId === 'artilleryCart') {
+      if (state.hasArtilleryCart) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.5);
     }
   }
 
   // Attachments appear frequently throughout the entire game (value-independent)
-  for (const attId of [
-    'laser',
-    'reflex',
-    'barrel',
-    'flashlight',
-    'bayonet',
-    'quickMag',
-  ] as const) {
+  for (const attId of ATTACHMENT_ORDER) {
     if (state.guns.some((g) => gunNeedsAttachment(g, attId))) {
       pushIfAffordable({ kind: 'attachment', attachmentId: attId }, 1.15, true);
     }
   }
 
-  // Standard 500-round ammo box is very common throughout all waves (value-independent)
-  pushIfAffordable({ kind: 'ammoCrate', ammoType: 'standard' }, 2.6, true);
-
-  // Special ammo boxes & grenades are common throughout all waves (value-independent)
-  const shelfFull = isSharedShelfFull(state);
+  // Ammo boxes: Standard is more common early, Special ramps up later (value-independent)
+  const shelfFull = isSideShelfFull(state);
+  const stdAmmoWeight = Math.max(1.2, 3.8 - state.wave * 0.16);
+  const specAmmoWeight = Math.min(2.1, 0.65 + state.wave * 0.1);
+  if (
+    state.inVR ||
+    !shelfFull ||
+    findSideShelfSlotForAmmo(state, 'standard', true) !== -1
+  ) {
+    pushIfAffordable({ kind: 'ammoCrate', ammoType: 'standard' }, stdAmmoWeight, true);
+  }
   for (const ammoType of SPECIAL_AMMO_ORDER) {
-    if (!shelfFull || findShelfSlotForAmmo(state, ammoType) !== -1) {
-      pushIfAffordable({ kind: 'ammoCrate', ammoType }, 1.65, true);
+    if (
+      state.inVR ||
+      !shelfFull ||
+      findSideShelfSlotForAmmo(state, ammoType, true) !== -1
+    ) {
+      pushIfAffordable({ kind: 'ammoCrate', ammoType }, specAmmoWeight, true);
     }
   }
 
   for (const throwableType of THROWABLE_ORDER) {
-    if (!shelfFull || findShelfSlotForThrowable(state, throwableType) !== -1) {
+    if (
+      state.inVR ||
+      !shelfFull ||
+      findSideShelfSlotForThrowable(state, throwableType, true) !== -1
+    ) {
       pushIfAffordable({ kind: 'throwableCrate', throwableType }, 0.9, true);
     }
   }
