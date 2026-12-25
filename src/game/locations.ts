@@ -23,7 +23,7 @@ export interface LocationManager {
   dispose: () => void;
 }
 
-const SIDE_X = 11.2;
+const SIDE_X = 22.4;
 const WALL_X = 4.6;
 const PLATFORM_X = 2.65;
 const NEXT_STOP_Z = -CART_CONFIG.driveDistanceM;
@@ -68,14 +68,91 @@ function buildLandmarkMesh(
     return m;
   };
 
+  // Builds a front facade with an open doorway leading into soft permanent interior fog
+  // so zombies emerge smoothly from mist instead of a flat black sticker rectangle.
+  const fogDarkMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x0b1220,
+      transparent: true,
+      opacity: 0.72,
+      fog: true,
+    }),
+  );
+  const fogVeilFrontMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x1e293b,
+      transparent: true,
+      opacity: 0.42,
+      fog: true,
+      depthWrite: false,
+    }),
+  );
+  const fogVeilOuterMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x334155,
+      transparent: true,
+      opacity: 0.22,
+      fog: true,
+      depthWrite: false,
+    }),
+  );
+
+  const addFoggyWallFacade = (
+    totalW: number,
+    totalH: number,
+    wallDepth: number,
+    centerX: number,
+    frontZ: number,
+    doorCenterX: number,
+    doorW: number,
+    doorH: number,
+    wallMat: THREE.Material,
+    frameMat: THREE.Material,
+  ) => {
+    const leftEdge = centerX - totalW / 2;
+    const rightEdge = centerX + totalW / 2;
+    const doorLeft = doorCenterX - doorW / 2;
+    const doorRight = doorCenterX + doorW / 2;
+    const backWallZ = frontZ - wallDepth / 2;
+
+    const leftW = Math.max(0.1, doorLeft - leftEdge);
+    const rightW = Math.max(0.1, rightEdge - doorRight);
+    addBox(leftW, totalH, 0.35, leftEdge + leftW / 2, totalH / 2, frontZ - 0.175, wallMat);
+    addBox(rightW, totalH, 0.35, doorRight + rightW / 2, totalH / 2, frontZ - 0.175, wallMat);
+    const lintelH = Math.max(0.1, totalH - doorH);
+    addBox(doorW, lintelH, 0.35, doorCenterX, doorH + lintelH / 2, frontZ - 0.175, wallMat);
+
+    // Side & rear walls framing an open interior cavity
+    addBox(0.35, totalH, wallDepth, leftEdge + 0.175, totalH / 2, backWallZ, wallMat);
+    addBox(0.35, totalH, wallDepth, rightEdge - 0.175, totalH / 2, backWallZ, wallMat);
+    addBox(totalW, totalH, 0.35, centerX, totalH / 2, frontZ - wallDepth + 0.175, wallMat);
+
+    // Crisp doorframe jambs & header
+    addBox(0.22, doorH + 0.14, 0.24, doorLeft, doorH / 2, frontZ + 0.04, frameMat);
+    addBox(0.22, doorH + 0.14, 0.24, doorRight, doorH / 2, frontZ + 0.04, frameMat);
+    addBox(doorW + 0.44, 0.22, 0.28, doorCenterX, doorH + 0.11, frontZ + 0.06, frameMat);
+
+    // Layered permanent internal fog sheets for smooth depth fade
+    const mkFogSheet = (zOffset: number, mat: THREE.Material) => {
+      const sheet = new THREE.Mesh(
+        track(new THREE.PlaneGeometry(doorW + 0.06, doorH + 0.04)),
+        mat,
+      );
+      sheet.position.set(doorCenterX, doorH / 2, frontZ - zOffset);
+      group.add(sheet);
+    };
+    mkFogSheet(0.38, fogVeilOuterMat);
+    mkFogSheet(1.15, fogVeilFrontMat);
+    mkFogSheet(2.15, fogDarkMat);
+  };
+
   if (id === 'police') {
     const wall = mkLam(0xe2e8f0);
     const blue = mkLam(0x1e3a8a);
     const dark = mkLam(0x0f172a);
-    addBox(9.5, 4.4, 5.2, 0, 2.2, 0, wall);
+    addFoggyWallFacade(9.5, 4.4, 5.2, 0, 2.6, 0, 2.5, 2.6, wall, blue);
     addBox(9.8, 0.75, 5.5, 0, 4.5, 0, blue);
-    addBox(2.4, 2.4, 0.25, 0, 1.2, 2.65, dark);
-    addBox(9.6, 0.35, 0.2, 0, 3.1, 2.62, blue);
+    addBox(9.6, 0.35, 0.22, 0, 3.25, 2.68, blue);
     // Rooftop alternating red/blue lightbar (visible subtly in fog)
     const rMat = mkGlow(0xef4444, true);
     const bMat = mkGlow(0x3b82f6, true);
@@ -89,9 +166,10 @@ function buildLandmarkMesh(
     const olive = mkLam(0x4b5539);
     const sand = mkLam(0x9ca380);
     const dark = mkLam(0x272c1e);
-    addBox(8.6, 3.4, 5.4, 0, 1.7, 0, olive);
-    // Sandbag bunker parapet in front
-    addBox(9.6, 1.05, 0.9, 0, 0.52, 3.3, sand);
+    addFoggyWallFacade(8.6, 3.4, 5.4, 0, 2.7, 0, 2.3, 2.25, olive, dark);
+    // Sandbag bunker parapet in front (low open center gap)
+    addBox(3.2, 1.05, 0.9, -3.2, 0.52, 3.35, sand);
+    addBox(3.2, 1.05, 0.9, 3.2, 0.52, 3.35, sand);
     // Watchtower
     addBox(2.6, 7.2, 2.6, 3.2, 3.6, -0.5, dark);
     addBox(3.4, 1.4, 3.4, 3.2, 7.4, -0.5, olive);
@@ -122,12 +200,11 @@ function buildLandmarkMesh(
     const white = mkLam(0xf1f5f9);
     const trim = mkLam(0x94a3b8);
     const glass = mkLam(0x1e293b);
-    addBox(10.2, 5.4, 5.6, 0, 2.7, 0, white);
+    addFoggyWallFacade(10.2, 5.4, 5.6, 0, 2.8, 0, 2.5, 2.6, white, trim);
     addBox(10.5, 0.45, 5.9, 0, 5.55, 0, trim);
     for (const wx of [-3.2, 3.2]) {
-      addBox(1.8, 1.2, 0.16, wx, 3.4, 2.84, glass);
+      addBox(1.8, 1.2, 0.16, wx, 3.6, 2.84, glass);
     }
-    addBox(2.2, 2.2, 0.22, 0, 1.1, 2.84, glass);
     // Glowing red cross rooftop beacon
     const red = mkGlow(0xef4444, true);
     beaconMats.push(red);
@@ -156,13 +233,32 @@ function buildLandmarkMesh(
     addBox(8.6, 0.4, 4.6, 0, 0.2, 1.6, pipeMat);
   } else if (id === 'fireStation') {
     const brick = mkLam(0x991b1b);
-    const bay = mkLam(0x1f2937);
     const trim = mkLam(0xd6d3d1);
-    addBox(9.2, 4.2, 5.4, -0.8, 2.1, 0, brick);
+    addBox(9.2, 4.2, 0.35, -0.8, 2.1, -2.52, brick);
+    addBox(0.35, 4.2, 5.4, -5.22, 2.1, 0, brick);
+    addBox(0.35, 4.2, 5.4, 3.62, 2.1, 0, brick);
+    // Front wall with two open garage bays filled with recessed fog sheets
+    addBox(1.4, 4.2, 0.35, -4.7, 2.1, 2.52, brick);
+    addBox(1.2, 4.2, 0.35, -0.8, 2.1, 2.52, brick);
+    addBox(1.4, 4.2, 0.35, 3.1, 2.1, 2.52, brick);
+    addBox(9.2, 1.35, 0.35, -0.8, 3.52, 2.52, brick);
     addBox(9.5, 0.4, 5.7, -0.8, 4.35, 0, trim);
-    // Double garage bay doors
-    for (const bx of [-2.6, 1.0]) {
-      addBox(2.6, 2.8, 0.2, bx, 1.4, 2.75, bay);
+    for (const bx of [-2.7, 1.1]) {
+      addBox(0.18, 2.95, 0.22, bx - 1.3, 1.47, 2.66, trim);
+      addBox(0.18, 2.95, 0.22, bx + 1.3, 1.47, 2.66, trim);
+      addBox(2.78, 0.2, 0.26, bx, 2.95, 2.68, trim);
+      for (const [zOff, mat] of [
+        [0.4, fogVeilOuterMat],
+        [1.2, fogVeilFrontMat],
+        [2.2, fogDarkMat],
+      ] as const) {
+        const s = new THREE.Mesh(
+          track(new THREE.PlaneGeometry(2.64, 2.86)),
+          mat,
+        );
+        s.position.set(bx, 1.43, 2.7 - zOff);
+        group.add(s);
+      }
     }
     // Hose drying tower + amber/red beacon
     addBox(2.4, 8.2, 2.4, 3.9, 4.1, -0.4, brick);
@@ -175,9 +271,8 @@ function buildLandmarkMesh(
     const dark = mkLam(0x1e293b);
     const accent = mkGlow(0x06b6d4, false);
     const coral = mkLam(0xf43f5e);
-    addBox(9.4, 4.2, 5.2, 0, 2.1, 0, dark);
-    addBox(9.6, 0.42, 0.25, 0, 3.45, 2.65, accent);
-    addBox(2.4, 2.4, 0.2, 0, 1.2, 2.65, coral);
+    addFoggyWallFacade(9.4, 4.2, 5.2, 0, 2.6, 0, 2.5, 2.55, dark, coral);
+    addBox(9.6, 0.42, 0.25, 0, 3.45, 2.72, accent);
     // Rooftop dumbbell silhouette
     addBox(3.4, 0.28, 0.28, 0, 4.85, 1.2, dark);
     const plateGeo = track(new THREE.CylinderGeometry(0.7, 0.7, 0.34, 8));

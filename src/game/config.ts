@@ -1541,7 +1541,7 @@ export const AMMO_BOX_CONFIG = {
   localY: CART_CONFIG.deckY,
   localZ: 1.4,
   refillRate: 6.0, // fixed quick rounds per second
-  interactRadius: 0.21,
+  interactRadius: 0.29,
 } as const;
 
 export const STARTING_CASH = 250; // Normal default; actual value comes from DIFFICULTIES[id].startingCash

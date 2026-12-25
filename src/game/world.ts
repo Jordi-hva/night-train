@@ -104,7 +104,7 @@ export interface WorldController {
   defenseAnchors: Record<CartDefenseSide, THREE.Object3D>;
   setSideShelfHighlight: (
     slotIdx: number,
-    mode: 'none' | 'hover' | 'merge' | 'refill' | 'quick' | 'top',
+    mode: 'none' | 'hover' | 'merge' | 'refill' | 'quick' | 'top' | 'magPlace',
   ) => void;
   setArtillerySlotHighlight: (mode: 'none' | 'hover' | 'merge' | 'top') => void;
   setRemoverHighlight: (
@@ -1357,6 +1357,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
   spotLens.position.set(0, 0, -0.29);
   spotYawPivot.add(spotLens);
 
+  const spotConePivot = new THREE.Group();
+  spotConePivot.position.set(0, 0, -0.32);
+  spotConePivot.rotation.x = -0.08;
+  spotYawPivot.add(spotConePivot);
+
   const spotCone = new THREE.Mesh(
     trackDisposable(new THREE.ConeGeometry(1.7, 9.5, 10, 1, true)),
     trackDisposable(
@@ -1369,26 +1374,35 @@ export function createWorld(scene: THREE.Scene): WorldController {
       }),
     ),
   );
-  spotCone.rotation.x = -Math.PI / 2;
-  spotCone.position.set(0, -0.35, -5.05);
-  spotYawPivot.add(spotCone);
+  // Cone tip is +Y and base is -Y, so +PI/2 points tip at lens (+Z) and wide beam forward (-Z)
+  spotCone.rotation.x = Math.PI / 2;
+  spotCone.position.set(0, 0, -4.75);
+  spotConePivot.add(spotCone);
 
   const spotBeamAnchor = new THREE.Object3D();
   spotBeamAnchor.position.set(0, 0, -0.32);
   spotYawPivot.add(spotBeamAnchor);
 
+  // Separate shorter radar pole mounted beside the main spotlight mast
+  const spotRadarMast = new THREE.Mesh(
+    trackDisposable(new THREE.CylinderGeometry(0.06, 0.09, 1.48, 8)),
+    wagonIronMat,
+  );
+  spotRadarMast.position.set(0.58, 1.62, 0.28);
+  spotlightCartGroup.add(spotRadarMast);
+
   const spotRadarPivot = new THREE.Group();
-  spotRadarPivot.position.set(0, 3.45, 0.15);
+  spotRadarPivot.position.set(0.58, 2.42, 0.28);
   spotlightCartGroup.add(spotRadarPivot);
   const spotRadarDish = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.95, 0.24, 0.08)),
+    trackDisposable(new THREE.BoxGeometry(0.86, 0.2, 0.08)),
     wagonBrassMat,
   );
   const spotRadarStem = new THREE.Mesh(
-    trackDisposable(new THREE.CylinderGeometry(0.05, 0.05, 0.42, 6)),
+    trackDisposable(new THREE.CylinderGeometry(0.045, 0.045, 0.22, 6)),
     wagonIronMat,
   );
-  spotRadarStem.position.y = -0.21;
+  spotRadarStem.position.y = -0.11;
   spotRadarPivot.add(spotRadarDish, spotRadarStem);
 
   const _spotQuat = new THREE.Quaternion();
@@ -3207,21 +3221,23 @@ export function createWorld(scene: THREE.Scene): WorldController {
   interactables.push(artySlotHitbox);
 
   // --- Full-Length Left & Right Side Shelves (5 slots each = 10 total shared slots) ---
-  const SIDE_SHELF_TOP_Y = 0.56;
+  // Raised to roughly cart-railing height (0.82m) for comfortable VR reach without bending down
+  const SIDE_SHELF_TOP_Y = 0.79;
   const SIDE_SHELF_SURFACE_Y = SIDE_SHELF_TOP_Y + 0.022;
   const SIDE_SHELF_ZS: number[] = [-1.0, -0.5, 0, 0.5, 1.0];
   const sideShelfAnchors: THREE.Object3D[] = [];
   const sideShelfRings: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
 
   const sideShelfBoardGeo = trackDisposable(new THREE.BoxGeometry(0.26, 0.044, 2.52));
-  const sideShelfTrimGeo = trackDisposable(new THREE.BoxGeometry(0.016, 0.02, 2.52));
+  // Inset Z (2.50 vs 2.52) and offset X/Y cleanly outside the board to eliminate z-fighting
+  const sideShelfTrimGeo = trackDisposable(new THREE.BoxGeometry(0.018, 0.048, 2.5));
   const sideShelfLegGeo = trackDisposable(new THREE.BoxGeometry(0.045, SIDE_SHELF_TOP_Y - 0.02, 0.045));
   const sideShelfDivGeo = trackDisposable(new THREE.BoxGeometry(0.24, 0.048, 0.016));
   const sideMarkerGeo = trackDisposable(new THREE.RingGeometry(0.068, 0.085, 4));
   const sideMarkerMat = trackDisposable(
     new THREE.MeshBasicMaterial({ color: 0x334155, side: THREE.DoubleSide }),
   );
-  const sideRingGeo = trackDisposable(new THREE.RingGeometry(0.095, 0.118, 16));
+  const sideRingGeo = trackDisposable(new THREE.RingGeometry(0.112, 0.148, 24));
 
   for (const side of [-1, 1] as const) {
     const sg = new THREE.Group();
@@ -3236,7 +3252,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       sideShelfTrimGeo,
       trackDisposable(new THREE.MeshBasicMaterial({ color: 0x94a3b8 })),
     );
-    lip.position.set(-side * 0.132, SIDE_SHELF_TOP_Y + 0.012, 0);
+    lip.position.set(-side * 0.141, SIDE_SHELF_TOP_Y + 0.004, 0);
     sg.add(lip);
 
     for (const lz of [-1.18, -0.4, 0.4, 1.18]) {
@@ -3258,7 +3274,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       const marker = new THREE.Mesh(sideMarkerGeo, sideMarkerMat);
       marker.rotation.x = -Math.PI / 2;
       marker.rotation.z = Math.PI / 4;
-      marker.position.set(0, SIDE_SHELF_SURFACE_Y + 0.002, sz);
+      marker.position.set(0, SIDE_SHELF_SURFACE_Y + 0.005, sz);
       sg.add(marker);
 
       const anchor = new THREE.Object3D();
@@ -3272,22 +3288,24 @@ export function createWorld(scene: THREE.Scene): WorldController {
         new THREE.MeshBasicMaterial({
           color: 0xfbbf24,
           transparent: true,
-          opacity: 0.9,
+          opacity: 0.92,
           side: THREE.DoubleSide,
+          depthWrite: false,
         }),
       );
       const rMesh = new THREE.Mesh(sideRingGeo, rMat);
       rMesh.rotation.x = -Math.PI / 2;
-      rMesh.position.set(0, SIDE_SHELF_SURFACE_Y + 0.01, sz);
+      rMesh.position.set(0, SIDE_SHELF_SURFACE_Y + 0.015, sz);
+      rMesh.renderOrder = 6;
       rMesh.visible = false;
       sg.add(rMesh);
       sideShelfRings[slotIdx] = { mesh: rMesh, mat: rMat };
 
       const hit = new THREE.Mesh(
-        trackDisposable(new THREE.BoxGeometry(0.28, 0.28, 0.4)),
+        trackDisposable(new THREE.BoxGeometry(0.32, 0.34, 0.44)),
         trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
       );
-      hit.position.set(0, SIDE_SHELF_SURFACE_Y + 0.1, sz);
+      hit.position.set(0, SIDE_SHELF_SURFACE_Y + 0.13, sz);
       hit.userData.interactAction = `shelf:${slotIdx}` satisfies WorldInteractAction;
       sg.add(hit);
       interactables.push(hit);
@@ -4815,7 +4833,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     defenseAnchors,
     setSideShelfHighlight(
       slotIdx: number,
-      mode: 'none' | 'hover' | 'merge' | 'refill' | 'quick' | 'top',
+      mode: 'none' | 'hover' | 'merge' | 'refill' | 'quick' | 'top' | 'magPlace',
     ) {
       const r = sideShelfRings[slotIdx];
       if (!r) return;
@@ -4824,7 +4842,19 @@ export function createWorld(scene: THREE.Scene): WorldController {
         return;
       }
       r.mesh.visible = true;
-      if (mode === 'merge') {
+      // Lift the placement circle above the ammo box when placing/refilling a mag so it's never hidden under the crate
+      const raised =
+        mode === 'magPlace' ||
+        mode === 'refill' ||
+        mode === 'quick' ||
+        mode === 'top' ||
+        mode === 'merge';
+      r.mesh.position.y = SIDE_SHELF_SURFACE_Y + (raised ? 0.185 : 0.015);
+      r.mesh.scale.setScalar(mode === 'magPlace' ? 1.15 : raised ? 1.05 : 1.0);
+      if (mode === 'magPlace') {
+        r.mat.color.setHex(0x38bdf8);
+        r.mat.opacity = 0.98;
+      } else if (mode === 'merge') {
         r.mat.color.setHex(0x38bdf8);
         r.mat.opacity = 0.96;
       } else if (mode === 'refill') {

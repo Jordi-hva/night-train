@@ -1699,11 +1699,19 @@ export function createGameEngine(
           if (!s && !magHere) continue;
         }
         world.sideShelfAnchors[i].getWorldPosition(_slotPos);
+        if (heldMag) {
+          // Generous drop/refill zone centered around the top of the ammo box
+          _slotPos.y += 0.16;
+          const d = handPos.distanceTo(_slotPos);
+          if (d <= Math.max(SHELF_SLOT_RADIUS + 0.12, 0.34)) {
+            consider({ kind: 'sideShelf', slotIdx: i, topGrab: false, dist: d });
+          }
+          continue;
+        }
         const d = handPos.distanceTo(_slotPos);
-        if (d <= SHELF_SLOT_RADIUS + (magHere || s?.kind === 'throwable' ? 0.06 : 0)) {
+        if (d <= SHELF_SLOT_RADIUS + (magHere || s?.kind === 'throwable' ? 0.08 : 0)) {
           const hasTopItem =
-            !heldMag &&
-            (Boolean(magHere) || (s?.kind === 'throwable' && s.amount > 0));
+            Boolean(magHere) || (s?.kind === 'throwable' && s.amount > 0);
           const topGrab = hasTopItem && handPos.y >= _slotPos.y + TOP_GRAB_OFFSET_Y;
           consider({ kind: 'sideShelf', slotIdx: i, topGrab, dist: d });
         }
@@ -2663,19 +2671,32 @@ export function createGameEngine(
         s.kind !== 'attachment' &&
         ((leftBox && leftBox.kind === s.kind && leftBox.id === s.id) ||
           (rightBox && rightBox.kind === s.kind && rightBox.id === s.id));
+      const leftMagPlace =
+        leftTarget?.kind === 'sideShelf' &&
+        leftTarget.slotIdx === i &&
+        Boolean(getMagInHand(gameState, 'hand-left')) &&
+        s?.kind === 'ammo';
+      const rightMagPlace =
+        rightTarget?.kind === 'sideShelf' &&
+        rightTarget.slotIdx === i &&
+        Boolean(getMagInHand(gameState, 'hand-right')) &&
+        s?.kind === 'ammo';
+      const magPlaceActive = leftMagPlace || rightMagPlace;
       world.setSideShelfHighlight(
         i,
         shelfRefilling[i]
           ? 'refill'
-          : quickActive
-            ? 'quick'
-            : mergeMatch
-              ? 'merge'
-              : topHovered
-                ? 'top'
-                : hovered
-                  ? 'hover'
-                  : 'none',
+          : magPlaceActive
+            ? 'magPlace'
+            : quickActive
+              ? 'quick'
+              : mergeMatch
+                ? 'merge'
+                : topHovered
+                  ? 'top'
+                  : hovered
+                    ? 'hover'
+                    : 'none',
       );
     }
 
