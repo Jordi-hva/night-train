@@ -448,7 +448,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
   const _posMoonSun = new THREE.Vector3(-8, 7, -28);
   const _posMoonNight = new THREE.Vector3(8, 14, 6);
 
-  // Distinct sunset albedos so warm earth, gravel trackbed, wood ties, and deep forest pines separate clearly (fade to exact night colors at Wave 5+)
+  // Distinct sunset albedos so warm earth, gravel trackbed, wood ties, and deep forest pines separate clearly (fade to exact night colors at Wave 8+)
   const _colGroundSun = new THREE.Color(0x3f2e25);
   const _colGroundNight = new THREE.Color(COLORS.ground);
   const _colBallastSun = new THREE.Color(0x4d4440);
@@ -3822,12 +3822,12 @@ export function createWorld(scene: THREE.Scene): WorldController {
   cargoStripe.position.set(-0.7, 0.72, 0.6);
   truckBody.add(cargoStripe);
 
-  // Warm interior bar light (emissive mesh, zero dynamic point lights)
+  // Warm interior bar light (emissive mesh, zero dynamic point lights) — tucked cleanly at roof ceiling above shop board
   const bayLightBar = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.14, 0.06, 2.2)),
+    trackDisposable(new THREE.BoxGeometry(0.14, 0.05, 2.2)),
     truckRoofStripMat,
   );
-  bayLightBar.position.set(-0.4, 2.38, 0.6);
+  bayLightBar.position.set(-0.4, 2.42, 0.6);
   truckBody.add(bayLightBar);
 
   // Short Upper Hydraulic Awning Door on -X side (stays well above eye level & outside cart deck)
@@ -3861,9 +3861,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
   counterBoard.position.set(-0.24, 0, 0);
   counterPivot.add(counterBoard);
 
-  // Inside Shop Display Wall (faces -X toward the cart; centered inside 2.38 m cargo bay)
+  // Inside Shop Display Wall (faces -X toward the cart; kept cleanly below awning hinge & light bar)
   const displayGroup = new THREE.Group();
-  displayGroup.position.set(-0.22, 1.76, 0.6);
+  displayGroup.position.set(-0.22, 1.72, 0.6);
   displayGroup.rotation.y = -Math.PI / 2;
   truckBody.add(displayGroup);
 
@@ -3873,39 +3873,39 @@ export function createWorld(scene: THREE.Scene): WorldController {
   );
   const shopFrameMat = makeLambert(0x334155);
   const shopBackingBoard = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(2.26, 1.44, 0.036)),
+    trackDisposable(new THREE.BoxGeometry(2.26, 1.24, 0.036)),
     shopBackingMat,
   );
-  shopBackingBoard.position.set(0, 0.08, -0.008);
+  shopBackingBoard.position.set(0, 0, -0.008);
   displayGroup.add(shopBackingBoard);
 
   const shopBorderTop = new THREE.Mesh(
     trackDisposable(new THREE.BoxGeometry(2.3, 0.036, 0.05)),
     shopFrameMat,
   );
-  shopBorderTop.position.set(0, 0.8, -0.004);
+  shopBorderTop.position.set(0, 0.625, -0.004);
   const shopBorderBot = shopBorderTop.clone();
-  shopBorderBot.position.y = -0.64;
+  shopBorderBot.position.y = -0.625;
   const shopBorderL = new THREE.Mesh(
-    trackDisposable(new THREE.BoxGeometry(0.036, 1.476, 0.05)),
+    trackDisposable(new THREE.BoxGeometry(0.036, 1.286, 0.05)),
     shopFrameMat,
   );
-  shopBorderL.position.set(-1.14, 0.08, -0.004);
+  shopBorderL.position.set(-1.14, 0, -0.004);
   const shopBorderR = shopBorderL.clone();
   shopBorderR.position.x = 1.14;
   displayGroup.add(shopBorderTop, shopBorderBot, shopBorderL, shopBorderR);
 
   const headerCanvas = document.createElement('canvas');
   headerCanvas.width = 768;
-  headerCanvas.height = 68;
+  headerCanvas.height = 72;
   const headerCtx = headerCanvas.getContext('2d')!;
   const headerTex = trackDisposable(new THREE.CanvasTexture(headerCanvas));
   headerTex.colorSpace = THREE.SRGBColorSpace;
   const headerPlane = new THREE.Mesh(
-    trackDisposable(new THREE.PlaneGeometry(2.14, 0.15)),
+    trackDisposable(new THREE.PlaneGeometry(2.14, 0.145)),
     trackDisposable(new THREE.MeshBasicMaterial({ map: headerTex })),
   );
-  headerPlane.position.set(0, 0.63, 0.02);
+  headerPlane.position.set(0, 0.505, 0.02);
   displayGroup.add(headerPlane);
 
   // Up to 12 offer slots arranged in a clean 6x2 grid (6 rows x 2 columns)
@@ -3915,7 +3915,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     const col = i % 2;
     const row = Math.floor(i / 2);
     const x = col === 0 ? -0.545 : 0.545;
-    const y = 0.42 - row * 0.165;
+    const y = 0.31 - row * 0.156;
     const action = `offer:${i}` as WorldInteractAction;
     const canvas = document.createElement('canvas');
     canvas.width = 520;
@@ -3926,7 +3926,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
     const faceMat = trackDisposable(new THREE.MeshBasicMaterial({ map: texture }));
     const hitMesh = new THREE.Mesh(
-      trackDisposable(new THREE.PlaneGeometry(1.04, 0.148)),
+      trackDisposable(new THREE.PlaneGeometry(1.04, 0.136)),
       faceMat,
     );
     hitMesh.position.set(x, y, 0.02);
@@ -4819,21 +4819,38 @@ export function createWorld(scene: THREE.Scene): WorldController {
     headerCtx.fillStyle = theme.accentHex;
     headerCtx.fillRect(0, headerCanvas.height - 5, headerCanvas.width, 5);
     headerCtx.fillStyle = theme.accentHex;
-    headerCtx.font = 'bold 31px sans-serif';
+    headerCtx.font = 'bold 28px sans-serif';
     headerCtx.textAlign = 'left';
     headerCtx.textBaseline = 'middle';
-    headerCtx.fillText(theme.label, 22, headerCanvas.height / 2 - 1);
-    headerCtx.fillStyle = '#34d399';
-    headerCtx.font = 'bold 34px monospace';
+    headerCtx.fillText(theme.label, 20, headerCanvas.height / 2 - 2);
+
+    // High-contrast balance pill so cash is unmistakable in VR
+    const cashText = `$${state.cash}`;
+    headerCtx.font = 'bold 31px monospace';
+    const pillW = Math.max(176, headerCtx.measureText(cashText).width + 62);
+    const pillX = headerCanvas.width - pillW - 14;
+    const pillY = 10;
+    const pillH = headerCanvas.height - 24;
+    headerCtx.fillStyle = '#064e3b';
+    headerCtx.fillRect(pillX, pillY, pillW, pillH);
+    headerCtx.strokeStyle = '#34d399';
+    headerCtx.lineWidth = 3;
+    headerCtx.strokeRect(pillX, pillY, pillW, pillH);
+    headerCtx.fillStyle = '#6ee7b7';
+    headerCtx.font = 'bold 17px sans-serif';
+    headerCtx.textAlign = 'left';
+    headerCtx.fillText('BAL', pillX + 12, pillY + pillH / 2 + 1);
+    headerCtx.fillStyle = '#f8fafc';
+    headerCtx.font = 'bold 31px monospace';
     headerCtx.textAlign = 'right';
-    headerCtx.fillText(`$${state.cash}`, headerCanvas.width - 22, headerCanvas.height / 2 - 1);
+    headerCtx.fillText(cashText, pillX + pillW - 12, pillY + pillH / 2 + 1);
     headerTex.needsUpdate = true;
 
     const freeHand = hasAnyFreeHand(state);
     const activeRows = Math.max(1, Math.ceil(state.shopOffers.length / 2));
     const rowStep =
-      activeRows <= 3 ? 0.21 : activeRows === 4 ? 0.195 : activeRows === 5 ? 0.18 : 0.165;
-    const gridCenterY = -0.015;
+      activeRows <= 3 ? 0.195 : activeRows === 4 ? 0.185 : activeRows === 5 ? 0.172 : 0.156;
+    const gridCenterY = -0.095;
     const topY = gridCenterY + ((activeRows - 1) * rowStep) * 0.5;
     for (let i = 0; i < offerSlots.length; i++) {
       const slot = offerSlots[i];
@@ -5535,7 +5552,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       return { hemi: currentHemiIntensity, moon: currentMoonIntensity };
     },
     update(dt: number, state: GameState, onTruckOpened?: () => void) {
-      // Smoothly transition Wave 1 sunset -> Wave 5 pitch-black night WHILE driving (fast-forward travel feel)
+      // Smoothly transition Wave 1 sunset -> Wave 8 pitch-black night WHILE driving (fast-forward travel feel)
       let effectiveWave = state.wave;
       if (state.phase === 'driving' && !state.stationDeparting) {
         const driveDur = state.overdriveActiveDrive
@@ -5546,7 +5563,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       } else if (state.phase === 'station' || state.stationDeparting) {
         effectiveWave = 1;
       }
-      const targetNightT = THREE.MathUtils.clamp((effectiveWave - 1) / 4, 0, 1);
+      const targetNightT = THREE.MathUtils.clamp((effectiveWave - 1) / 7, 0, 1);
       const nightDamp = state.phase === 'driving' ? 8.5 : 3.2;
       currentNightT = THREE.MathUtils.damp(currentNightT, targetNightT, nightDamp, dt);
 

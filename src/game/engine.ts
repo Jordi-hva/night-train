@@ -3964,12 +3964,17 @@ export function createGameEngine(
           return [...world.getStationInteractables(), ...turrets];
         }
         if (gameState.phase === 'shop') {
-          const shopItems = world.isShopInteractive()
-            ? world.interactables
-            : world.interactables.filter((obj) => {
-                const act = String(obj.userData?.interactAction ?? '');
-                return !act.startsWith('offer:') && act !== 'crushScrap';
-              });
+          const shopOpen = world.isShopInteractive();
+          const shopItems = world.interactables.filter((obj) => {
+            const act = String(obj.userData?.interactAction ?? '');
+            if (gameState.inVR && (act.startsWith('shelf:') || act === 'artillery:slot')) {
+              return false;
+            }
+            if (!shopOpen && (act.startsWith('offer:') || act === 'crushScrap')) {
+              return false;
+            }
+            return true;
+          });
           return [...shopItems, ...turrets];
         }
         if (

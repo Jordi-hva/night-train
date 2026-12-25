@@ -39,6 +39,7 @@ import {
   getMaxPossibleCumulativeCash,
   getThrowableCrateCap,
   getTraderOfferCount,
+  getWaveCashMultiplier,
 } from './config';
 
 export type GamePhase = 'title' | 'station' | 'wave' | 'shop' | 'driving' | 'gameover';
@@ -426,10 +427,10 @@ export interface HudSnapshot {
   totalThrowables: number;
 }
 
-export function buildInitialStops(): StopPair[] {
+export function buildInitialStops(playerCount: 1 | 2 | 3 | 4 = 1): StopPair[] {
   const stops: StopPair[] = [];
   for (let w = 1; w <= 4; w++) {
-    const s = generateStopForWave(w, stops.slice(-3));
+    const s = generateStopForWave(w, stops.slice(-3), playerCount);
     stops.push(s);
   }
   return stops;
@@ -495,7 +496,9 @@ export function advanceStopSchedule(state: GameState, nextWaveNum: number): void
   }
   while (state.stops.length < 4) {
     const targetWave = nextWaveNum + state.stops.length;
-    state.stops.push(generateStopForWave(targetWave, state.stops.slice(-3)));
+    state.stops.push(
+      generateStopForWave(targetWave, state.stops.slice(-3), state.playerCount),
+    );
   }
 }
 
@@ -733,7 +736,10 @@ export function isTurretLocation(loc: GunLocation): loc is TurretLocation {
 }
 
 export function addCashWithMultiplier(state: GameState, rawAmount: number): number {
-  const scaled = rawAmount * DIFFICULTIES[state.difficulty].cashMultiplier + state.cashRemainder;
+  const mult =
+    DIFFICULTIES[state.difficulty].cashMultiplier *
+    getWaveCashMultiplier(state.wave);
+  const scaled = rawAmount * mult + state.cashRemainder;
   const gained = Math.floor(scaled + 1e-6);
   state.cashRemainder = Math.max(0, scaled - gained);
   state.cash += gained;
@@ -741,10 +747,13 @@ export function addCashWithMultiplier(state: GameState, rawAmount: number): numb
 }
 
 export function awardTurretKillCash(state: GameState, fullAmount: number): number {
-  // Multiplayer-fair split with difficulty multiplier, keeping exact fractional remainder
-  const scaled = fullAmount * DIFFICULTIES[state.difficulty].cashMultiplier;
+  // Multiplayer-fair split with difficulty + wave multiplier, keeping exact fractional remainder
+  const mult =
+    DIFFICULTIES[state.difficulty].cashMultiplier *
+    getWaveCashMultiplier(state.wave);
+  const scaled = fullAmount * mult;
   const pool = scaled + state.turretCashRemainder;
-  const share = Math.floor((pool / state.playerCount) + 1e-6);
+  const share = Math.floor(pool / state.playerCount + 1e-6);
   state.turretCashRemainder = Math.max(0, pool - share * state.playerCount);
   state.cash += share;
   return share;

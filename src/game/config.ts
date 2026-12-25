@@ -1355,10 +1355,8 @@ function pickRandomWall(): LocationId {
 export function generateStopForWave(
   wave: number,
   recentStops?: ReadonlyArray<StopPair | null> | StopPair | null,
+  playerCount: 1 | 2 | 3 | 4 = 1,
 ): StopPair {
-  if (wave <= 2) {
-    return { left: null, right: null };
-  }
   const stopList: Array<StopPair | null> = Array.isArray(recentStops)
     ? recentStops
     : recentStops
@@ -1416,8 +1414,23 @@ export function generateStopForWave(
     return stop;
   };
 
-  // Early game (waves 3–5): max 1 easy location, OR 1 medium location paired with a wall
+  const isSinglePlayer = playerCount === 1;
+
+  if (wave <= 2) {
+    // In single player, guarantee a protective wall even before special buildings start
+    if (isSinglePlayer) {
+      return putOnRandomSide(pickRandomWall(), null);
+    }
+    return { left: null, right: null };
+  }
+
+  // Early game (waves 3–5): SP always gets a wall; MP gets max 1 easy OR 1 medium + wall
   if (wave <= 5) {
+    if (isSinglePlayer) {
+      const loc =
+        Math.random() < 0.65 ? pickSpecial(['easy']) : pickSpecial(['medium']);
+      return putOnRandomSide(loc ?? pickSpecial(['easy']), pickRandomWall());
+    }
     if (Math.random() < 0.65) {
       const easy = pickSpecial(['easy']);
       return putOnRandomSide(easy, null);
@@ -1425,6 +1438,15 @@ export function generateStopForWave(
     const med = pickSpecial(['medium']);
     if (med) return putOnRandomSide(med, pickRandomWall());
     return putOnRandomSide(pickSpecial(['easy']), null);
+  }
+
+  // Waves 6–10 in single player: frequent walls (75%), never dual special buildings
+  if (isSinglePlayer && wave <= 10) {
+    const loc = pickSpecial(['easy', 'medium', 'hard']);
+    if (Math.random() < 0.75) {
+      return putOnRandomSide(loc, pickRandomWall());
+    }
+    return putOnRandomSide(loc, null);
   }
 
   // Mid game (waves 6–14): mostly 1 special (or 1 hard + wall); occasionally 2 specials from wave 10+
@@ -1851,7 +1873,29 @@ export function getMaxSingleZombieValueForWave(
       getZombieVariantMultipliers('giant').hp;
     maxMult = Math.max(maxMult, jobGiantMult);
   }
-  return Math.max(1, Math.round(baseHp * maxMult * DIFFICULTIES[difficulty].cashMultiplier));
+  return Math.max(
+    1,
+    Math.round(
+      baseHp *
+        maxMult *
+        DIFFICULTIES[difficulty].cashMultiplier *
+        getWaveCashMultiplier(wave),
+    ),
+  );
+}
+
+/**
+ * Economy curve across waves:
+ * - Wave 1: 2.0x -> scales linearly down to 1.0x at Wave 5
+ * - Waves 5–12: 1.0x
+ * - Wave 12: 1.0x -> scales linearly down to 0.5x at Wave 20+
+ */
+export function getWaveCashMultiplier(wave: number): number {
+  if (wave <= 1) return 2.0;
+  if (wave < 5) return 2.0 - (wave - 1) * 0.25;
+  if (wave <= 12) return 1.0;
+  if (wave < 20) return 1.0 - ((wave - 12) / 8) * 0.5;
+  return 0.5;
 }
 
 export function getMaxPossibleCumulativeCash(

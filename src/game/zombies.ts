@@ -809,7 +809,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 z.hp = 0;
                 z.state = 'dying';
                 z.deathTimer = 0.22;
-                state.cash += z.maxHp;
+                addCashWithMultiplier(state, z.maxHp);
                 state.kills += 1;
                 rig.headMesh.traverse((obj) => {
                   obj.userData.zombieId = -1;
