@@ -7,7 +7,8 @@ export type DamageNumberKind =
   | 'explosive'
   | 'toxic'
   | 'ap'
-  | 'melee';
+  | 'melee'
+  | 'armor';
 
 interface DamageNumberSlot {
   sprite: THREE.Sprite;
@@ -83,6 +84,12 @@ const KIND_STYLE: Record<
     stroke: '#090d16',
     scale: 0.44,
     life: 0.74,
+  },
+  armor: {
+    fill: '#e2e8f0',
+    stroke: '#0f172a',
+    scale: 0.4,
+    life: 0.62,
   },
 };
 

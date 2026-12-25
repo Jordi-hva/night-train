@@ -13,6 +13,7 @@ import {
   FOG_DENSITY,
   FOG_UNIFORMS,
   HEAVY_ARMOR_HP,
+  LANTERN_FOG_SCALES,
   LIGHT_ARMOR_HP,
   MAG_TIERS,
   MAX_FOG_BEAMS,
@@ -21,6 +22,7 @@ import {
   SPIKES_DAMAGE,
   SPIKES_MAX_HP,
   SPIKES_SELF_DAMAGE,
+  SPOTLIGHT_CART_CONFIG,
   STATION_STALL_ITEMS,
   TESLA_CART_CONFIG,
   THROWABLE_ORDER,
@@ -35,6 +37,7 @@ import {
   buildWaveSpawnQueue,
   canMountWeaponOnTurret,
   getWaveSpawnInterval,
+  isWallLocation,
   pickZombieSpawnForWave,
 } from './config';
 import { createDamageNumberSystem, DamageNumberKind } from './damageNumbers';
@@ -56,6 +59,7 @@ import {
   ZombieData,
   addAmmoToShelves,
   addThrowableToShelves,
+  advanceStopSchedule,
   awardTurretKillCash,
   buildHudSnapshot,
   consumeAmmoFromShelves,
@@ -265,7 +269,11 @@ export function createGameEngine(
   const beginWave = (waveNum: number) => {
     gameState.phase = 'wave';
     gameState.wave = waveNum;
-    gameState.waveSpawnQueue = buildWaveSpawnQueue(waveNum);
+    gameState.waveSpawnQueue = buildWaveSpawnQueue(
+      waveNum,
+      gameState.stops[0] ?? null,
+      gameState.stops[1] ?? null,
+    );
     gameState.waveTotalZombies = gameState.waveSpawnQueue.length;
     gameState.waveSpawnedZombies = 0;
     gameState.waveSpawnTimer = 0.4;
@@ -552,6 +560,20 @@ export function createGameEngine(
       return;
     }
 
+    if (offer.kind === 'revive') {
+      if (gameState.downedTeammates <= 0) {
+        rejectBuy();
+        return;
+      }
+      gameState.cash -= cost;
+      gameState.downedTeammates = Math.max(0, gameState.downedTeammates - 1);
+      gameState.soldOffers[offerIndex] = true;
+      audio.playCashDing();
+      world.refreshShopBoard(gameState);
+      emitHudNow();
+      return;
+    }
+
     if (offer.kind === 'upgrade') {
       const id = offer.upgradeId;
       const cfg = UPGRADES[id];
@@ -703,6 +725,34 @@ export function createGameEngine(
         gameState.artilleryCooldown = 0;
         gameState.artilleryFlareQueue = 0;
         gameState.artilleryFlareTimer = 0;
+        gameState.cash -= cost;
+        gameState.soldOffers[offerIndex] = true;
+        audio.playCashDing();
+        audio.playMagIn();
+        world.refreshShopBoard(gameState);
+        emitHudNow();
+        return;
+      }
+      if (depId === 'spotlightCart') {
+        if (gameState.hasSpotlightCart) {
+          rejectBuy();
+          return;
+        }
+        gameState.hasSpotlightCart = true;
+        gameState.cash -= cost;
+        gameState.soldOffers[offerIndex] = true;
+        audio.playCashDing();
+        audio.playMagIn();
+        world.refreshShopBoard(gameState);
+        emitHudNow();
+        return;
+      }
+      if (depId === 'railMap') {
+        if (gameState.hasRailMap) {
+          rejectBuy();
+          return;
+        }
+        gameState.hasRailMap = true;
         gameState.cash -= cost;
         gameState.soldOffers[offerIndex] = true;
         audio.playCashDing();
@@ -2803,6 +2853,31 @@ export function createGameEngine(
     return { sparkColor, dmgKind };
   };
 
+  const triggerHazmatDeathBurst = (deadZ: ZombieData, depth = 0) => {
+    if (depth > 2) return;
+    _zombiePos.set(deadZ.x, 0.85, deadZ.z);
+    vfx.spawnToxicPuffs(_zombiePos, 10, 1.45);
+    audio.playHazmatBurst();
+    const rSq = 4.6 * 4.6;
+    for (let i = gameState.zombies.length - 1; i >= 0; i--) {
+      const ally = gameState.zombies[i];
+      if (ally.id === deadZ.id || ally.state === 'dying') continue;
+      const dx = ally.x - deadZ.x;
+      const dz = ally.z - deadZ.z;
+      if (dx * dx + dz * dz > rSq) continue;
+      zombies.applyToxic(gameState, ally.id);
+      const res = zombies.damageZombie(gameState, ally.id, 6, false, true);
+      _zombiePos.set(ally.x, 1.65, ally.z);
+      damageNumbers.spawn(_zombiePos, res.appliedDamage, 'toxic', false);
+      if (res.killed) {
+        audio.playZombiePop();
+        if (res.type === 'hazmat') {
+          triggerHazmatDeathBurst(ally, depth + 1);
+        }
+      }
+    }
+  };
+
   const applySpecialAmmoOnHit = (
     ammoType: AmmoTypeId,
     targetZombie: ZombieData,
@@ -2923,7 +2998,10 @@ export function createGameEngine(
         const frac = Math.sqrt(dSq) / cfg.radius;
         const falloff = 1.0 - frac * 0.6;
         const res = zombies.damageZombie(gameState, z.id, cfg.damage * falloff, false, true);
-        if (res.killed) audio.playZombiePop();
+        if (res.killed) {
+          audio.playZombiePop();
+          if (res.type === 'hazmat') triggerHazmatDeathBurst(z);
+        }
         const zScale = ZOMBIE_TYPES[z.type].scale;
         _boltEnd.set(z.x, 1.45 * zScale, z.z);
         damageNumbers.spawn(_boltEnd, res.appliedDamage, 'explosive', false);
@@ -2947,7 +3025,10 @@ export function createGameEngine(
         if (dx * dx + dz * dz > rSq) continue;
         zombies.applyShock(gameState, z.id, cfg.duration, true);
         const res = zombies.damageZombie(gameState, z.id, cfg.damage, false, true);
-        if (res.killed) audio.playZombiePop();
+        if (res.killed) {
+          audio.playZombiePop();
+          if (res.type === 'hazmat') triggerHazmatDeathBurst(z);
+        }
         const zScale = ZOMBIE_TYPES[z.type].scale;
         _boltEnd.set(z.x, 1.35 * zScale, z.z);
         vfx.spawnLightningBolt(_boltStart, _boltEnd, 0xfde047, 0.075, 0.42);
@@ -2971,7 +3052,10 @@ export function createGameEngine(
         if (dx * dx + dz * dz > rSq) continue;
         zombies.applyFreeze(gameState, z.id, cfg.duration);
         const res = zombies.damageZombie(gameState, z.id, cfg.damage, false, true);
-        if (res.killed) audio.playZombiePop();
+        if (res.killed) {
+          audio.playZombiePop();
+          if (res.type === 'hazmat') triggerHazmatDeathBurst(z);
+        }
         const zScale = ZOMBIE_TYPES[z.type].scale;
         _boltEnd.set(z.x, 1.35 * zScale, z.z);
         damageNumbers.spawn(_boltEnd, res.appliedDamage, 'freeze', false);
@@ -3043,7 +3127,10 @@ export function createGameEngine(
             if (dx * dx + dz * dz > rSq) continue;
             zombies.applyToxic(gameState, z.id);
             const res = zombies.damageZombie(gameState, z.id, cfg.damage, false, true);
-            if (res.killed) audio.playZombiePop();
+            if (res.killed) {
+              audio.playZombiePop();
+              if (res.type === 'hazmat') triggerHazmatDeathBurst(z);
+            }
             const zScale = ZOMBIE_TYPES[z.type].scale;
             _boltEnd.set(z.x, 1.75 * zScale, z.z);
             damageNumbers.spawn(_boltEnd, res.appliedDamage, 'toxic', false);
@@ -3162,6 +3249,14 @@ export function createGameEngine(
         hitsApplied += 1;
         endPoint = h.point;
 
+        // Riot Officer ballistic shield blocks frontal shots (0 dmg + metallic pling!)
+        if (h.object.userData?.isShield) {
+          audio.playShieldPling();
+          weapons.spawnSparks(h.point, 0xe2e8f0, 7);
+          damageNumbers.spawn(h.point, 0, 'armor', false);
+          continue;
+        }
+
         const wasHeadshot = Boolean(h.object.userData.isHead);
         const zTarget = gameState.zombies.find((item) => item.id === zombieId);
         const isArmoredTarget =
@@ -3175,6 +3270,13 @@ export function createGameEngine(
           bruteBonus;
 
         const result = zombies.damageZombie(gameState, zombieId, dmg, wasHeadshot);
+        if (result.helmetPopped) {
+          audio.playHelmetPop();
+          weapons.spawnSparks(h.point, 0xfacc15, 9);
+          damageNumbers.spawn(h.point, 0, 'armor', true);
+          continue;
+        }
+
         if (zTarget) {
           applySpecialAmmoOnHit(ammoType, zTarget, h.point, dmg, false);
         }
@@ -3184,7 +3286,12 @@ export function createGameEngine(
           anyHeadshot = true;
           pelletHeadshot = true;
         }
-        if (result.killed) anyKill = true;
+        if (result.killed) {
+          anyKill = true;
+          if (result.type === 'hazmat' && zTarget) {
+            triggerHazmatDeathBurst(zTarget);
+          }
+        }
 
         const { sparkColor, dmgKind } = getAmmoHitVisuals(
           ammoType,
@@ -3364,7 +3471,10 @@ export function createGameEngine(
         10,
       );
       weapons.spawnSlashArc(fxPos, camera.position, isHead);
-      if (res.killed) audio.playZombiePop();
+      if (res.killed) {
+        audio.playZombiePop();
+        if (res.type === 'hazmat') triggerHazmatDeathBurst(hitZombie);
+      }
       dirtyHud = true;
     }
   };
@@ -3982,7 +4092,38 @@ export function createGameEngine(
             gameState.waveSpawnQueue[gameState.waveSpawnedZombies] ??
             pickZombieSpawnForWave(gameState.wave);
           gameState.waveSpawnedZombies += 1;
-          zombies.spawnZombie(gameState, nextEntry.type, nextEntry.sizeVariant);
+          let scoutBiasSide: -1 | 1 | 0 = 0;
+          if (nextEntry.isScout && gameState.stops[1]) {
+            const ns = gameState.stops[1];
+            const hasL = Boolean(ns.left && !isWallLocation(ns.left));
+            const hasR = Boolean(ns.right && !isWallLocation(ns.right));
+            if (hasL && !hasR) scoutBiasSide = -1;
+            else if (hasR && !hasL) scoutBiasSide = 1;
+            else if (hasL && hasR) scoutBiasSide = Math.random() < 0.5 ? -1 : 1;
+          }
+          // Runtime wall invariant: never spawn on a walled side; redirect to an open side so wave total stays exact
+          const currStop = gameState.stops[0];
+          const currLeftWall = Boolean(currStop && isWallLocation(currStop.left));
+          const currRightWall = Boolean(currStop && isWallLocation(currStop.right));
+          if (currLeftWall && scoutBiasSide === -1) scoutBiasSide = 0;
+          if (currRightWall && scoutBiasSide === 1) scoutBiasSide = 0;
+          let spawnSide = nextEntry.forcedSide;
+          if (
+            (spawnSide === 'left' && currLeftWall) ||
+            (spawnSide === 'right' && currRightWall) ||
+            (!spawnSide && (currLeftWall || currRightWall))
+          ) {
+            const open: Array<'front' | 'left' | 'right'> = ['front'];
+            if (!currLeftWall) open.push('left');
+            if (!currRightWall) open.push('right');
+            spawnSide = open[Math.floor(Math.random() * open.length)];
+          }
+          zombies.spawnZombie(gameState, nextEntry.type, nextEntry.sizeVariant, {
+            forcedSide: spawnSide,
+            isScout: nextEntry.isScout,
+            canClimbDeck: nextEntry.canClimbDeck,
+            scoutBiasSide,
+          });
           dirtyHud = true;
         }
       } else {
@@ -4090,7 +4231,9 @@ export function createGameEngine(
           gameState.stationDeparting = false;
           beginWave(1);
         } else {
-          beginWave(gameState.wave + 1);
+          const nextW = gameState.wave + 1;
+          advanceStopSchedule(gameState, nextW);
+          beginWave(nextW);
         }
         emitHudNow();
       }
@@ -4099,13 +4242,18 @@ export function createGameEngine(
       gameState.driveDeltaZ = 0;
     }
 
-    const applyCartDefenseDamage = (side: CartDefenseSide, incomingDmg: number) => {
+    const applyCartDefenseDamage = (
+      side: CartDefenseSide,
+      incomingDmg: number,
+      armorMult = 1,
+    ) => {
       let remaining = incomingDmg;
       const arm = gameState.cartArmor[side];
       if (arm.tier !== 'none' && arm.hp > 0) {
-        const absorbed = Math.min(arm.hp, remaining);
+        const effectiveArmorHit = remaining * armorMult;
+        const absorbed = Math.min(arm.hp, effectiveArmorHit);
         arm.hp -= absorbed;
-        remaining -= absorbed;
+        remaining = Math.max(0, remaining - absorbed / Math.max(0.01, armorMult));
         if (arm.hp <= 0) {
           arm.tier = 'none';
           arm.hp = 0;
@@ -4134,12 +4282,13 @@ export function createGameEngine(
       gameState,
       (dmg, zombie) => {
         if (gameState.phase !== 'wave') return;
-        applyCartDefenseDamage(zombie.side, dmg);
+        const aMult = ZOMBIE_TYPES[zombie.type].armorDamageMult ?? 1;
+        applyCartDefenseDamage(zombie.side, dmg, aMult);
 
-        // Rail Spikes counter-damage on the side struck (5 DMG to zombie, 1 HP self-damage)
+        // Rail Spikes counter-damage on the side struck (Firefighter shreds spikes 2.5x faster!)
         const spk = gameState.cartSpikes[zombie.side];
         if (spk.hp > 0) {
-          spk.hp = Math.max(0, spk.hp - SPIKES_SELF_DAMAGE);
+          spk.hp = Math.max(0, spk.hp - SPIKES_SELF_DAMAGE * aMult);
           if (spk.hp <= 0) {
             spk.maxHp = 0;
           }
@@ -4165,7 +4314,10 @@ export function createGameEngine(
           damageNumbers.spawn(_zombiePos, res.appliedDamage, 'melee');
           weapons.spawnSparks(_zombiePos, 0xcbd5e1, 5);
           audio.playBarbedHit();
-          if (res.killed) audio.playZombiePop();
+          if (res.killed) {
+            audio.playZombiePop();
+            if (res.type === 'hazmat') triggerHazmatDeathBurst(zombie);
+          }
         }
 
         // Tesla Cart automatic shockwave discharge on train hit (once per wave when READY)
@@ -4192,7 +4344,10 @@ export function createGameEngine(
               false,
             );
             damageNumbers.spawn(hitPos, res.appliedDamage, 'shock', false);
-            if (res.killed) audio.playZombiePop();
+            if (res.killed) {
+              audio.playZombiePop();
+              if (res.type === 'hazmat') triggerHazmatDeathBurst(z);
+            }
           }
           world.triggerTeslaArcs(_teslaArcTargets);
           audio.playTeslaDischarge();
@@ -4204,6 +4359,7 @@ export function createGameEngine(
         _zombiePos.set(toxicZombie.x, 1.1 * zScale, toxicZombie.z);
         vfx.spawnToxicPuffs(_zombiePos, 6, 0.45);
         audio.playZombiePop();
+        if (toxicZombie.type === 'hazmat') triggerHazmatDeathBurst(toxicZombie);
         dirtyHud = true;
       },
       (toxicZombie, toxDmg) => {
@@ -4265,6 +4421,42 @@ export function createGameEngine(
           weapons.spawnTracer(muzzleWorldPos, _zombiePos, false, 0xffcc66);
         }
       },
+      () => {
+        // Medic heal pulse SFX
+        audio.playMedicHeal();
+      },
+      (dmg) => {
+        // Abandoned Station deck-climbing zombie melee hit against player
+        if (gameState.phase !== 'wave') return;
+        gameState.playerHp = Math.max(1, gameState.playerHp - dmg);
+        gameState.playerHitFlashTimer = 0.34;
+        gameState.playerRegenDelayTimer = 3.2;
+        audio.playCartDamage();
+        dirtyHud = true;
+      },
+      (climbingZombie) => {
+        // Climbing zombie takes 1-2 spike hits as it vaults the side railing
+        if (climbingZombie.side === 'front') return;
+        const spk = gameState.cartSpikes[climbingZombie.side];
+        if (spk.hp <= 0) return;
+        spk.hp = Math.max(0, spk.hp - SPIKES_SELF_DAMAGE);
+        if (spk.hp <= 0) spk.maxHp = 0;
+        const res = zombies.damageZombie(
+          gameState,
+          climbingZombie.id,
+          SPIKES_DAMAGE,
+          false,
+        );
+        _zombiePos.set(
+          climbingZombie.side === 'left' ? -1.2 : 1.2,
+          1.45,
+          climbingZombie.z,
+        );
+        damageNumbers.spawn(_zombiePos, res.appliedDamage, 'melee');
+        weapons.spawnSparks(_zombiePos, 0xcbd5e1, 5);
+        audio.playBarbedHit();
+        if (res.killed) audio.playZombiePop();
+      },
     );
 
     // Passive VR contact stab for attached bayonets AND standalone melee weapons
@@ -4279,7 +4471,35 @@ export function createGameEngine(
       }
     }
 
-    // Pack up to 4 active fog-cutting beams: weapon-mounted flashlights (held guns + turret-mounted guns, narrow 65m beam)
+    // Spotlight Cart sweeping perimeter & locking onto nearest zombie within 50m
+    if (gameState.hasSpotlightCart) {
+      let lockZ: ZombieData | null = null;
+      let lockDist: number = SPOTLIGHT_CART_CONFIG.lockRange;
+      for (let i = 0; i < gameState.zombies.length; i++) {
+        const z = gameState.zombies[i];
+        if (z.state === 'dying') continue;
+        const d = Math.hypot(z.x, z.z);
+        if (d < lockDist) {
+          lockDist = d;
+          lockZ = z;
+        }
+      }
+      if (lockZ) {
+        gameState.spotlightTargetId = lockZ.id;
+        const desiredYaw = Math.atan2(-lockZ.x, -lockZ.z);
+        let diff = desiredYaw - gameState.spotlightYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const maxTurn = SPOTLIGHT_CART_CONFIG.trackSpeed * dt;
+        gameState.spotlightYaw +=
+          Math.abs(diff) <= maxTurn ? diff : Math.sign(diff) * maxTurn;
+      } else {
+        gameState.spotlightTargetId = null;
+        gameState.spotlightYaw += SPOTLIGHT_CART_CONFIG.panSpeed * dt;
+      }
+    }
+
+    // Pack up to 6 active fog-cutting beams: Spotlight Cart FIRST (never dropped!), then flashlights
     let beamIdx = 0;
     const pushFogBeam = (
       origin: THREE.Vector3,
@@ -4302,7 +4522,27 @@ export function createGameEngine(
     };
 
     if (gameState.phase !== 'title') {
-      // Weapon-mounted flashlights (held guns + turret-mounted guns, narrow 65m beam)
+      if (
+        gameState.hasSpotlightCart &&
+        world.getSpotlightBeam(_flashOrigin, _flashDir)
+      ) {
+        pushFogBeam(
+          _flashOrigin,
+          _flashDir,
+          SPOTLIGHT_CART_CONFIG.cosOuter,
+          SPOTLIGHT_CART_CONFIG.cosInner,
+          SPOTLIGHT_CART_CONFIG.beamRange,
+          SPOTLIGHT_CART_CONFIG.beamBoost,
+        );
+      }
+      for (const pid of ['front', 'left', 'right'] as const) {
+        const ped = gameState.pedestals[pid];
+        if (!ped.hasTurret || ped.turretGunId === null) continue;
+        const tGun = gameState.guns.find((g) => g.id === ped.turretGunId);
+        if (tGun?.hasFlashlight && weapons.getMuzzleRay(tGun.id, _flashOrigin, _flashDir)) {
+          pushFogBeam(_flashOrigin, _flashDir, 0.955, 0.98, 65, 0.82);
+        }
+      }
       if (gameState.inVR) {
         for (const hand of ['hand-right', 'hand-left'] as const) {
           const g = getGunInHand(gameState, hand);
@@ -4315,14 +4555,6 @@ export function createGameEngine(
         if (pGun?.hasFlashlight) {
           camera.getWorldPosition(_flashOrigin);
           camera.getWorldDirection(_flashDir);
-          pushFogBeam(_flashOrigin, _flashDir, 0.955, 0.98, 65, 0.82);
-        }
-      }
-      for (const pid of ['front', 'left', 'right'] as const) {
-        const ped = gameState.pedestals[pid];
-        if (!ped.hasTurret || ped.turretGunId === null) continue;
-        const tGun = gameState.guns.find((g) => g.id === ped.turretGunId);
-        if (tGun?.hasFlashlight && weapons.getMuzzleRay(tGun.id, _flashOrigin, _flashDir)) {
           pushFogBeam(_flashOrigin, _flashDir, 0.955, 0.98, 65, 0.82);
         }
       }
@@ -4536,6 +4768,7 @@ export function createGameEngine(
           applySpecialAmmoOnHit(ammoType, targetZombie, _hitPoint, dmg, true);
           if (result.killed) {
             awardTurretKillCash(gameState, result.cashEarned);
+            if (result.type === 'hazmat') triggerHazmatDeathBurst(targetZombie);
           }
           // AP rounds pierce a second zombie behind the primary target
           if (ammoType === 'ap') {
@@ -4567,6 +4800,7 @@ export function createGameEngine(
               );
               if (br.killed) {
                 awardTurretKillCash(gameState, br.cashEarned);
+                if (br.type === 'hazmat') triggerHazmatDeathBurst(bestBehind);
               }
             }
           }
@@ -4599,6 +4833,35 @@ export function createGameEngine(
       return true;
     };
 
+    // CPU fog visibility check so turrets ONLY fire at zombies NOT hidden in dense fog
+    const baseClearDist = 9.5 / LANTERN_FOG_SCALES[Math.min(2, gameState.upgrades.lantern)];
+    const baseClearSq = baseClearDist * baseClearDist;
+    const isZombieIlluminated = (z: ZombieData): boolean => {
+      if (z.x * z.x + z.z * z.z <= baseClearSq) return true;
+      for (let f = 0; f < MAX_FOG_FLARES; f++) {
+        const fp = FOG_UNIFORMS.uFlareParams.value[f];
+        if (fp.y <= 0.01) continue;
+        const pos = FOG_UNIFORMS.uFlarePositions.value[f];
+        const dx = z.x - pos.x;
+        const dz = z.z - pos.z;
+        if (dx * dx + dz * dz <= fp.x * fp.x) return true;
+      }
+      for (let b = 0; b < beamIdx; b++) {
+        const bp = FOG_UNIFORMS.uBeamParams.value[b];
+        if (bp.w <= 0.01) continue;
+        const orig = FOG_UNIFORMS.uBeamOrigins.value[b];
+        const dir = FOG_UNIFORMS.uBeamDirs.value[b];
+        const tx = z.x - orig.x;
+        const ty = 1.15 - orig.y;
+        const tz = z.z - orig.z;
+        const len = Math.hypot(tx, ty, tz);
+        if (len < 0.2 || len > bp.z) continue;
+        const dot = (tx * dir.x + ty * dir.y + tz * dir.z) / len;
+        if (dot >= bp.x) return true;
+      }
+      return false;
+    };
+
     for (const pid of ['front', 'left', 'right'] as const) {
       const ped = gameState.pedestals[pid];
       if (!ped.hasTurret) continue;
@@ -4620,6 +4883,7 @@ export function createGameEngine(
       for (let i = 0; i < gameState.zombies.length; i++) {
         const z = gameState.zombies[i];
         if (z.state === 'dying' || z.side !== pid) continue;
+        if (!isZombieIlluminated(z)) continue;
         const d = Math.hypot(z.x - _slotPos.x, z.z - _slotPos.z);
         if (d < bestDist) {
           bestDist = d;

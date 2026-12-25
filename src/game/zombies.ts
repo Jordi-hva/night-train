@@ -25,6 +25,8 @@ interface ZombieRig {
   pantsMat: THREE.MeshLambertMaterial;
   headMat: THREE.MeshLambertMaterial;
   iceBlock: THREE.Mesh;
+  hardhatMesh: THREE.Group | null;
+  healRing: THREE.Mesh | null;
   muzzlePoint: THREE.Object3D | null;
   muzzleFlash: THREE.Mesh | null;
   baseSkinColor: number;
@@ -33,12 +35,20 @@ interface ZombieRig {
   scale: number;
 }
 
+export interface SpawnZombieOptions {
+  forcedSide?: ZombieSide;
+  isScout?: boolean;
+  canClimbDeck?: boolean;
+  scoutBiasSide?: -1 | 1 | 0;
+}
+
 export interface ZombieManager {
   hitTargets: THREE.Object3D[];
   spawnZombie: (
     state: GameState,
     typeId: ZombieTypeId,
     sizeVariant?: ZombieSizeVariant,
+    options?: SpawnZombieOptions,
   ) => void;
   damageZombie: (
     state: GameState,
@@ -52,6 +62,7 @@ export interface ZombieManager {
     appliedDamage: number;
     armored: boolean;
     shattered: boolean;
+    helmetPopped?: boolean;
     type?: ZombieTypeId;
   };
   applyShock: (
@@ -69,6 +80,9 @@ export interface ZombieManager {
     onToxicKill?: (zombie: ZombieData) => void,
     onToxicTick?: (zombie: ZombieData, damage: number) => void,
     onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
+    onMedicHeal?: (zombie: ZombieData) => void,
+    onPlayerAttacked?: (damage: number, zombie: ZombieData) => void,
+    onDeckSpikeHit?: (zombie: ZombieData) => void,
   ) => void;
   forceRemove: (state: GameState, zombieId: number) => void;
   setThermalMode: (enabled: boolean) => void;
@@ -94,6 +108,15 @@ const SHARED_GEO = {
   pistol: new THREE.BoxGeometry(0.08, 0.1, 0.26),
   rifle: new THREE.BoxGeometry(0.09, 0.11, 0.62),
   enemyFlash: new THREE.BoxGeometry(0.14, 0.14, 0.14),
+  shield: new THREE.BoxGeometry(0.68, 1.38, 0.08),
+  shieldVisor: new THREE.BoxGeometry(0.36, 0.16, 0.09),
+  crossV: new THREE.BoxGeometry(0.11, 0.34, 0.05),
+  crossH: new THREE.BoxGeometry(0.34, 0.11, 0.05),
+  healRing: new THREE.RingGeometry(0.55, 0.72, 20),
+  hazTank: new THREE.BoxGeometry(0.36, 0.56, 0.22),
+  axeHandle: new THREE.BoxGeometry(0.06, 0.74, 0.06),
+  axeBlade: new THREE.BoxGeometry(0.24, 0.16, 0.05),
+  headband: new THREE.BoxGeometry(0.5, 0.09, 0.5),
 };
 
 export function createZombieManager(scene: THREE.Scene): ZombieManager {
@@ -152,6 +175,51 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
   const soldierHelmetMat = makeZombieMat(0x36442d);
   const enemyGunMat = makeZombieMat(0x1f242c);
   const enemyFlashMat = new THREE.MeshBasicMaterial({ color: 0xffdf6b });
+  const shieldMat = makeZombieMat(0x1e293b);
+  const shieldVisorMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 });
+  const hardhatMat = makeZombieMat(0xfacc15);
+  const redCrossMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+  const hazTankMat = makeZombieMat(0x84cc16);
+  const hazVisorMat = new THREE.MeshBasicMaterial({ color: 0xa3e635 });
+  const fireStripeMat = makeZombieMat(0xfbbf24);
+  const fireAxeBladeMat = makeZombieMat(0xef4444);
+  const gymBandMat = makeZombieMat(0xf43f5e);
+  const healRingMat = new THREE.MeshBasicMaterial({
+    color: 0x4ade80,
+    transparent: true,
+    opacity: 0.75,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  // Pooled flying hardhat debris (zero runtime allocations!)
+  interface FlyingHelmet {
+    mesh: THREE.Group;
+    vx: number;
+    vy: number;
+    vz: number;
+    life: number;
+  }
+  const flyingHelmets: FlyingHelmet[] = Array.from({ length: 6 }, () => {
+    const g = new THREE.Group();
+    const dome = new THREE.Mesh(SHARED_GEO.helmet, hardhatMat);
+    const rim = new THREE.Mesh(SHARED_GEO.helmetRim, hardhatMat);
+    rim.position.y = -0.09;
+    g.add(dome, rim);
+    g.visible = false;
+    scene.add(g);
+    return { mesh: g, vx: 0, vy: 0, vz: 0, life: 0 };
+  });
+  const spawnFlyingHelmet = (worldX: number, worldY: number, worldZ: number) => {
+    const slot = flyingHelmets.find((h) => h.life <= 0) ?? flyingHelmets[0];
+    slot.mesh.position.set(worldX, worldY, worldZ);
+    slot.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    slot.vx = (Math.random() - 0.5) * 4.5;
+    slot.vy = 3.8 + Math.random() * 1.8;
+    slot.vz = (Math.random() - 0.5) * 4.5;
+    slot.life = 1.4;
+    slot.mesh.visible = true;
+  };
 
   const createRig = (data: ZombieData): ZombieRig => {
     const cfg = ZOMBIE_TYPES[data.type];
@@ -211,6 +279,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
 
     let muzzlePoint: THREE.Object3D | null = null;
     let muzzleFlash: THREE.Mesh | null = null;
+    let hardhatMesh: THREE.Group | null = null;
+    let healRing: THREE.Mesh | null = null;
 
     if (data.type === 'police') {
       // Tactical vest (halves body damage)
@@ -275,6 +345,103 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       muzzleFlash.position.copy(muzzlePoint.position);
       muzzleFlash.visible = false;
       bodyGroup.add(muzzleFlash);
+    } else if (data.type === 'riot') {
+      const vest = new THREE.Mesh(SHARED_GEO.vest, policeVestMat);
+      vest.position.set(0, 0.99, 0);
+      vest.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(vest);
+
+      const helmet = new THREE.Mesh(SHARED_GEO.helmet, shieldMat);
+      helmet.position.set(0, 0.22, 0);
+      helmet.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(helmet);
+
+      // Shield covers left/center ~75% of body; right arm, pistol, & upper rim stick out!
+      const shield = new THREE.Mesh(SHARED_GEO.shield, shieldMat);
+      shield.position.set(-0.18, 0.98, 0.42);
+      shield.userData = { zombieId: data.id, isHead: false, isShield: true };
+      const visor = new THREE.Mesh(SHARED_GEO.shieldVisor, shieldVisorMat);
+      visor.position.set(-0.18, 1.38, 0.43);
+      visor.userData = { zombieId: data.id, isHead: false, isShield: true };
+      bodyGroup.add(shield, visor);
+
+      // Right arm sticks out holding pistol
+      const gun = new THREE.Mesh(SHARED_GEO.pistol, enemyGunMat);
+      gun.position.set(0.42, 1.18, 0.58);
+      gun.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(gun);
+      muzzlePoint = new THREE.Object3D();
+      muzzlePoint.position.set(0.42, 1.19, 0.74);
+      bodyGroup.add(muzzlePoint);
+      muzzleFlash = new THREE.Mesh(SHARED_GEO.enemyFlash, enemyFlashMat);
+      muzzleFlash.position.copy(muzzlePoint.position);
+      muzzleFlash.visible = false;
+      bodyGroup.add(muzzleFlash);
+    } else if (data.type === 'worker') {
+      const vest = new THREE.Mesh(SHARED_GEO.vest, hardhatMat);
+      vest.position.set(0, 0.99, 0);
+      vest.scale.set(0.98, 0.88, 0.95);
+      vest.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(vest);
+
+      // Pop-off yellow hardhat (absorbs first headshot!)
+      hardhatMesh = new THREE.Group();
+      const dome = new THREE.Mesh(SHARED_GEO.helmet, hardhatMat);
+      dome.userData = { zombieId: data.id, isHead: true };
+      const rim = new THREE.Mesh(SHARED_GEO.helmetRim, hardhatMat);
+      rim.position.y = -0.09;
+      rim.userData = { zombieId: data.id, isHead: true };
+      hardhatMesh.add(dome, rim);
+      hardhatMesh.position.set(0, 0.23, 0);
+      headMesh.add(hardhatMesh);
+    } else if (data.type === 'medic') {
+      const cv = new THREE.Mesh(SHARED_GEO.crossV, redCrossMat);
+      cv.position.set(0, 1.04, 0.18);
+      cv.userData = { zombieId: data.id, isHead: false };
+      const ch = new THREE.Mesh(SHARED_GEO.crossH, redCrossMat);
+      ch.position.set(0, 1.04, 0.18);
+      ch.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(cv, ch);
+
+      healRing = new THREE.Mesh(SHARED_GEO.healRing, healRingMat);
+      healRing.rotation.x = -Math.PI / 2;
+      healRing.position.y = 0.08;
+      healRing.visible = false;
+      root.add(healRing);
+    } else if (data.type === 'hazmat') {
+      const tank = new THREE.Mesh(SHARED_GEO.hazTank, hazTankMat);
+      tank.position.set(0, 1.05, -0.26);
+      tank.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(tank);
+      const visor = new THREE.Mesh(SHARED_GEO.shieldVisor, hazVisorMat);
+      visor.scale.set(0.95, 1.1, 0.7);
+      visor.position.set(0, 0.03, 0.22);
+      visor.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(visor);
+    } else if (data.type === 'firefighter') {
+      const stripe = new THREE.Mesh(SHARED_GEO.helmetRim, fireStripeMat);
+      stripe.scale.set(1.06, 1.1, 0.68);
+      stripe.position.set(0, 0.86, 0);
+      stripe.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(stripe);
+      const helm = new THREE.Mesh(SHARED_GEO.helmet, shieldMat);
+      helm.position.set(0, 0.22, 0);
+      helm.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(helm);
+      // Glowing-red fire-axe on right arm (2.5x armor/spike damage!)
+      const axeHandle = new THREE.Mesh(SHARED_GEO.axeHandle, soldierVestMat);
+      axeHandle.position.set(0.39, 1.24, 0.56);
+      axeHandle.rotation.x = -0.35;
+      axeHandle.userData = { zombieId: data.id, isHead: false };
+      const axeBlade = new THREE.Mesh(SHARED_GEO.axeBlade, fireAxeBladeMat);
+      axeBlade.position.set(0.39, 1.54, 0.64);
+      axeBlade.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(axeHandle, axeBlade);
+    } else if (data.type === 'gymRunner' || data.type === 'gymBrute') {
+      const band = new THREE.Mesh(SHARED_GEO.headband, gymBandMat);
+      band.position.set(0, 0.14, 0);
+      band.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(band);
     }
 
     // Lightweight translucent low-poly ice cube for Freeze effect (shared geo/mat)
@@ -299,6 +466,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       pantsMat,
       headMat,
       iceBlock,
+      hardhatMesh,
+      healRing,
       muzzlePoint,
       muzzleFlash,
       baseSkinColor: cfg.skinColor,
@@ -314,13 +483,17 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       state: GameState,
       typeId: ZombieTypeId,
       sizeVariant: ZombieSizeVariant = 'normal',
+      options?: SpawnZombieOptions,
     ) {
       const cfg = ZOMBIE_TYPES[typeId];
       const variantMult = getZombieVariantMultipliers(sizeVariant);
-      // Spawn from left (~36%), right (~36%), or front (~28%)
-      const sideRoll = Math.random();
-      const side: ZombieSide =
-        sideRoll < 0.28 ? 'front' : sideRoll < 0.64 ? 'left' : 'right';
+      let side: ZombieSide;
+      if (options?.forcedSide) {
+        side = options.forcedSide;
+      } else {
+        const sideRoll = Math.random();
+        side = sideRoll < 0.28 ? 'front' : sideRoll < 0.64 ? 'left' : 'right';
+      }
 
       let x = 0;
       let z = 0;
@@ -331,7 +504,8 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         Math.random() * (CART_CONFIG.spawnDistMax - CART_CONFIG.spawnDistMin);
 
       if (side === 'front') {
-        const angle = (Math.random() - 0.5) * 0.85;
+        const bias = options?.scoutBiasSide ?? 0;
+        const angle = bias !== 0 ? bias * (0.28 + Math.random() * 0.35) : (Math.random() - 0.5) * 0.85;
         x = Math.sin(angle) * dist;
         z = -Math.cos(angle) * dist;
         targetX = (Math.random() - 0.5) * 0.72;
@@ -413,6 +587,15 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         burstRemaining: 0,
         burstTimer: 0,
         muzzleFlashTimer: 0,
+        helmetHp: cfg.hasHelmet ? 1 : 0,
+        hasShield: Boolean(cfg.hasShield),
+        healTimer: cfg.isMedic ? 3.2 : undefined,
+        healFlashTimer: 0,
+        canClimbDeck: Boolean(options?.canClimbDeck),
+        onDeck: false,
+        deckSpikeHits: 0,
+        isScout: Boolean(options?.isScout),
+        forcedSide: side,
       };
 
       state.zombies.push(data);
@@ -439,6 +622,27 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       }
 
       const cfg = ZOMBIE_TYPES[z.type];
+
+      // Construction Worker hardhat absorbs the FIRST headshot and pops off!
+      if (isHeadshot && (z.helmetHp ?? 0) > 0) {
+        z.helmetHp = 0;
+        z.headHitFlashTimer = 0.14;
+        const rig = rigs.get(z.id);
+        if (rig?.hardhatMesh) {
+          rig.hardhatMesh.visible = false;
+          spawnFlyingHelmet(z.x, 1.78 * (rig.scale || 1), z.z);
+        }
+        return {
+          killed: false,
+          cashEarned: 0,
+          appliedDamage: 0,
+          armored: true,
+          shattered: false,
+          helmetPopped: true,
+          type: z.type,
+        };
+      }
+
       const armorMult = isHeadshot
         ? (cfg.headDamageMultiplier ?? 1.0)
         : (cfg.bodyDamageMultiplier ?? 1.0);
@@ -536,7 +740,36 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       onToxicKill?: (zombie: ZombieData) => void,
       onToxicTick?: (zombie: ZombieData, damage: number) => void,
       onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
+      onMedicHeal?: (zombie: ZombieData) => void,
+      onPlayerAttacked?: (damage: number, zombie: ZombieData) => void,
+      onDeckSpikeHit?: (zombie: ZombieData) => void,
     ) {
+      // Animate pooled flying hardhats
+      for (const h of flyingHelmets) {
+        if (h.life <= 0) continue;
+        h.life -= dt;
+        h.vy -= 14.5 * dt;
+        h.mesh.position.x += h.vx * dt;
+        h.mesh.position.y += h.vy * dt;
+        h.mesh.position.z += h.vz * dt;
+        h.mesh.rotation.x += dt * 7;
+        h.mesh.rotation.z += dt * 5;
+        if (h.mesh.position.y < 0.08) {
+          h.mesh.position.y = 0.08;
+          h.vy *= -0.35;
+          h.vx *= 0.65;
+          h.vz *= 0.65;
+        }
+        if (h.life <= 0) h.mesh.visible = false;
+      }
+
+      let deckZombieCount = 0;
+      for (let i = 0; i < state.zombies.length; i++) {
+        if (state.zombies[i].onDeck && state.zombies[i].state !== 'dying') {
+          deckZombieCount++;
+        }
+      }
+
       const fxClock = performance.now() * 0.025;
       for (let i = state.zombies.length - 1; i >= 0; i--) {
         const z = state.zombies[i];
@@ -681,6 +914,70 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
 
         const speedMult = isFrozen ? AMMO_EFFECTS.giantFreezeSpeedMult : 1.0;
 
+        // Medic zombie periodic green heal pulse to nearby allies
+        if (z.healTimer !== undefined) {
+          z.healTimer -= dt;
+          if (z.healTimer <= 0) {
+            z.healTimer = 4.5;
+            let healedAny = false;
+            for (let m = 0; m < state.zombies.length; m++) {
+              const ally = state.zombies[m];
+              if (ally.id === z.id || ally.state === 'dying') continue;
+              if (ally.hp >= ally.maxHp) continue;
+              if (Math.hypot(ally.x - z.x, ally.z - z.z) <= 5.5) {
+                ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.28));
+                healedAny = true;
+              }
+            }
+            if (healedAny) {
+              z.healFlashTimer = 0.7;
+              onMedicHeal?.(z);
+            }
+          }
+          if (rig.healRing) {
+            if ((z.healFlashTimer ?? 0) > 0) {
+              z.healFlashTimer = Math.max(0, (z.healFlashTimer ?? 0) - dt);
+              const p = 1 - (z.healFlashTimer ?? 0) / 0.7;
+              rig.healRing.visible = true;
+              rig.healRing.scale.setScalar(1 + p * 6.5);
+            } else {
+              rig.healRing.visible = false;
+            }
+          }
+        }
+
+        // On-deck climbing zombies (Abandoned Station) walk toward player with 0.78m VR comfort gap
+        if (z.onDeck) {
+          const px = state.playerPos.x;
+          const pz = state.playerPos.z;
+          const dx = px - z.x;
+          const dz = pz - z.z;
+          const dist = Math.hypot(dx, dz);
+          const clampDist = 0.78;
+          rig.root.rotation.y = Math.atan2(dx, dz);
+          z.y = THREE.MathUtils.damp(z.y, 0.86, 10, dt);
+          if (dist > clampDist) {
+            const step = Math.min(dist - clampDist, z.speed * speedMult * 0.65 * dt);
+            z.x += (dx / dist) * step;
+            z.z += (dz / dist) * step;
+            z.walkPhase += dt * z.speed * 4.0;
+            rig.leftLeg.rotation.x = Math.sin(z.walkPhase) * 0.35;
+            rig.rightLeg.rotation.x = -Math.sin(z.walkPhase) * 0.35;
+          } else {
+            z.attackTimer -= dt;
+            if (z.attackTimer <= 0) {
+              z.attackTimer = z.attackCooldown;
+              z.lungeTimer = 0.24;
+              onPlayerAttacked?.(z.damage, z);
+            }
+          }
+          const armSwing = z.lungeTimer > 0 ? Math.sin(((z.lungeTimer -= dt) / 0.24) * Math.PI) * 0.5 : 0;
+          rig.root.position.set(z.x, z.y, z.z);
+          rig.leftArm.rotation.x = -Math.PI * 0.44 - armSwing;
+          rig.rightArm.rotation.x = -Math.PI * 0.44 - armSwing;
+          continue;
+        }
+
         if (z.state === 'walking') {
           const dx = z.targetX - z.x;
           const dz = z.targetZ - z.z;
@@ -696,6 +993,17 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           } else if (dist <= step + 0.05) {
             z.x = z.targetX;
             z.z = z.targetZ;
+            if (z.canClimbDeck && z.side !== 'front' && deckZombieCount < 3) {
+              z.onDeck = true;
+              deckZombieCount++;
+              // Take 1-2 spike hits while climbing over rail spikes, never again after
+              if ((z.deckSpikeHits ?? 0) < 2) {
+                z.deckSpikeHits = (z.deckSpikeHits ?? 0) + 1;
+                onDeckSpikeHit?.(z);
+              }
+              z.attackTimer = 0.65;
+              continue;
+            }
             z.state = 'attacking';
             z.attackTimer = 0.25;
             rig.root.rotation.y =
@@ -963,6 +1271,16 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       SHARED_GEO.pistol.dispose();
       SHARED_GEO.rifle.dispose();
       SHARED_GEO.enemyFlash.dispose();
+      SHARED_GEO.shield.dispose();
+      SHARED_GEO.shieldVisor.dispose();
+      SHARED_GEO.crossV.dispose();
+      SHARED_GEO.crossH.dispose();
+      SHARED_GEO.healRing.dispose();
+      SHARED_GEO.hazTank.dispose();
+      SHARED_GEO.axeHandle.dispose();
+      SHARED_GEO.axeBlade.dispose();
+      SHARED_GEO.headband.dispose();
+      for (const h of flyingHelmets) scene.remove(h.mesh);
       eyeMat.dispose();
       iceMat.dispose();
       thermalHotMat.dispose();
@@ -974,6 +1292,16 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       soldierHelmetMat.dispose();
       enemyGunMat.dispose();
       enemyFlashMat.dispose();
+      shieldMat.dispose();
+      shieldVisorMat.dispose();
+      hardhatMat.dispose();
+      redCrossMat.dispose();
+      hazTankMat.dispose();
+      hazVisorMat.dispose();
+      fireStripeMat.dispose();
+      fireAxeBladeMat.dispose();
+      gymBandMat.dispose();
+      healRingMat.dispose();
     },
   };
 }

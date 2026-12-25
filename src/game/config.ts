@@ -401,13 +401,23 @@ export type ZombieTypeId =
   | 'brute'
   | 'giant'
   | 'police'
-  | 'soldier';
+  | 'riot'
+  | 'soldier'
+  | 'worker'
+  | 'medic'
+  | 'hazmat'
+  | 'firefighter'
+  | 'gymRunner'
+  | 'gymBrute';
 
 export type ZombieSizeVariant = 'normal' | 'brute' | 'giant';
 
 export interface ZombieSpawnEntry {
   type: ZombieTypeId;
   sizeVariant: ZombieSizeVariant;
+  forcedSide?: 'front' | 'left' | 'right';
+  isScout?: boolean;
+  canClimbDeck?: boolean;
 }
 
 export type DifficultyId = 'easy' | 'normal' | 'hard' | 'nightmare';
@@ -502,6 +512,12 @@ export interface ZombieTypeConfig {
   playerHitChance?: number;
   cartHitChance?: number;
   bulletDamage?: number;
+  hasShield?: boolean;
+  hasHelmet?: boolean;
+  isMedic?: boolean;
+  isHazmat?: boolean;
+  armorDamageMult?: number;
+  isGym?: boolean;
 }
 
 export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
@@ -599,6 +615,112 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
     playerHitChance: 0.1,
     cartHitChance: 0.2,
     bulletDamage: 6,
+  },
+  riot: {
+    id: 'riot',
+    label: 'Riot Officer',
+    hpMultiplier: 2.6,
+    speed: 1.5,
+    damage: 10,
+    attackCooldown: 1.75,
+    headshotBonus: 12,
+    scale: 1.06,
+    skinColor: 0x6f8f64,
+    shirtColor: 0x172554,
+    pantsColor: 0x0f172a,
+    bodyDamageMultiplier: 0.65,
+    headDamageMultiplier: 0.8,
+    hasShield: true,
+    rangedMinDist: 3.0,
+    rangedMaxDist: 4.8,
+    burstCount: 1,
+    playerHitChance: 0.08,
+    cartHitChance: 0.18,
+    bulletDamage: 5,
+  },
+  worker: {
+    id: 'worker',
+    label: 'Builder',
+    hpMultiplier: 1.8,
+    speed: 1.75,
+    damage: 11,
+    attackCooldown: 1.4,
+    headshotBonus: 8,
+    scale: 1.04,
+    skinColor: 0x769967,
+    shirtColor: 0xea580c,
+    pantsColor: 0x334155,
+    hasHelmet: true,
+  },
+  medic: {
+    id: 'medic',
+    label: 'Medic',
+    hpMultiplier: 1.35,
+    speed: 1.65,
+    damage: 6,
+    attackCooldown: 1.5,
+    headshotBonus: 7,
+    scale: 0.98,
+    skinColor: 0x84a578,
+    shirtColor: 0xe2e8f0,
+    pantsColor: 0x475569,
+    isMedic: true,
+  },
+  hazmat: {
+    id: 'hazmat',
+    label: 'Hazmat',
+    hpMultiplier: 1.65,
+    speed: 1.55,
+    damage: 9,
+    attackCooldown: 1.5,
+    headshotBonus: 8,
+    scale: 1.02,
+    skinColor: 0xa3e635,
+    shirtColor: 0xeab308,
+    pantsColor: 0xca8a04,
+    isHazmat: true,
+  },
+  firefighter: {
+    id: 'firefighter',
+    label: 'Firefighter',
+    hpMultiplier: 2.35,
+    speed: 1.65,
+    damage: 12,
+    attackCooldown: 1.45,
+    headshotBonus: 10,
+    scale: 1.1,
+    skinColor: 0x729166,
+    shirtColor: 0x991b1b,
+    pantsColor: 0x1f2937,
+    armorDamageMult: 2.5,
+  },
+  gymRunner: {
+    id: 'gymRunner',
+    label: 'Sprinter',
+    hpMultiplier: 1.05,
+    speed: 3.1,
+    damage: 7,
+    attackCooldown: 0.9,
+    headshotBonus: 7,
+    scale: 0.94,
+    skinColor: 0x8ea963,
+    shirtColor: 0x0ea5e9,
+    pantsColor: 0x1e293b,
+    isGym: true,
+  },
+  gymBrute: {
+    id: 'gymBrute',
+    label: 'Lifter',
+    hpMultiplier: 2.5,
+    speed: 1.45,
+    damage: 16,
+    attackCooldown: 1.6,
+    headshotBonus: 12,
+    scale: 1.32,
+    skinColor: 0x5c7a52,
+    shirtColor: 0xf43f5e,
+    pantsColor: 0x111827,
+    isGym: true,
   },
 };
 
@@ -927,6 +1049,8 @@ export type DeployableId =
   | 'heavyArmor'
   | 'spikes'
   | 'attachmentRemover'
+  | 'spotlightCart'
+  | 'railMap'
   | 'teslaCart'
   | 'artilleryCart';
 
@@ -944,6 +1068,8 @@ export const DEPLOYABLE_ORDER: DeployableId[] = [
   'heavyArmor',
   'spikes',
   'attachmentRemover',
+  'railMap',
+  'spotlightCart',
   'teslaCart',
   'artilleryCart',
 ];
@@ -998,7 +1124,31 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
     price: 500,
     rarity: 'veryRare',
   },
+  spotlightCart: {
+    id: 'spotlightCart',
+    label: 'Spotlight Cart',
+    description: 'Radar beam sweeps & tracks fog',
+    price: 350,
+    rarity: 'veryRare',
+  },
+  railMap: {
+    id: 'railMap',
+    label: 'Rail Map',
+    description: 'Shows next 3 stops on dashboard',
+    price: 180,
+    rarity: 'rare',
+  },
 };
+
+export const SPOTLIGHT_CART_CONFIG = {
+  lockRange: 50,
+  beamRange: 62,
+  cosOuter: 0.935,
+  cosInner: 0.975,
+  beamBoost: 0.98,
+  panSpeed: 0.58,
+  trackSpeed: 2.3,
+} as const;
 
 export const TESLA_CART_CONFIG = {
   range: 14,
@@ -1017,6 +1167,285 @@ export const ARTILLERY_CONFIG = {
   flareMaxDist: 21,
   maxStackBoxes: 2,
 } as const;
+
+export type LocationId =
+  | 'police'
+  | 'military'
+  | 'construction'
+  | 'hospital'
+  | 'chemical'
+  | 'fireStation'
+  | 'gym'
+  | 'abandonedStation'
+  | 'wallTelecom'
+  | 'wallSubstation'
+  | 'wallWater';
+
+export interface StopPair {
+  left: LocationId | null;
+  right: LocationId | null;
+}
+
+export interface LocationConfig {
+  id: LocationId;
+  label: string;
+  shortCode: string;
+  tier: 'easy' | 'medium' | 'hard' | 'wall';
+  hasBeacon: boolean;
+  accentColor: number;
+  minWave: number;
+  isWall?: boolean;
+  allowsDeckClimb?: boolean;
+  jobPool?: ZombieTypeId[];
+  giantChance?: number;
+}
+
+export const WALL_LOCATION_IDS: LocationId[] = [
+  'wallTelecom',
+  'wallSubstation',
+  'wallWater',
+];
+
+export const LOCATIONS: Record<LocationId, LocationConfig> = {
+  police: {
+    id: 'police',
+    label: 'Police Precinct',
+    shortCode: 'PD',
+    tier: 'easy',
+    hasBeacon: true,
+    accentColor: 0x3b82f6,
+    minWave: 3,
+    jobPool: ['police', 'riot'],
+  },
+  construction: {
+    id: 'construction',
+    label: 'Construction Site',
+    shortCode: 'CON',
+    tier: 'easy',
+    hasBeacon: true,
+    accentColor: 0xf97316,
+    minWave: 3,
+    jobPool: ['worker'],
+  },
+  gym: {
+    id: 'gym',
+    label: 'Iron Gym',
+    shortCode: 'GYM',
+    tier: 'easy',
+    hasBeacon: false,
+    accentColor: 0x06b6d4,
+    minWave: 3,
+    jobPool: ['gymRunner', 'gymBrute'],
+  },
+  hospital: {
+    id: 'hospital',
+    label: 'Clinic',
+    shortCode: 'MED',
+    tier: 'medium',
+    hasBeacon: true,
+    accentColor: 0xef4444,
+    minWave: 4,
+    jobPool: ['medic', 'shambler'],
+  },
+  fireStation: {
+    id: 'fireStation',
+    label: 'Fire Station',
+    shortCode: 'FD',
+    tier: 'medium',
+    hasBeacon: true,
+    accentColor: 0xf59e0b,
+    minWave: 5,
+    jobPool: ['firefighter'],
+  },
+  chemical: {
+    id: 'chemical',
+    label: 'Chem Plant',
+    shortCode: 'CHM',
+    tier: 'hard',
+    hasBeacon: false,
+    accentColor: 0x84cc16,
+    minWave: 6,
+    jobPool: ['hazmat'],
+    giantChance: 0.24,
+  },
+  military: {
+    id: 'military',
+    label: 'Checkpoint',
+    shortCode: 'MIL',
+    tier: 'hard',
+    hasBeacon: true,
+    accentColor: 0x65a30d,
+    minWave: 6,
+    jobPool: ['soldier'],
+  },
+  abandonedStation: {
+    id: 'abandonedStation',
+    label: 'Old Platform',
+    shortCode: 'PLT',
+    tier: 'hard',
+    hasBeacon: false,
+    accentColor: 0xa8a29e,
+    minWave: 7,
+    allowsDeckClimb: true,
+    jobPool: ['shambler', 'runner', 'brute'],
+  },
+  wallTelecom: {
+    id: 'wallTelecom',
+    label: 'Telecom Wall',
+    shortCode: 'WAL',
+    tier: 'wall',
+    hasBeacon: true,
+    accentColor: 0x64748b,
+    minWave: 3,
+    isWall: true,
+  },
+  wallSubstation: {
+    id: 'wallSubstation',
+    label: 'Substation',
+    shortCode: 'WAL',
+    tier: 'wall',
+    hasBeacon: false,
+    accentColor: 0x64748b,
+    minWave: 3,
+    isWall: true,
+  },
+  wallWater: {
+    id: 'wallWater',
+    label: 'Water Works',
+    shortCode: 'WAL',
+    tier: 'wall',
+    hasBeacon: false,
+    accentColor: 0x64748b,
+    minWave: 3,
+    isWall: true,
+  },
+};
+
+export function isWallLocation(id: LocationId | null | undefined): boolean {
+  return Boolean(id && LOCATIONS[id].isWall);
+}
+
+const SPECIAL_LOCATION_IDS = (Object.keys(LOCATIONS) as LocationId[]).filter(
+  (id) => !LOCATIONS[id].isWall,
+);
+
+function pickRandomWall(): LocationId {
+  return WALL_LOCATION_IDS[
+    Math.floor(Math.random() * WALL_LOCATION_IDS.length)
+  ];
+}
+
+export function generateStopForWave(
+  wave: number,
+  prevStop?: StopPair | null,
+): StopPair {
+  if (wave <= 2) {
+    return { left: null, right: null };
+  }
+  const prevUsed = new Set<LocationId>();
+  if (prevStop?.left && !isWallLocation(prevStop.left)) prevUsed.add(prevStop.left);
+  if (prevStop?.right && !isWallLocation(prevStop.right)) prevUsed.add(prevStop.right);
+
+  const pickSpecial = (
+    allowedTiers: Array<'easy' | 'medium' | 'hard'>,
+    extraExclude?: LocationId | null,
+  ): LocationId | null => {
+    const pool = SPECIAL_LOCATION_IDS.filter((id) => {
+      const cfg = LOCATIONS[id];
+      return (
+        allowedTiers.includes(cfg.tier as 'easy' | 'medium' | 'hard') &&
+        wave >= cfg.minWave &&
+        !prevUsed.has(id) &&
+        id !== extraExclude
+      );
+    });
+    if (pool.length === 0) return null;
+    return pool[Math.floor(Math.random() * pool.length)];
+  };
+
+  const putOnRandomSide = (
+    a: LocationId | null,
+    b: LocationId | null,
+  ): StopPair => {
+    let stop: StopPair =
+      Math.random() < 0.5 ? { left: a, right: b } : { left: b, right: a };
+    // Never allow two walls in the same wave
+    if (isWallLocation(stop.left) && isWallLocation(stop.right)) {
+      stop =
+        Math.random() < 0.5
+          ? { left: stop.left, right: null }
+          : { left: null, right: stop.right };
+    }
+    return stop;
+  };
+
+  // Early game (waves 3–5): max 1 easy location, OR 1 medium location paired with a wall
+  if (wave <= 5) {
+    if (Math.random() < 0.65) {
+      const easy = pickSpecial(['easy']);
+      return putOnRandomSide(easy, null);
+    }
+    const med = pickSpecial(['medium']);
+    if (med) return putOnRandomSide(med, pickRandomWall());
+    return putOnRandomSide(pickSpecial(['easy']), null);
+  }
+
+  // Mid game (waves 6–14): mostly 1 special (or 1 hard + wall); occasionally 2 specials from wave 10+
+  if (wave < 15) {
+    if (wave >= 10 && Math.random() < 0.32) {
+      const first = pickSpecial(['easy', 'medium', 'hard']);
+      const second = pickSpecial(['easy', 'medium'], first);
+      return putOnRandomSide(first, second);
+    }
+    const roll = Math.random();
+    if (roll < 0.48) {
+      const hard = pickSpecial(['medium', 'hard']);
+      return putOnRandomSide(hard, pickRandomWall());
+    }
+    const any = pickSpecial(['easy', 'medium', 'hard']);
+    return putOnRandomSide(any, null);
+  }
+
+  // Late game (wave 15+): restrictions lifted — dual special buildings common, walls rare
+  if (Math.random() < 0.14) {
+    const hard = pickSpecial(['medium', 'hard']);
+    return putOnRandomSide(hard, pickRandomWall());
+  }
+  const first = pickSpecial(['easy', 'medium', 'hard']);
+  const second = pickSpecial(['easy', 'medium', 'hard'], first);
+  return putOnRandomSide(first, second);
+}
+
+export function getLocationJobZombie(
+  locId: LocationId,
+  wave: number,
+): ZombieTypeId {
+  const cfg = LOCATIONS[locId];
+  const pool = cfg.jobPool ?? ['shambler'];
+  if (locId === 'police') {
+    if (wave >= 7 && Math.random() < Math.min(0.45, 0.2 + (wave - 7) * 0.04)) {
+      return 'riot';
+    }
+    return 'police';
+  }
+  if (locId === 'hospital') {
+    return Math.random() < 0.45 ? 'medic' : 'shambler';
+  }
+  if (locId === 'chemical') {
+    if (cfg.giantChance && Math.random() < cfg.giantChance) {
+      return 'giant';
+    }
+    return 'hazmat';
+  }
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+export function getStopSummaryText(stop: StopPair): string {
+  const l = stop.left ? LOCATIONS[stop.left].shortCode : '---';
+  const r = stop.right ? LOCATIONS[stop.right].shortCode : '---';
+  if (!stop.left && !stop.right) return 'OPEN';
+  return `${l} | ${r}`;
+}
 
 export const TURRET_CONFIG = {
   turnSpeedRad: 1.65, // Weapon-independent swivel speed (~95 deg/s)
@@ -1076,6 +1505,14 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     rarity: 'common',
   },
 };
+
+export const REVIVE_CONFIG = {
+  label: 'Revive Teammate',
+  baseCost: 150,
+  costPerWave: 10,
+  maxCost: 350,
+  rarity: 'rare' as Rarity,
+} as const;
 
 export const CART_CONFIG = {
   deckY: 0.9,
@@ -1184,13 +1621,15 @@ export const FOG_DENSITY = 0.155;
 
 export const LANTERN_FOG_SCALES = [1.0, 0.72, 0.5] as const;
 
-export const MAX_FOG_BEAMS = 4;
+export const MAX_FOG_BEAMS = 6;
 export const MAX_FOG_FLARES = 3;
 
 export const FOG_UNIFORMS = {
   uFogScale: { value: 1.0 },
   uBeamOrigins: {
     value: [
+      new THREE.Vector3(),
+      new THREE.Vector3(),
       new THREE.Vector3(),
       new THREE.Vector3(),
       new THREE.Vector3(),
@@ -1203,11 +1642,15 @@ export const FOG_UNIFORMS = {
       new THREE.Vector3(0, 0, -1),
       new THREE.Vector3(0, 0, -1),
       new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, 0, -1),
     ],
   },
   // x = cosOuter, y = cosInner, z = maxRange, w = boost (0 = inactive)
   uBeamParams: {
     value: [
+      new THREE.Vector4(0.955, 0.98, 65, 0),
+      new THREE.Vector4(0.955, 0.98, 65, 0),
       new THREE.Vector4(0.955, 0.98, 65, 0),
       new THREE.Vector4(0.955, 0.98, 65, 0),
       new THREE.Vector4(0.955, 0.98, 65, 0),
@@ -1228,7 +1671,7 @@ export const FOG_UNIFORMS = {
 };
 
 export function applyDirectionalFog(mat: THREE.Material): void {
-  mat.customProgramCacheKey = () => 'nt-dir-fog-v4';
+  mat.customProgramCacheKey = () => 'nt-dir-fog-v5';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFogScale = FOG_UNIFORMS.uFogScale;
     shader.uniforms.uBeamOrigins = FOG_UNIFORMS.uBeamOrigins;
@@ -1259,9 +1702,9 @@ export function applyDirectionalFog(mat: THREE.Material): void {
         '#include <fog_pars_fragment>',
         `#include <fog_pars_fragment>
         uniform float uFogScale;
-        uniform vec3 uBeamOrigins[4];
-        uniform vec3 uBeamDirs[4];
-        uniform vec4 uBeamParams[4];
+        uniform vec3 uBeamOrigins[6];
+        uniform vec3 uBeamDirs[6];
+        uniform vec4 uBeamParams[6];
         uniform vec3 uFlarePositions[3];
         uniform vec4 uFlareParams[3];
         varying vec3 vNtWorldPos;`,
@@ -1270,7 +1713,7 @@ export function applyDirectionalFog(mat: THREE.Material): void {
         '#include <fog_fragment>',
         `#ifdef USE_FOG
           float ntBeamBoost = 0.0;
-          for (int i = 0; i < 4; i++) {
+          for (int i = 0; i < 6; i++) {
             float bStrength = uBeamParams[i].w;
             if (bStrength > 0.001) {
               vec3 ntToFrag = vNtWorldPos - uBeamOrigins[i];
@@ -1369,59 +1812,129 @@ export function getZombieVariantMultipliers(variant: ZombieSizeVariant): {
 }
 
 export function pickZombieTypeForWave(wave: number): ZombieTypeId {
+  // Job zombies are strictly location-locked (except Wave 15+ giant/job-giant encounters)
   const r = Math.random();
-  // Very rare specialized job zombies in later waves
-  if (wave >= 8 && r < 0.05) {
-    return 'soldier';
-  }
-  if (wave >= 6 && r < 0.12) {
-    return 'police';
-  }
-  if (wave >= 5 && r < 0.21) {
-    return 'giant';
-  }
-  if (wave >= 3 && r < 0.39) {
+  if (wave >= 3 && r < 0.22) {
     return 'brute';
   }
-  if (wave >= 2 && r < 0.62) {
+  if (wave >= 2 && r < 0.5) {
     return 'runner';
   }
   return 'shambler';
 }
 
 export function pickZombieSpawnForWave(wave: number): ZombieSpawnEntry {
-  if (wave >= 10) {
-    const jr = Math.random();
-    if (jr < 0.01) {
-      // Very rare Giant-sized Officer or Soldier
+  // Wave 15+: Giants and giant job-zombies can appear anywhere
+  if (wave >= 15) {
+    const gr = Math.random();
+    if (gr < 0.03) {
+      const jobPool: ZombieTypeId[] = [
+        'police',
+        'riot',
+        'soldier',
+        'worker',
+        'firefighter',
+        'hazmat',
+      ];
       return {
-        type: Math.random() < 0.5 ? 'police' : 'soldier',
+        type: jobPool[Math.floor(Math.random() * jobPool.length)],
         sizeVariant: 'giant',
       };
     }
-    if (jr < 0.04) {
-      // Rare Brute-sized Officer or Soldier
-      return {
-        type: Math.random() < 0.5 ? 'police' : 'soldier',
-        sizeVariant: 'brute',
-      };
+    if (gr < 0.09) {
+      return { type: 'giant', sizeVariant: 'normal' };
     }
   }
   return { type: pickZombieTypeForWave(wave), sizeVariant: 'normal' };
 }
 
-export function buildWaveSpawnQueue(wave: number): ZombieSpawnEntry[] {
+export function buildWaveSpawnQueue(
+  wave: number,
+  currentStop?: StopPair | null,
+  nextStop?: StopPair | null,
+): ZombieSpawnEntry[] {
   const count = getWaveZombieCount(wave);
   const giants: ZombieSpawnEntry[] = [];
   const rest: ZombieSpawnEntry[] = [];
+
+  const leftLoc = currentStop?.left ?? null;
+  const rightLoc = currentStop?.right ?? null;
+  const leftWall = isWallLocation(leftLoc);
+  const rightWall = isWallLocation(rightLoc);
+
+  // Pick eligible non-wall spawn sides using normalized default weights (28% front / 36% left / 36% right)
+  // so blocking a flank with a wall keeps total wave zombies identical and redistributes them to open sides.
+  const sideWeights: Array<{ side: 'front' | 'left' | 'right'; weight: number }> = [
+    { side: 'front', weight: 0.28 },
+  ];
+  if (!leftWall) sideWeights.push({ side: 'left', weight: 0.36 });
+  if (!rightWall) sideWeights.push({ side: 'right', weight: 0.36 });
+  const totalSideWeight = sideWeights.reduce((acc, s) => acc + s.weight, 0);
+  const pickOpenSide = (): 'front' | 'left' | 'right' => {
+    let r = Math.random() * totalSideWeight;
+    for (let s = 0; s < sideWeights.length; s++) {
+      r -= sideWeights[s].weight;
+      if (r <= 0) return sideWeights[s].side;
+    }
+    return sideWeights[0].side;
+  };
+
+  // 1–3 front scout zombies hinted from the NEXT stop's buildings
+  const nextScouts: ZombieSpawnEntry[] = [];
+  if (nextStop) {
+    const nextSpecials = (
+      [nextStop.left, nextStop.right] as Array<LocationId | null>
+    ).filter((id): id is LocationId => Boolean(id && !isWallLocation(id)));
+    if (nextSpecials.length > 0) {
+      const scoutCount = 1 + Math.floor(Math.random() * 3); // 1–3 scouts
+      for (let s = 0; s < scoutCount; s++) {
+        const loc = nextSpecials[s % nextSpecials.length];
+        nextScouts.push({
+          type: getLocationJobZombie(loc, wave + 1),
+          sizeVariant: 'normal',
+          forcedSide: 'front',
+          isScout: true,
+        });
+      }
+    }
+  }
+
   for (let i = 0; i < count; i++) {
-    const entry = pickZombieSpawnForWave(wave);
+    const side = pickOpenSide();
+    const sideLoc = side === 'left' ? leftLoc : side === 'right' ? rightLoc : null;
+    let entry: ZombieSpawnEntry;
+
+    if (sideLoc && !isWallLocation(sideLoc) && Math.random() < 0.88) {
+      const locCfg = LOCATIONS[sideLoc];
+      entry = {
+        type: getLocationJobZombie(sideLoc, wave),
+        sizeVariant: 'normal',
+        forcedSide: side,
+        canClimbDeck: Boolean(locCfg.allowsDeckClimb),
+      };
+      // Wave 15+ chance for a job giant from the building itself
+      if (
+        wave >= 15 &&
+        entry.type !== 'giant' &&
+        entry.type !== 'medic' &&
+        Math.random() < 0.045
+      ) {
+        entry.sizeVariant = 'giant';
+      }
+    } else {
+      entry = {
+        ...pickZombieSpawnForWave(wave),
+        forcedSide: side,
+      };
+    }
+
     if (entry.type === 'giant' || entry.sizeVariant === 'giant') {
       giants.push(entry);
     } else {
       rest.push(entry);
     }
   }
-  // Spawn slow giants first so they arrive during the main wave action
-  return giants.concat(rest);
+
+  // Slow giants first, then next-stop scouts mixed early, then the main wave
+  return giants.concat(nextScouts, rest);
 }

@@ -14,10 +14,12 @@ import {
   MAG_TIERS,
   MagCapacity,
   Rarity,
+  REVIVE_CONFIG,
   SPECIAL_AMMO_ORDER,
   STARTING_CASH,
   STATION_STALL_ITEMS,
   SpecialAmmoId,
+  StopPair,
   THROWABLE_ORDER,
   THROWABLES,
   TURRET_CONFIG,
@@ -30,6 +32,7 @@ import {
   ZombieSizeVariant,
   ZombieSpawnEntry,
   ZombieTypeId,
+  generateStopForWave,
   getMaxPossibleCumulativeCash,
   getTraderOfferCount,
 } from './config';
@@ -202,6 +205,7 @@ export interface ActiveThrowableState {
 
 export type ShopOffer =
   | { kind: 'repair' }
+  | { kind: 'revive' }
   | { kind: 'upgrade'; upgradeId: Exclude<UpgradeId, 'repair'> }
   | { kind: 'attachment'; attachmentId: AttachmentId }
   | { kind: 'weapon'; weaponId: WeaponId }
@@ -247,6 +251,15 @@ export interface ZombieData {
   bestDist?: number;
   noProgressTimer?: number;
   bypassObstacles?: boolean;
+  helmetHp?: number;
+  hasShield?: boolean;
+  healTimer?: number;
+  healFlashTimer?: number;
+  canClimbDeck?: boolean;
+  onDeck?: boolean;
+  deckSpikeHits?: number;
+  isScout?: boolean;
+  forcedSide?: ZombieSide;
 }
 
 export interface WorldObstacle {
@@ -265,6 +278,7 @@ export interface GameState {
   phase: GamePhase;
   difficulty: DifficultyId;
   playerCount: 1 | 2 | 3 | 4;
+  downedTeammates: number;
   wave: number;
   cash: number;
   cashRemainder: number;
@@ -301,6 +315,11 @@ export interface GameState {
   artilleryCooldown: number;
   artilleryFlareQueue: number;
   artilleryFlareTimer: number;
+  hasSpotlightCart: boolean;
+  hasRailMap: boolean;
+  spotlightYaw: number;
+  spotlightTargetId: number | null;
+  stops: StopPair[];
   desktopAmmoType: AmmoTypeId;
   throwableReserve: Record<ThrowableId, number>;
   heldThrowables: Record<HandSide, ThrowableId | null>;
@@ -391,6 +410,28 @@ export interface HudSnapshot {
   totalThrowables: number;
 }
 
+export function buildInitialStops(): StopPair[] {
+  const stops: StopPair[] = [];
+  let prev: StopPair | null = null;
+  for (let w = 1; w <= 4; w++) {
+    const s = generateStopForWave(w, prev);
+    stops.push(s);
+    prev = s;
+  }
+  return stops;
+}
+
+export function advanceStopSchedule(state: GameState, nextWaveNum: number): void {
+  if (state.stops.length > 0) {
+    state.stops.shift();
+  }
+  while (state.stops.length < 4) {
+    const targetWave = nextWaveNum + state.stops.length;
+    const prev = state.stops.length > 0 ? state.stops[state.stops.length - 1] : null;
+    state.stops.push(generateStopForWave(targetWave, prev));
+  }
+}
+
 export function createInitialLoadout(): {
   guns: GunData[];
   nextGunId: number;
@@ -421,6 +462,7 @@ export function createInitialState(): GameState {
     phase: 'title',
     difficulty: 'normal',
     playerCount: 1,
+    downedTeammates: 0,
     wave: 1,
     cash: STARTING_CASH,
     cashRemainder: 0,
@@ -484,6 +526,11 @@ export function createInitialState(): GameState {
     artilleryCooldown: 0,
     artilleryFlareQueue: 0,
     artilleryFlareTimer: 0,
+    hasSpotlightCart: false,
+    hasRailMap: false,
+    spotlightYaw: 0,
+    spotlightTargetId: null,
+    stops: buildInitialStops(),
     desktopAmmoType: 'standard',
     throwableReserve: {
       frag: 0,
@@ -1039,8 +1086,16 @@ export function getUpgradeCost(state: GameState, id: UpgradeId): number {
   return lvl === 0 ? 150 : 250;
 }
 
+export function getReviveCost(state: GameState): number {
+  return Math.min(
+    REVIVE_CONFIG.maxCost,
+    REVIVE_CONFIG.baseCost + Math.max(0, state.wave - 1) * REVIVE_CONFIG.costPerWave,
+  );
+}
+
 export function getOfferCost(state: GameState, offer: ShopOffer): number {
   if (offer.kind === 'repair') return getRepairCost(state);
+  if (offer.kind === 'revive') return getReviveCost(state);
   if (offer.kind === 'upgrade') return getUpgradeCost(state, offer.upgradeId);
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].price;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].price;
@@ -1052,6 +1107,7 @@ export function getOfferCost(state: GameState, offer: ShopOffer): number {
 
 export function getOfferRarity(offer: ShopOffer): Rarity {
   if (offer.kind === 'repair') return UPGRADES.repair.rarity;
+  if (offer.kind === 'revive') return REVIVE_CONFIG.rarity;
   if (offer.kind === 'upgrade') return UPGRADES[offer.upgradeId].rarity;
   if (offer.kind === 'attachment') return ATTACHMENTS[offer.attachmentId].rarity;
   if (offer.kind === 'weapon') return WEAPONS[offer.weaponId].rarity;
@@ -1079,6 +1135,10 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
   const repairCost = getRepairCost(state);
   if (repairCost > 0) {
     offers.push({ kind: 'repair' });
+  }
+  const downedCount = Math.max(0, Math.floor(state.downedTeammates ?? 0));
+  for (let d = 0; d < downedCount; d++) {
+    offers.push({ kind: 'revive' });
   }
 
   // Value-based progression for tiered gear (weapons, mags, upgrades, deployables)
@@ -1161,6 +1221,12 @@ export function rollShopOffers(state: GameState): ShopOffer[] {
     } else if (depId === 'artilleryCart') {
       if (state.hasArtilleryCart) continue;
       pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.5);
+    } else if (depId === 'spotlightCart') {
+      if (state.hasSpotlightCart) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.65);
+    } else if (depId === 'railMap') {
+      if (state.hasRailMap) continue;
+      pushIfAffordable({ kind: 'deployable', deployableId: depId }, 0.9);
     }
   }
 

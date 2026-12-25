@@ -285,6 +285,8 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         attachmentRemover: rem,
         teslaCart: new THREE.Group(),
         artilleryCart: new THREE.Group(),
+        spotlightCart: new THREE.Group(),
+        railMap: new THREE.Group(),
       };
     };
 
