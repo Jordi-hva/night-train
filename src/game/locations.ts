@@ -25,7 +25,8 @@ export interface LocationManager {
 
 const SIDE_X = 22.4;
 const WALL_X = 4.6;
-const PLATFORM_X = 2.65;
+// Platform depth is 4.4 (lip reaches -2.21 toward tracks); 3.48 puts inner edge at 1.27m (0.07m clear of 1.20m cart edge)
+const PLATFORM_X = 3.48;
 const NEXT_STOP_Z = -CART_CONFIG.driveDistanceM;
 
 function buildLandmarkMesh(

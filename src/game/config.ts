@@ -1337,28 +1337,48 @@ function pickRandomWall(): LocationId {
 
 export function generateStopForWave(
   wave: number,
-  prevStop?: StopPair | null,
+  recentStops?: ReadonlyArray<StopPair | null> | StopPair | null,
 ): StopPair {
   if (wave <= 2) {
     return { left: null, right: null };
   }
+  const stopList: Array<StopPair | null> = Array.isArray(recentStops)
+    ? recentStops
+    : recentStops
+      ? [recentStops]
+      : [];
+  const cooldownStops = stopList.slice(-3);
+  const recentUsed = new Set<LocationId>();
+  for (const st of cooldownStops) {
+    if (st?.left && !isWallLocation(st.left)) recentUsed.add(st.left);
+    if (st?.right && !isWallLocation(st.right)) recentUsed.add(st.right);
+  }
+  const immediatePrev = cooldownStops[cooldownStops.length - 1] ?? null;
   const prevUsed = new Set<LocationId>();
-  if (prevStop?.left && !isWallLocation(prevStop.left)) prevUsed.add(prevStop.left);
-  if (prevStop?.right && !isWallLocation(prevStop.right)) prevUsed.add(prevStop.right);
+  if (immediatePrev?.left && !isWallLocation(immediatePrev.left)) {
+    prevUsed.add(immediatePrev.left);
+  }
+  if (immediatePrev?.right && !isWallLocation(immediatePrev.right)) {
+    prevUsed.add(immediatePrev.right);
+  }
 
   const pickSpecial = (
     allowedTiers: Array<'easy' | 'medium' | 'hard'>,
     extraExclude?: LocationId | null,
   ): LocationId | null => {
-    const pool = SPECIAL_LOCATION_IDS.filter((id) => {
+    const basePool = SPECIAL_LOCATION_IDS.filter((id) => {
       const cfg = LOCATIONS[id];
       return (
         allowedTiers.includes(cfg.tier as 'easy' | 'medium' | 'hard') &&
         wave >= cfg.minWave &&
-        !prevUsed.has(id) &&
         id !== extraExclude
       );
     });
+    let pool = basePool.filter((id) => !recentUsed.has(id));
+    if (pool.length === 0) {
+      pool = basePool.filter((id) => !prevUsed.has(id));
+    }
+    if (pool.length === 0) pool = basePool;
     if (pool.length === 0) return null;
     return pool[Math.floor(Math.random() * pool.length)];
   };
@@ -1879,14 +1899,25 @@ export function buildWaveSpawnQueue(
     return sideWeights[0].side;
   };
 
-  // 1–3 front scout zombies hinted from the NEXT stop's buildings
+  // Front scout zombies hinted from the NEXT stop's buildings: 1 early, scaling up to 2–3 later
   const nextScouts: ZombieSpawnEntry[] = [];
   if (nextStop) {
     const nextSpecials = (
       [nextStop.left, nextStop.right] as Array<LocationId | null>
     ).filter((id): id is LocationId => Boolean(id && !isWallLocation(id)));
     if (nextSpecials.length > 0) {
-      const scoutCount = 1 + Math.floor(Math.random() * 3); // 1–3 scouts
+      const scoutCount =
+        wave <= 5
+          ? 1
+          : wave <= 10
+            ? Math.random() < 0.55
+              ? 2
+              : 1
+            : wave <= 14
+              ? 2
+              : Math.random() < 0.65
+                ? 3
+                : 2;
       for (let s = 0; s < scoutCount; s++) {
         const loc = nextSpecials[s % nextSpecials.length];
         nextScouts.push({

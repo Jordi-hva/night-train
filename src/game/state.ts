@@ -412,11 +412,9 @@ export interface HudSnapshot {
 
 export function buildInitialStops(): StopPair[] {
   const stops: StopPair[] = [];
-  let prev: StopPair | null = null;
   for (let w = 1; w <= 4; w++) {
-    const s = generateStopForWave(w, prev);
+    const s = generateStopForWave(w, stops.slice(-3));
     stops.push(s);
-    prev = s;
   }
   return stops;
 }
@@ -427,8 +425,7 @@ export function advanceStopSchedule(state: GameState, nextWaveNum: number): void
   }
   while (state.stops.length < 4) {
     const targetWave = nextWaveNum + state.stops.length;
-    const prev = state.stops.length > 0 ? state.stops[state.stops.length - 1] : null;
-    state.stops.push(generateStopForWave(targetWave, prev));
+    state.stops.push(generateStopForWave(targetWave, state.stops.slice(-3)));
   }
 }
 

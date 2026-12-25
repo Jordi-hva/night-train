@@ -1110,9 +1110,19 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             rig.root.rotation.y = Math.atan2(moveX, moveZ);
           }
 
+          // Climb onto the Abandoned Station platform (x ∈ [1.27, 5.68], z ∈ [-6.25, 6.25], top y = 0.92)
+          // before walking the last meters toward the cart railing so zombies never clip through the concrete.
+          const onPlatformSpan =
+            z.canClimbDeck &&
+            z.side !== 'front' &&
+            Math.abs(z.x) <= 5.95 &&
+            Math.abs(z.z) <= 6.25;
+          const targetGroundY = onPlatformSpan ? 0.92 : 0;
+          z.y = THREE.MathUtils.damp(z.y, targetGroundY, 10, dt);
+
           const bob = Math.abs(Math.sin(z.walkPhase));
           const sway = Math.sin(z.walkPhase);
-          rig.root.position.set(z.x, bob * 0.07, z.z);
+          rig.root.position.set(z.x, z.y + bob * 0.07, z.z);
           rig.root.rotation.z = sway * 0.09;
           rig.leftLeg.rotation.x = sway * 0.48;
           rig.rightLeg.rotation.x = -sway * 0.48;
@@ -1161,7 +1171,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
               }
             }
 
-            rig.root.position.set(z.x, 0, z.z);
+            rig.root.position.set(z.x, z.y, z.z);
             rig.root.rotation.z = 0;
             rig.leftLeg.rotation.x = 0;
             rig.rightLeg.rotation.x = 0;
@@ -1190,7 +1200,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             const dirZ = z.side === 'front' ? 1 : 0;
             rig.root.position.set(
               z.x + dirX * lungeOffset,
-              0,
+              z.y,
               z.z + dirZ * lungeOffset,
             );
             rig.root.rotation.z = 0;

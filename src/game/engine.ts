@@ -3889,7 +3889,12 @@ export function createGameEngine(
         }
 
         if (gameState.phase === 'shop' && world.isShopInteractive()) {
-          const uiHits = _raycaster.intersectObjects(world.interactables, false);
+          const uiHits = _raycaster
+            .intersectObjects(world.interactables, false)
+            .filter((hit) => {
+              const act = String(hit.object.userData?.interactAction ?? '');
+              return !act.startsWith('shelf:') && act !== 'artillery:slot';
+            });
           if (uiHits.length > 0) {
             return {
               distance: uiHits[0].distance,
@@ -4161,10 +4166,14 @@ export function createGameEngine(
             else frontAlive += 1;
           }
           const totalAlive = leftAlive + rightAlive + frontAlive;
+          const stopNow = gameState.stops[0];
+          const wallLeft = Boolean(stopNow && isWallLocation(stopNow.left));
+          const wallRight = Boolean(stopNow && isWallLocation(stopNow.right));
           if (totalAlive > 0 && totalAlive <= TRADER_CONFIG.earlySpawnRemaining) {
-            if (leftAlive === 0 || rightAlive === 0) {
-              const clearSide: 'left' | 'right' =
-                rightAlive === 0 ? 'right' : 'left';
+            let clearSide: 'left' | 'right' | null = null;
+            if (rightAlive === 0 && !wallRight) clearSide = 'right';
+            else if (leftAlive === 0 && !wallLeft) clearSide = 'left';
+            if (clearSide) {
               gameState.truckSide = clearSide;
               gameState.truckDispatched = true;
               world.triggerTruckArrival(clearSide, false);
@@ -4211,6 +4220,11 @@ export function createGameEngine(
           gameState.soldOffers = gameState.shopOffers.map(() => false);
           audio.playRoundClear();
           if (!gameState.truckDispatched) {
+            const stopNow = gameState.stops[0];
+            const wallLeft = Boolean(stopNow && isWallLocation(stopNow.left));
+            const wallRight = Boolean(stopNow && isWallLocation(stopNow.right));
+            if (wallRight && !wallLeft) gameState.truckSide = 'left';
+            else if (wallLeft && !wallRight) gameState.truckSide = 'right';
             gameState.truckDispatched = true;
             audio.playTruckArrive();
           }

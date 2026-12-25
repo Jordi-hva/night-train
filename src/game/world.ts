@@ -3302,10 +3302,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
       sideShelfRings[slotIdx] = { mesh: rMesh, mat: rMat };
 
       const hit = new THREE.Mesh(
-        trackDisposable(new THREE.BoxGeometry(0.32, 0.34, 0.44)),
+        trackDisposable(new THREE.BoxGeometry(0.24, 0.24, 0.26)),
         trackDisposable(new THREE.MeshBasicMaterial({ visible: false })),
       );
-      hit.position.set(0, SIDE_SHELF_SURFACE_Y + 0.13, sz);
+      hit.position.set(0, SIDE_SHELF_SURFACE_Y + 0.11, sz);
       hit.userData.interactAction = `shelf:${slotIdx}` satisfies WorldInteractAction;
       sg.add(hit);
       interactables.push(hit);
