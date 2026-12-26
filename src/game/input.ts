@@ -40,6 +40,7 @@ export interface GameActions {
   ) => boolean;
   jabBayonet: () => void;
   toggleMute: () => void;
+  onDebugJump?: () => void;
   getInteractables: () => THREE.Object3D[];
   getLaserTargetDistance: (origin: THREE.Vector3, direction: THREE.Vector3) => {
     distance: number;
@@ -100,6 +101,7 @@ export function createInputManager(
   let rightController: THREE.XRTargetRaySpace | null = null;
   let leftInputSource: XRInputSource | null = null;
   let rightInputSource: XRInputSource | null = null;
+  let debugJumpCooldown = 0;
 
   const getHandForController = (ctrl: THREE.XRTargetRaySpace): HandSide => {
     if (ctrl === leftController) return 'hand-left';
@@ -150,6 +152,9 @@ export function createInputManager(
       actions.reload();
     } else if (e.code === 'KeyM') {
       actions.toggleMute();
+    } else if (!e.repeat && e.code === 'F9') {
+      e.preventDefault();
+      actions.onDebugJump?.();
     } else if (e.code === 'Tab' && !state.inVR) {
       e.preventDefault();
       actions.cycleAmmoType();
@@ -546,7 +551,19 @@ export function createInputManager(
     },
 
     update(dt: number) {
+      if (debugJumpCooldown > 0) {
+        debugJumpCooldown = Math.max(0, debugJumpCooldown - dt);
+      }
       if (state.inVR) {
+        // VR Debug shortcut: press BOTH thumbstick clicks (L3 + R3) together to jump to Stop 25
+        if (
+          debugJumpCooldown <= 0 &&
+          leftInputSource?.gamepad?.buttons[3]?.pressed &&
+          rightInputSource?.gamepad?.buttons[3]?.pressed
+        ) {
+          debugJumpCooldown = 1.0;
+          actions.onDebugJump?.();
+        }
         // Live arc preview while holding Trigger with a throwable in hand
         let showedPreview = false;
         for (const hand of ['hand-right', 'hand-left'] as const) {

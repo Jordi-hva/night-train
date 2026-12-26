@@ -1363,6 +1363,157 @@ class NightTrainAudio {
     g.connect(this.masterGain);
     n.start(now, 0.05, 0.5);
   }
+
+  public playFirefighterAxeHit(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Sharp metallic axe blade bite
+    const clang = this.ctx.createOscillator();
+    clang.type = 'sawtooth';
+    clang.frequency.setValueAtTime(520, now);
+    clang.frequency.exponentialRampToValueAtTime(145, now + 0.11);
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(980, now);
+    bp.Q.value = 3.2;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.24, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    clang.connect(bp);
+    bp.connect(cg);
+    cg.connect(this.masterGain);
+    clang.start(now);
+    clang.stop(now + 0.15);
+
+    // Heavy wood-cleaving thud
+    const thud = this.ctx.createOscillator();
+    thud.type = 'triangle';
+    thud.frequency.setValueAtTime(160, now);
+    thud.frequency.exponentialRampToValueAtTime(42, now + 0.18);
+    const tg = this.ctx.createGain();
+    tg.gain.setValueAtTime(0.32, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    thud.connect(tg);
+    tg.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.21);
+
+    // Crisp splinter crack
+    if (this.noiseBuffer) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(1450, now);
+      hp.Q.value = 1.6;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.26, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      n.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.masterGain);
+      n.start(now, 0.02, 0.18);
+    }
+  }
+
+  public playGraveDig(pan = 0, distFactor = 1): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const vol = Math.max(0.04, Math.min(1, distFactor)) * 0.22;
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(620, now);
+    lp.frequency.exponentialRampToValueAtTime(240, now + 0.19);
+    lp.Q.value = 1.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(vol, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      n.connect(lp);
+      lp.connect(g);
+      g.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      n.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+    }
+    n.start(now, Math.random() * 0.3, 0.26);
+  }
+
+  public playMachineDispense(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Crisp pneumatic clunk
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(75, now + 0.09);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.22, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.13);
+
+    // High vending confirmation beep
+    const beep = this.ctx.createOscillator();
+    beep.type = 'sine';
+    beep.frequency.setValueAtTime(660, now + 0.07);
+    beep.frequency.setValueAtTime(880, now + 0.12);
+    const bg = this.ctx.createGain();
+    bg.gain.setValueAtTime(0.001, now + 0.07);
+    bg.gain.linearRampToValueAtTime(0.09, now + 0.085);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    beep.connect(bg);
+    bg.connect(this.masterGain);
+    beep.start(now + 0.07);
+    beep.stop(now + 0.21);
+  }
+
+  public playBlastDoor(closing: boolean): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(closing ? 240 : 180, now);
+    lp.frequency.exponentialRampToValueAtTime(closing ? 95 : 280, now + 0.7);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.22, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+    n.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    n.start(now, 0.05, 0.88);
+
+    // Heavy lock thud when closing
+    if (closing) {
+      const thud = this.ctx.createOscillator();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(92, now + 0.62);
+      thud.frequency.exponentialRampToValueAtTime(34, now + 0.86);
+      const tg = this.ctx.createGain();
+      tg.gain.setValueAtTime(0.001, now + 0.62);
+      tg.gain.linearRampToValueAtTime(0.32, now + 0.635);
+      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+      thud.connect(tg);
+      tg.connect(this.masterGain);
+      thud.start(now + 0.62);
+      thud.stop(now + 0.92);
+    }
+  }
 }
 
 export const audio = new NightTrainAudio();

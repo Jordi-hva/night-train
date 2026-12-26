@@ -145,7 +145,7 @@ export default function App() {
           {/* Top-Left Wave, Remaining Zombies, Cash */}
           <div className="pointer-events-none absolute top-4 left-4 z-10 bg-[#0b1120]/90 border border-slate-700/80 rounded-lg px-4 py-2.5 flex items-center gap-4 text-sm">
             <div>
-              <div className="text-[11px] text-slate-400">Wave</div>
+              <div className="text-[11px] text-slate-400">Stop</div>
               <div className="font-display font-bold text-lg text-amber-400 font-mono-num">
                 {hud.wave}
               </div>
@@ -186,8 +186,8 @@ export default function App() {
               <div className="flex items-center justify-between text-xs text-amber-300 font-medium mb-1.5">
                 <span>
                   {hud.stationDeparting
-                    ? 'Departing Station · Wave 1'
-                    : `Rolling to Wave ${hud.wave + 1}`}
+                    ? 'Departing Station · Stop 1'
+                    : `Rolling to Stop ${hud.wave + 1}`}
                 </span>
                 <span className="font-mono-num">
                   {Math.round(hud.driveProgress * 100)}%
@@ -204,9 +204,15 @@ export default function App() {
 
           {hud.phase === 'shop' && (
             <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-10 bg-[#0b1120]/90 border border-emerald-500/40 rounded-lg px-4 py-2 text-xs text-emerald-300 font-medium whitespace-nowrap">
-              {hud.hasActiveTrader
-                ? `Wave ${hud.wave} Cleared · Trader Truck Parked · Press Red Button for Next Wave`
-                : `Wave ${hud.wave} Cleared · Rest Stop · Reload & Press Red Button for Next Wave`}
+              {hud.inSafeZone
+                ? `Safe Zone (Stop ${hud.wave}) · Restock at Both Depots · Press Red Button to Enter Endless City`
+                : hud.inCityShelter
+                  ? `Safe Shelter (Stop ${hud.wave}) · Blast Doors Sealed · Restock & Press Red Button`
+                  : hud.autoDepartRemaining > 0
+                    ? `Stop ${hud.wave} Cleared · Auto-Departing in ${hud.autoDepartRemaining.toFixed(1)}s`
+                    : hud.hasActiveTrader
+                      ? `Stop ${hud.wave} Cleared · Trader Truck Parked · Press Red Button for Next Stop`
+                      : `Stop ${hud.wave} Cleared · Rest Stop · Reload & Press Red Button for Next Stop`}
             </div>
           )}
 
@@ -386,7 +392,7 @@ export default function App() {
                   : hud.phase === 'shop'
                     ? hud.hasActiveTrader
                       ? 'WASD Walk · Aim at 3D Shop Board or Red Button · Press E or Left-Click'
-                      : 'WASD Walk · Reload & Refill · Press Red Button for Next Wave'
+                      : 'WASD Walk · Reload & Refill · Press Red Button for Next Stop'
                     : hud.hasOverdrive
                       ? hud.overdriveReady
                         ? 'WASD Move · Right-Drag or Q/E Look · Left-Click Shoot · O Emergency Depart'
@@ -493,7 +499,7 @@ export default function App() {
 
             <div className="grid grid-cols-3 gap-3 mt-5 py-3 border-y border-slate-800">
               <div>
-                <div className="text-[11px] text-slate-400">Wave</div>
+                <div className="text-[11px] text-slate-400">Stop</div>
                 <div className="font-display font-bold text-xl text-amber-400 font-mono-num">
                   {hud.wave}
                 </div>

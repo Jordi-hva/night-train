@@ -63,6 +63,11 @@ export interface VfxSystem {
     count?: number,
     spread?: number,
   ) => void;
+  spawnDirtPuffs: (
+    pos: THREE.Vector3,
+    count?: number,
+    spread?: number,
+  ) => void;
   updateThrowPreview: (
     origin: THREE.Vector3 | null,
     velocity: THREE.Vector3 | null,
@@ -381,6 +386,29 @@ export function createVfxSystem(scene: THREE.Scene): VfxSystem {
         slot.mat.color.setHex(i % 2 === 0 ? 0xa855f7 : 0xd8b4fe);
         slot.mat.opacity = 0.88;
         slot.life = 0.68 + Math.random() * 0.38;
+        slot.maxLife = slot.life;
+        slot.mesh.visible = true;
+      }
+    },
+
+    spawnDirtPuffs(pos: THREE.Vector3, count = 6, spread = 0.45) {
+      for (let i = 0; i < count; i++) {
+        const slot = puffPool[nextPuffIdx];
+        nextPuffIdx = (nextPuffIdx + 1) % puffPool.length;
+        slot.mesh.position.set(
+          pos.x + (Math.random() - 0.5) * spread * 2,
+          pos.y + 0.08 + Math.random() * 0.16,
+          pos.z + (Math.random() - 0.5) * spread * 2,
+        );
+        slot.mesh.scale.setScalar(0.55 + Math.random() * 0.65);
+        slot.vel.set(
+          (Math.random() - 0.5) * 2.2,
+          1.65 + Math.random() * 1.45,
+          (Math.random() - 0.5) * 2.2,
+        );
+        slot.mat.color.setHex(i % 2 === 0 ? 0x5c4033 : 0x3f2e21);
+        slot.mat.opacity = 0.92;
+        slot.life = 0.5 + Math.random() * 0.3;
         slot.maxLife = slot.life;
         slot.mesh.visible = true;
       }

@@ -5,6 +5,7 @@ import {
   AMMO_EFFECTS,
   AMMO_TYPES,
   ARTILLERY_CONFIG,
+  AUTO_DEPART_DELAY,
   AttachmentId,
   BELT_CONFIG,
   CART_CONFIG,
@@ -18,6 +19,7 @@ import {
   MAG_TIERS,
   MAX_FOG_BEAMS,
   MAX_FOG_FLARES,
+  SAFE_ZONE_BONUS_PER_PLAYER,
   SPECIAL_AMMO_ORDER,
   SPIKES_DAMAGE,
   SPIKES_MAX_HP,
@@ -34,11 +36,16 @@ import {
   UPGRADES,
   WEAPONS,
   ZOMBIE_TYPES,
+  ZombieTypeId,
   buildWaveSpawnQueue,
   canMountWeaponOnTurret,
+  generateStopForWave,
   getAmmoCrateCap,
   getThrowableCrateCap,
   getWaveSpawnInterval,
+  isCityBoulevardStop,
+  isCityShelterStop,
+  isSafeZoneStop,
   isWallLocation,
   pickZombieSpawnForWave,
 } from './config';
@@ -48,6 +55,7 @@ import {
   AmmoTypeId,
   BeltMagSlot,
   CartDefenseSide,
+  GameState,
   GunData,
   HandSide,
   HolsterSlot,
@@ -99,8 +107,11 @@ import {
   isShelfMagLocation,
   isTurretLocation,
   advanceTraderSchedule,
+  dispenseAmmoMachine,
+  dispenseGrenadeMachine,
   getTraderForWave,
   resetGameState,
+  rollSafeZoneOffers,
   rollShopOffers,
   setGunAttachment,
   syncTotalsFromShelves,
@@ -271,8 +282,43 @@ export function createGameEngine(
   };
 
   const beginWave = (waveNum: number) => {
-    gameState.phase = 'wave';
     gameState.wave = waveNum;
+    gameState.autoDepartTimer = 0;
+    gameState.inCityBoulevard = isCityBoulevardStop(waveNum);
+    gameState.inCityShelter = isCityShelterStop(waveNum);
+
+    if (isSafeZoneStop(waveNum)) {
+      gameState.phase = 'shop';
+      gameState.inSafeZone = true;
+      gameState.safeZoneTradersOpen = true;
+      gameState.activeTraderType = null;
+      gameState.truckDispatched = false;
+      gameState.waveSpawnQueue = [];
+      gameState.waveTotalZombies = 0;
+      gameState.waveSpawnedZombies = 0;
+      gameState.driveSpeed = 0;
+      gameState.driveDeltaZ = 0;
+      gameState.driveDistanceTraveled = 0;
+      if (!gameState.safeZoneBonusClaimed) {
+        gameState.safeZoneBonusClaimed = true;
+        gameState.cash += SAFE_ZONE_BONUS_PER_PLAYER * gameState.playerCount;
+      }
+      const rolled = rollSafeZoneOffers(gameState);
+      gameState.safeZoneOffersLeft = rolled.left;
+      gameState.safeZoneSoldLeft = rolled.left.map(() => false);
+      gameState.safeZoneOffersRight = rolled.right;
+      gameState.safeZoneSoldRight = rolled.right.map(() => false);
+      world.resetTruck();
+      world.refreshSafeZoneBoards(gameState);
+      audio.playRoundClear();
+      audio.playCashDing();
+      emitHudNow();
+      return;
+    }
+
+    gameState.inSafeZone = false;
+    gameState.safeZoneTradersOpen = false;
+    gameState.phase = 'wave';
     gameState.waveSpawnQueue = buildWaveSpawnQueue(
       waveNum,
       gameState.stops[0] ?? null,
@@ -316,6 +362,170 @@ export function createGameEngine(
       FOG_UNIFORMS.uFlareParams.value[i].y = 0;
     }
     audio.setWindIntensity(0.08);
+    emitHudNow();
+  };
+
+  const debugJumpToStop25 = () => {
+    zombies.clearAll(gameState);
+    damageNumbers.clear();
+    vfx.clear();
+    world.hideGameOverPanel();
+    world.resetTruck();
+    world.hideStation();
+    resetGameState(gameState);
+
+    gameState.cash = 999999;
+    gameState.cartHp = gameState.maxCartHp;
+    gameState.playerHp = gameState.maxPlayerHp;
+    gameState.upgrades.lantern = 2;
+    gameState.hasTeslaCart = true;
+    gameState.teslaEnabled = true;
+    gameState.teslaOnCooldown = false;
+    gameState.hasArtilleryCart = true;
+    gameState.artilleryEnabled = true;
+    gameState.artilleryBox = { id: 'frag', amount: 20 };
+    gameState.hasSpotlightCart = true;
+    gameState.hasRailMap = true;
+    gameState.hasOverdrive = true;
+    gameState.overdriveCooldownWaves = 0;
+    gameState.hasAttachmentRemover = true;
+    gameState.stationDeparting = false;
+    gameState.unarmedWarningTimer = 0;
+
+    for (const side of ['left', 'right', 'front'] as const) {
+      gameState.cartArmor[side] = {
+        tier: 'heavy',
+        hp: HEAVY_ARMOR_HP,
+        maxHp: HEAVY_ARMOR_HP,
+      };
+      gameState.cartSpikes[side] = {
+        hp: SPIKES_MAX_HP,
+        maxHp: SPIKES_MAX_HP,
+      };
+    }
+
+    // Build stop schedule starting at Stop 25 (so Stop 30 Safe Zone is 5 stops ahead!)
+    gameState.stops = [];
+    for (let w = 25; w <= 28; w++) {
+      gameState.stops.push(
+        generateStopForWave(w, gameState.stops.slice(-3), gameState.playerCount),
+      );
+    }
+    // Keep next trader well before Stop 30 (e.g., weapons/ammo/train rotation)
+    gameState.traderSchedule = [
+      { wave: 26, type: 'ammo' },
+      { wave: 28, type: 'weapons' },
+    ];
+
+    const addModdedGun = (
+      weaponId: GameState['guns'][number]['weaponId'],
+      location: GameState['guns'][number]['location'],
+      magCap: GameState['magazines'][number]['maxAmmo'],
+      ammoType: AmmoTypeId,
+    ): number => {
+      const gunId = gameState.nextGunId++;
+      const cfg = WEAPONS[weaponId];
+      let loadedMagId: number | null = null;
+      if (!cfg.isMelee) {
+        const magId = gameState.nextMagId++;
+        gameState.magazines.push({
+          id: magId,
+          ammo: magCap,
+          maxAmmo: magCap,
+          ammoType,
+          location: 'gun',
+          refillAccum: 0,
+        });
+        loadedMagId = magId;
+      }
+      gameState.guns.push({
+        id: gunId,
+        weaponId,
+        location,
+        loadedMagId,
+        hasLaser: !cfg.isMelee,
+        hasReflex: !cfg.isMelee,
+        hasExtendedBarrel: !cfg.isMelee && !cfg.onlySightAttachment,
+        hasFlashlight: !cfg.isMelee && !cfg.onlySightAttachment,
+        hasBayonet: !cfg.isMelee && !cfg.noBayonet && !cfg.onlySightAttachment,
+        hasQuickMag: !cfg.isMelee && !cfg.onlySightAttachment,
+        cooldownTimer: 0,
+        burstRemaining: 0,
+        burstTimer: 0,
+        meleeCooldown: 0,
+      });
+      return gunId;
+    };
+
+    // Loaded hands, holsters, rack & 2 flank auto-turrets
+    const primaryId = addModdedGun(
+      'minigun',
+      gameState.inVR ? 'hand-right' : 'holster-right',
+      200,
+      'explosive',
+    );
+    addModdedGun(
+      'sniper',
+      gameState.inVR ? 'hand-left' : 'holster-left',
+      50,
+      'ap',
+    );
+    addModdedGun('shotgun', 'rack-0', 30, 'freeze');
+    addModdedGun('rifle', 'rack-1', 50, 'shock');
+    addModdedGun('sword', 'rack-2', 10, 'standard');
+
+    const leftTurretGunId = addModdedGun('lmg', 'turret-left', 100, 'ap');
+    gameState.pedestals.left = {
+      ...gameState.pedestals.left,
+      hasTurret: true,
+      turretGunId: leftTurretGunId,
+      turretYaw: TURRET_CONFIG.baseYaw.left,
+      turretPitch: 0,
+    };
+    const rightTurretGunId = addModdedGun('lmg', 'turret-right', 100, 'ap');
+    gameState.pedestals.right = {
+      ...gameState.pedestals.right,
+      hasTurret: true,
+      turretGunId: rightTurretGunId,
+      turretYaw: TURRET_CONFIG.baseYaw.right,
+      turretPitch: 0,
+    };
+
+    // Extra belt mags
+    const beltTypes: AmmoTypeId[] = ['standard', 'explosive', 'toxic'];
+    (['belt-0', 'belt-1', 'belt-2'] as const).forEach((slot, idx) => {
+      gameState.magazines.push({
+        id: gameState.nextMagId++,
+        ammo: 100,
+        maxAmmo: 100,
+        ammoType: beltTypes[idx],
+        location: slot,
+        refillAccum: 0,
+      });
+    });
+
+    // Full side shelves with XL ammo & throwable boxes
+    gameState.sideShelfSlots = [
+      { kind: 'ammo', id: 'standard', amount: 800, large: true },
+      { kind: 'ammo', id: 'explosive', amount: 800, large: true },
+      { kind: 'ammo', id: 'ap', amount: 800, large: true },
+      { kind: 'ammo', id: 'freeze', amount: 800, large: true },
+      { kind: 'ammo', id: 'shock', amount: 800, large: true },
+      { kind: 'ammo', id: 'toxic', amount: 800, large: true },
+      { kind: 'throwable', id: 'frag', amount: 20, large: true },
+      { kind: 'throwable', id: 'shock', amount: 20, large: true },
+      { kind: 'throwable', id: 'flare', amount: 20, large: true },
+      { kind: 'throwable', id: 'freeze', amount: 20, large: true },
+    ];
+    syncTotalsFromShelves(gameState);
+
+    gameState.activeGunId = primaryId;
+    gameState.magSize = 200;
+    gameState.ammo = 200;
+    gameState.desktopAmmoType = 'explosive';
+    gameState.desktopThrowable = 'frag';
+    beginWave(25);
+    audio.playRoundClear();
     emitHudNow();
   };
 
@@ -512,7 +722,7 @@ export function createGameEngine(
     stallRow[itemIdx] = true;
     gameState.magazines.push({
       id: gameState.nextMagId++,
-      ammo: item.capacity,
+      ammo: 0,
       maxAmmo: item.capacity,
       ammoType: 'standard',
       location: targetLoc,
@@ -523,20 +733,55 @@ export function createGameEngine(
     emitHudNow();
   };
 
-  const buyOffer = (offerIndex: number, preferredHand?: HandSide) => {
+  const buyOfferFromList = (
+    offers: GameState['shopOffers'],
+    sold: boolean[],
+    offerIndex: number,
+    preferredHand: HandSide | undefined,
+    onReject: () => void,
+    onRefresh: () => void,
+  ) => {
     if (gameState.phase !== 'shop') return;
     const rejectBuy = () => {
       audio.playErrorBuzz();
-      world.triggerOfferError(offerIndex);
+      onReject();
       weapons.triggerHandShake(preferredHand ?? 'hand-right');
     };
 
-    const offer = gameState.shopOffers[offerIndex];
-    if (!offer || gameState.soldOffers[offerIndex]) {
+    const offer = offers[offerIndex];
+    if (!offer || sold[offerIndex]) {
       rejectBuy();
       return;
     }
     const cost = getOfferCost(gameState, offer);
+    if (offer.kind === 'ammoMachine') {
+      if (gameState.ownedAmmoMachines.includes(offer.ammoType) || gameState.cash < cost) {
+        rejectBuy();
+        return;
+      }
+      gameState.cash -= cost;
+      gameState.ownedAmmoMachines.push(offer.ammoType);
+      sold[offerIndex] = true;
+      audio.playCashDing();
+      audio.playMachineDispense();
+      onRefresh();
+      emitHudNow();
+      return;
+    }
+    if (offer.kind === 'grenadeMachine') {
+      if (gameState.ownedGrenadeMachine || gameState.cash < cost) {
+        rejectBuy();
+        return;
+      }
+      gameState.cash -= cost;
+      gameState.ownedGrenadeMachine = true;
+      sold[offerIndex] = true;
+      audio.playCashDing();
+      audio.playMachineDispense();
+      onRefresh();
+      emitHudNow();
+      return;
+    }
     if (offer.kind === 'repair') {
       const missing = getRepairCost(gameState);
       if (missing <= 0 || gameState.cash < 1) {
@@ -573,10 +818,10 @@ export function createGameEngine(
       gameState.upgrades.repair += 1;
       // Only mark SOLD once everything is fully repaired
       if (getRepairCost(gameState) <= 0) {
-        gameState.soldOffers[offerIndex] = true;
+        sold[offerIndex] = true;
       }
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -593,9 +838,9 @@ export function createGameEngine(
       }
       gameState.cash -= cost;
       gameState.downedTeammates = Math.max(0, gameState.downedTeammates - 1);
-      gameState.soldOffers[offerIndex] = true;
+      sold[offerIndex] = true;
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -609,13 +854,9 @@ export function createGameEngine(
       }
       gameState.cash -= cost;
       gameState.upgrades[id] += 1;
-      if (id === 'playerHp') {
-        gameState.maxPlayerHp += 25;
-        gameState.playerHp += 25;
-      }
-      gameState.soldOffers[offerIndex] = true;
+      sold[offerIndex] = true;
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -651,9 +892,9 @@ export function createGameEngine(
         }
       }
       gameState.cash -= cost;
-      gameState.soldOffers[offerIndex] = true;
+      sold[offerIndex] = true;
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -688,9 +929,9 @@ export function createGameEngine(
         }
       }
       gameState.cash -= cost;
-      gameState.soldOffers[offerIndex] = true;
+      sold[offerIndex] = true;
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -732,9 +973,9 @@ export function createGameEngine(
         gameState.desktopThrowable = tType;
       }
       gameState.cash -= cost;
-      gameState.soldOffers[offerIndex] = true;
+      sold[offerIndex] = true;
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -750,10 +991,10 @@ export function createGameEngine(
         gameState.teslaEnabled = true;
         gameState.teslaOnCooldown = false;
         gameState.cash -= cost;
-        gameState.soldOffers[offerIndex] = true;
+        sold[offerIndex] = true;
         audio.playCashDing();
         audio.playMagIn();
-        world.refreshShopBoard(gameState);
+        onRefresh();
         emitHudNow();
         return;
       }
@@ -768,10 +1009,10 @@ export function createGameEngine(
         gameState.artilleryFlareQueue = 0;
         gameState.artilleryFlareTimer = 0;
         gameState.cash -= cost;
-        gameState.soldOffers[offerIndex] = true;
+        sold[offerIndex] = true;
         audio.playCashDing();
         audio.playMagIn();
-        world.refreshShopBoard(gameState);
+        onRefresh();
         emitHudNow();
         return;
       }
@@ -782,10 +1023,10 @@ export function createGameEngine(
         }
         gameState.hasSpotlightCart = true;
         gameState.cash -= cost;
-        gameState.soldOffers[offerIndex] = true;
+        sold[offerIndex] = true;
         audio.playCashDing();
         audio.playMagIn();
-        world.refreshShopBoard(gameState);
+        onRefresh();
         emitHudNow();
         return;
       }
@@ -796,10 +1037,10 @@ export function createGameEngine(
         }
         gameState.hasRailMap = true;
         gameState.cash -= cost;
-        gameState.soldOffers[offerIndex] = true;
+        sold[offerIndex] = true;
         audio.playCashDing();
         audio.playMagIn();
-        world.refreshShopBoard(gameState);
+        onRefresh();
         emitHudNow();
         return;
       }
@@ -810,10 +1051,10 @@ export function createGameEngine(
         }
         gameState.hasOverdrive = true;
         gameState.cash -= cost;
-        gameState.soldOffers[offerIndex] = true;
+        sold[offerIndex] = true;
         audio.playCashDing();
         audio.playMagIn();
-        world.refreshShopBoard(gameState);
+        onRefresh();
         emitHudNow();
         return;
       }
@@ -895,9 +1136,9 @@ export function createGameEngine(
         }
       }
       gameState.cash -= cost;
-      gameState.soldOffers[offerIndex] = true;
+      sold[offerIndex] = true;
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -937,9 +1178,9 @@ export function createGameEngine(
         gameState.activeGunId = newGunId;
       }
       gameState.cash -= cost;
-      gameState.soldOffers[offerIndex] = true;
+      sold[offerIndex] = true;
       audio.playCashDing();
-      world.refreshShopBoard(gameState);
+      onRefresh();
       emitHudNow();
       return;
     }
@@ -962,19 +1203,29 @@ export function createGameEngine(
     }
 
     gameState.cash -= cost;
-    gameState.soldOffers[offerIndex] = true;
+    sold[offerIndex] = true;
     gameState.magazines.push({
       id: gameState.nextMagId++,
-      ammo: offer.capacity,
+      ammo: 0,
       maxAmmo: offer.capacity,
       ammoType: 'standard',
       location: targetLoc,
       refillAccum: 0,
     });
     audio.playCashDing();
-    world.refreshShopBoard(gameState);
+    onRefresh();
     emitHudNow();
   };
+
+  const buyOffer = (offerIndex: number, preferredHand?: HandSide) =>
+    buyOfferFromList(
+      gameState.shopOffers,
+      gameState.soldOffers,
+      offerIndex,
+      preferredHand,
+      () => world.triggerOfferError(offerIndex),
+      () => world.refreshShopBoard(gameState),
+    );
 
   const crushScrap = () => {
     if (gameState.phase !== 'shop') return;
@@ -1170,10 +1421,19 @@ export function createGameEngine(
 
     world.triggerDepartButtonPress();
     clearActiveThrowables();
+    if (gameState.inSafeZone) {
+      gameState.inSafeZone = false;
+      gameState.safeZoneTradersOpen = false;
+      gameState.inCityBoulevard = true;
+      audio.playBlastDoor(false);
+    } else if (gameState.inCityShelter) {
+      audio.playBlastDoor(false);
+    }
     if (gameState.truckDispatched) {
       world.triggerTruckDeparture();
       audio.playTruckDepart();
     }
+    gameState.autoDepartTimer = 0;
     gameState.truckDispatched = false;
     gameState.activeTraderType = null;
     gameState.phase = 'driving';
@@ -3719,6 +3979,54 @@ export function createGameEngine(
       buyOffer(idx, vrHand);
       return true;
     }
+    if (action.startsWith('sz:')) {
+      const parts = action.split(':');
+      const side = parts[1] as 'left' | 'right';
+      const idx = Number(parts[2]);
+      if (side === 'left') {
+        buyOfferFromList(
+          gameState.safeZoneOffersLeft,
+          gameState.safeZoneSoldLeft,
+          idx,
+          vrHand,
+          () => world.triggerSafeZoneError('left', idx),
+          () => world.refreshSafeZoneBoards(gameState),
+        );
+      } else {
+        buyOfferFromList(
+          gameState.safeZoneOffersRight,
+          gameState.safeZoneSoldRight,
+          idx,
+          vrHand,
+          () => world.triggerSafeZoneError('right', idx),
+          () => world.refreshSafeZoneBoards(gameState),
+        );
+      }
+      return true;
+    }
+    if (action === 'machine:grenade') {
+      const res = dispenseGrenadeMachine(gameState);
+      if (res.ok) {
+        audio.playMachineDispense();
+        world.triggerMachineFlash('grenade');
+        emitHudNow();
+      } else {
+        audio.playErrorBuzz();
+      }
+      return res.ok;
+    }
+    if (action.startsWith('machine:ammo:')) {
+      const ammoType = action.slice(13) as AmmoTypeId;
+      const res = dispenseAmmoMachine(gameState, ammoType);
+      if (res.ok) {
+        audio.playMachineDispense();
+        world.triggerMachineFlash(ammoType);
+        emitHudNow();
+      } else {
+        audio.playErrorBuzz();
+      }
+      return res.ok;
+    }
     if (action.startsWith('station:')) {
       const parts = action.split(':');
       buyStationItem(Number(parts[1]), Number(parts[2]), vrHand);
@@ -3948,6 +4256,9 @@ export function createGameEngine(
         audio.setMuted(gameState.muted);
         emitHudNow();
       },
+      onDebugJump() {
+        debugJumpToStop25();
+      },
       getInteractables() {
         if (gameState.phase === 'gameover') {
           return gameState.inVR ? world.getGameOverInteractables() : [];
@@ -3965,12 +4276,16 @@ export function createGameEngine(
         }
         if (gameState.phase === 'shop') {
           const shopOpen = world.isShopInteractive();
+          const szOpen = gameState.inSafeZone && gameState.safeZoneTradersOpen;
           const shopItems = world.interactables.filter((obj) => {
             const act = String(obj.userData?.interactAction ?? '');
             if (gameState.inVR && (act.startsWith('shelf:') || act === 'artillery:slot')) {
               return false;
             }
             if (!shopOpen && (act.startsWith('offer:') || act === 'crushScrap')) {
+              return false;
+            }
+            if (!szOpen && act.startsWith('sz:')) {
               return false;
             }
             return true;
@@ -4020,12 +4335,16 @@ export function createGameEngine(
 
         if (gameState.phase === 'shop') {
           const shopOpen = world.isShopInteractive();
+          const szOpen = gameState.inSafeZone && gameState.safeZoneTradersOpen;
           const uiHits = _raycaster
             .intersectObjects(world.interactables, false)
             .filter((hit) => {
               const act = String(hit.object.userData?.interactAction ?? '');
               if (act.startsWith('shelf:') || act === 'artillery:slot') return false;
               if (!shopOpen && (act.startsWith('offer:') || act === 'crushScrap')) {
+                return false;
+              }
+              if (!szOpen && act.startsWith('sz:')) {
                 return false;
               }
               return true;
@@ -4382,8 +4701,35 @@ export function createGameEngine(
             }
             world.openTruckShop(gameState.truckSide);
             world.refreshShopBoard(gameState);
+          } else if (isCityBoulevardStop(gameState.wave)) {
+            if (isCityShelterStop(gameState.wave)) {
+              // Safe Shelter every 5 stops past Stop 30: seal blast doors and pause for restock
+              gameState.phase = 'shop';
+              gameState.inCityShelter = true;
+              gameState.autoDepartTimer = 0;
+              gameState.activeTraderType = null;
+              gameState.truckDispatched = false;
+              gameState.shopOffers = [];
+              gameState.soldOffers = [];
+              gameState.overdriveActiveDrive = false;
+              gameState.hoveredPrompt = null;
+              world.resetTruck();
+              audio.playBlastDoor(true);
+            } else {
+              // Non-shelter boulevard stop: brief breath then automatic depart!
+              gameState.phase = 'shop';
+              gameState.inCityShelter = false;
+              gameState.autoDepartTimer = AUTO_DEPART_DELAY;
+              gameState.activeTraderType = null;
+              gameState.truckDispatched = false;
+              gameState.shopOffers = [];
+              gameState.soldOffers = [];
+              gameState.overdriveActiveDrive = false;
+              gameState.hoveredPrompt = null;
+              world.resetTruck();
+            }
           } else {
-            // Non-trader wave: pause at the stop so players can reload & refill before pressing Depart
+            // Non-trader stop: pause at the stop so players can reload & refill before pressing Depart
             gameState.phase = 'shop';
             gameState.activeTraderType = null;
             gameState.truckDispatched = false;
@@ -4395,6 +4741,14 @@ export function createGameEngine(
           }
           emitHudNow();
         }
+      }
+    }
+
+    if (gameState.phase === 'shop' && gameState.autoDepartTimer > 0) {
+      gameState.autoDepartTimer = Math.max(0, gameState.autoDepartTimer - dt);
+      dirtyHud = true;
+      if (gameState.autoDepartTimer <= 0) {
+        startNextWave();
       }
     }
 
@@ -4444,6 +4798,7 @@ export function createGameEngine(
       side: CartDefenseSide,
       incomingDmg: number,
       armorMult = 1,
+      useFireAxeSound = false,
     ) => {
       let remaining = incomingDmg;
       const arm = gameState.cartArmor[side];
@@ -4462,7 +4817,11 @@ export function createGameEngine(
         gameState.cartHp = Math.max(0, gameState.cartHp - remaining);
       }
       gameState.cartHitFlashTimer = 0.22;
-      audio.playCartDamage();
+      if (useFireAxeSound) {
+        audio.playFirefighterAxeHit();
+      } else {
+        audio.playCartDamage();
+      }
       dirtyHud = true;
 
       if (gameState.cartHp <= 0) {
@@ -4481,7 +4840,12 @@ export function createGameEngine(
       (dmg, zombie) => {
         if (gameState.phase !== 'wave') return;
         const aMult = ZOMBIE_TYPES[zombie.type].armorDamageMult ?? 1;
-        applyCartDefenseDamage(zombie.side, dmg, aMult);
+        applyCartDefenseDamage(
+          zombie.side,
+          dmg,
+          aMult,
+          zombie.type === 'firefighter',
+        );
 
         // Rail Spikes counter-damage on the side struck (Firefighter shreds spikes 2.5x faster!)
         const spk = gameState.cartSpikes[zombie.side];
@@ -4619,9 +4983,15 @@ export function createGameEngine(
           weapons.spawnTracer(muzzleWorldPos, _zombiePos, false, 0xffcc66);
         }
       },
-      () => {
-        // Medic heal pulse SFX
+      (_medic, healedAllies) => {
+        // Medic green wave buff SFX + floating +5HP indicators above buffed zombies
         audio.playMedicHeal();
+        for (let h = 0; h < healedAllies.length; h++) {
+          const { zombie: ally, amount } = healedAllies[h];
+          const zScale = ZOMBIE_TYPES[ally.type].scale;
+          _zombiePos.set(ally.x, 1.9 * zScale, ally.z);
+          damageNumbers.spawn(_zombiePos, amount, 'heal', false, `+${Math.round(amount)}HP`);
+        }
       },
       (dmg) => {
         // Abandoned Station deck-climbing zombie melee hit against player
@@ -4654,6 +5024,58 @@ export function createGameEngine(
         weapons.spawnSparks(_zombiePos, 0xcbd5e1, 5);
         audio.playBarbedHit();
         if (res.killed) audio.playZombiePop();
+      },
+      (digger) => {
+        // Dirt puff & shovel scrape on each of the 3 dig motions
+        _zombiePos.set(digger.x, 0.08, digger.z);
+        vfx.spawnDirtPuffs(_zombiePos, 6, 0.5);
+        const dist = Math.hypot(digger.x, digger.z);
+        const distFactor = Math.max(0.15, Math.min(1, 1 - dist / 34));
+        const pan = Math.max(-1, Math.min(1, digger.x / 12));
+        audio.playGraveDig(pan, distFactor);
+      },
+      (digger) => {
+        // 3rd dig complete: raise a zombie right next to the gravedigger (45% job zombie!)
+        if (gameState.phase !== 'wave') return;
+        const aliveCount = gameState.zombies.filter((z) => z.state !== 'dying').length;
+        if (aliveCount >= 42) return;
+        const jobPool: ZombieTypeId[] = [
+          'police',
+          'riot',
+          'soldier',
+          'worker',
+          'medic',
+          'hazmat',
+          'firefighter',
+          'gymRunner',
+          'gymBrute',
+          'businessman',
+        ];
+        let spawnedType: ZombieTypeId;
+        if (Math.random() < 0.45) {
+          spawnedType = jobPool[Math.floor(Math.random() * jobPool.length)];
+        } else {
+          const r = Math.random();
+          spawnedType =
+            gameState.wave >= 3 && r < 0.22
+              ? 'brute'
+              : gameState.wave >= 2 && r < 0.5
+                ? 'runner'
+                : 'shambler';
+        }
+        const sideOffsetAngle =
+          Math.atan2(-digger.z, -digger.x) + (Math.random() < 0.5 ? 1.15 : -1.15);
+        const sx = digger.x + Math.cos(sideOffsetAngle) * 1.15;
+        const sz = digger.z + Math.sin(sideOffsetAngle) * 1.15;
+        _zombiePos.set(sx, 0.12, sz);
+        vfx.spawnDirtPuffs(_zombiePos, 11, 0.72);
+        zombies.spawnZombie(gameState, spawnedType, 'normal', {
+          forcedSide: digger.side,
+          spawnPos: { x: sx, z: sz, y: -1.5 },
+        });
+        gameState.waveTotalZombies += 1;
+        gameState.waveSpawnedZombies += 1;
+        dirtyHud = true;
       },
     );
 

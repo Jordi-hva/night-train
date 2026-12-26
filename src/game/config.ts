@@ -273,11 +273,11 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     id: 'sniper',
     name: 'Sniper Rifle',
     shortLabel: 'SNP',
-    description: '25 DMG · Bolt · Pinpoint',
+    description: '20 DMG · Bolt · Pinpoint',
     price: 310,
     scrapRefund: 62,
     rarity: 'rare',
-    baseDamage: 25,
+    baseDamage: 20,
     headshotMultiplier: 2.0,
     fireInterval: 1.04,
     pellets: 1,
@@ -408,7 +408,9 @@ export type ZombieTypeId =
   | 'hazmat'
   | 'firefighter'
   | 'gymRunner'
-  | 'gymBrute';
+  | 'gymBrute'
+  | 'gravedigger'
+  | 'businessman';
 
 export type ZombieSizeVariant = 'normal' | 'brute' | 'giant';
 
@@ -474,6 +476,7 @@ export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
 };
 
 export function getWaveMilestoneHpBonus(wave: number): number {
+  if (wave > 30) return 10 + (wave - 30);
   if (wave > 20) return 10;
   if (wave > 10) return 5;
   return 0;
@@ -518,6 +521,8 @@ export interface ZombieTypeConfig {
   isHazmat?: boolean;
   armorDamageMult?: number;
   isGym?: boolean;
+  isGravedigger?: boolean;
+  cashMultiplier?: number;
 }
 
 export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
@@ -722,6 +727,34 @@ export const ZOMBIE_TYPES: Record<ZombieTypeId, ZombieTypeConfig> = {
     pantsColor: 0x111827,
     isGym: true,
   },
+  gravedigger: {
+    id: 'gravedigger',
+    label: 'Gravedigger',
+    hpMultiplier: 1.5,
+    speed: 1.45,
+    damage: 8,
+    attackCooldown: 1.5,
+    headshotBonus: 8,
+    scale: 1.0,
+    skinColor: 0x74856e,
+    shirtColor: 0x3f3a34,
+    pantsColor: 0x292524,
+    isGravedigger: true,
+  },
+  businessman: {
+    id: 'businessman',
+    label: 'Businessman',
+    hpMultiplier: 1.0,
+    speed: 1.6,
+    damage: 7,
+    attackCooldown: 1.45,
+    headshotBonus: 7,
+    scale: 1.0,
+    skinColor: 0x7b9670,
+    shirtColor: 0x1e293b,
+    pantsColor: 0x0f172a,
+    cashMultiplier: 2.0,
+  },
 };
 
 export type MagCapacity = 10 | 20 | 30 | 50 | 100 | 200;
@@ -742,7 +775,7 @@ export const MAG_TIERS: Record<MagCapacity, MagTierConfig> = {
   30: { capacity: 30, label: '30 round magazine', price: 85, rarity: 'common', spawnWeight: 10, scrapRefund: 18, fillDurationSeconds: 3.5 },
   50: { capacity: 50, label: '50 round magazine', price: 210, rarity: 'veryRare', spawnWeight: 2.5, scrapRefund: 42, fillDurationSeconds: 4.0 },
   100: { capacity: 100, label: '100 round magazine', price: 420, rarity: 'veryRare', spawnWeight: 1.5, scrapRefund: 84, fillDurationSeconds: 5.0 },
-  200: { capacity: 200, label: '200 round belt box', price: 680, rarity: 'veryRare', spawnWeight: 0.7, scrapRefund: 140, fillDurationSeconds: 6.0 },
+  200: { capacity: 200, label: '200 round belt box', price: 840, rarity: 'veryRare', spawnWeight: 0.7, scrapRefund: 140, fillDurationSeconds: 6.0 },
 };
 
 // Trader sells 20, 30, 50, 100, and very-rare 200 round magazines (10-rd is starter-only)
@@ -769,42 +802,42 @@ export const ATTACHMENTS: Record<AttachmentId, AttachmentConfig> = {
     id: 'laser',
     label: 'Red Laser',
     description: 'Red aim beam on gun',
-    price: 90,
+    price: 110,
     rarity: 'rare',
   },
   reflex: {
     id: 'reflex',
     label: 'Sight Upgrade',
     description: 'Better optic · Sniper 4x IR',
-    price: 95,
+    price: 115,
     rarity: 'rare',
   },
   barrel: {
     id: 'barrel',
     label: 'Extended Barrel',
-    description: '+25% Weapon DMG',
-    price: 160,
+    description: '+50% Weapon DMG',
+    price: 180,
     rarity: 'rare',
   },
   flashlight: {
     id: 'flashlight',
     label: 'Flashlight',
     description: 'Cuts fog where aimed',
-    price: 130,
+    price: 150,
     rarity: 'rare',
   },
   bayonet: {
     id: 'bayonet',
     label: 'Bayonet',
     description: '7 DMG close melee jab',
-    price: 110,
+    price: 130,
     rarity: 'rare',
   },
   quickMag: {
     id: 'quickMag',
     label: 'Quick-Eject Well',
     description: '1-hand belt mag swap',
-    price: 120,
+    price: 140,
     rarity: 'rare',
   },
 };
@@ -845,9 +878,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'standard',
     label: 'Standard Ammo Box',
     shortLabel: 'STD',
-    description: '250 rds · Standard rounds',
+    description: '400 rds · Standard rounds',
     price: 60,
-    crateRounds: 250,
+    crateRounds: 400,
     rarity: 'common',
     bulletColor: 0xa89b72,
     tracerColor: 0xd6c99a,
@@ -857,9 +890,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'shock',
     label: 'Shock Rounds Box',
     shortLabel: 'SHK',
-    description: '250 rds · Chain stun & lift',
+    description: '400 rds · Chain stun & lift',
     price: 120,
-    crateRounds: 250,
+    crateRounds: 400,
     rarity: 'common',
     bulletColor: 0xfde047,
     tracerColor: 0xfef08a,
@@ -869,9 +902,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'freeze',
     label: 'Freeze Rounds Box',
     shortLabel: 'FRZ',
-    description: '250 rds · Ice block +30% shatter',
+    description: '400 rds · Ice block +30% shatter',
     price: 120,
-    crateRounds: 250,
+    crateRounds: 400,
     rarity: 'common',
     bulletColor: 0x38bdf8,
     tracerColor: 0x7dd3fc,
@@ -881,9 +914,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'explosive',
     label: 'Explosive Rounds Box',
     shortLabel: 'EXP',
-    description: '250 rds · Small blast AoE',
+    description: '400 rds · Small blast AoE',
     price: 120,
-    crateRounds: 250,
+    crateRounds: 400,
     rarity: 'common',
     bulletColor: 0xff3b30,
     tracerColor: 0xff6b57,
@@ -893,9 +926,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'toxic',
     label: 'Toxic Rounds Box',
     shortLabel: 'TOX',
-    description: '250 rds · Poison DoT',
+    description: '400 rds · Poison DoT',
     price: 120,
-    crateRounds: 250,
+    crateRounds: 400,
     rarity: 'common',
     bulletColor: 0xa855f7,
     tracerColor: 0xd8b4fe,
@@ -905,9 +938,9 @@ export const AMMO_TYPES: Record<AmmoTypeId, AmmoTypeConfig> = {
     id: 'ap',
     label: 'AP Rounds Box',
     shortLabel: 'AP',
-    description: '250 rds · Pierces 2 · +40% Brute',
+    description: '400 rds · Pierces 2 · +40% Brute',
     price: 120,
-    crateRounds: 250,
+    crateRounds: 400,
     rarity: 'common',
     bulletColor: 0xf8fafc,
     tracerColor: 0xffffff,
@@ -1089,7 +1122,7 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
     id: 'turret',
     label: 'Turret Base',
     description: 'Auto-aims mounted gun',
-    price: 360,
+    price: 460,
     rarity: 'veryRare',
   },
   lightArmor: {
@@ -1110,7 +1143,7 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
     id: 'spikes',
     label: 'Rail Spikes',
     description: '50 HP · 3 DMG per attack',
-    price: 85,
+    price: 130,
     rarity: 'common',
   },
   attachmentRemover: {
@@ -1124,21 +1157,21 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
     id: 'teslaCart',
     label: 'Tesla Cart',
     description: 'Stuns nearby zombies when hit',
-    price: 450,
+    price: 670,
     rarity: 'veryRare',
   },
   artilleryCart: {
     id: 'artilleryCart',
     label: 'Artillery Cart',
     description: 'Auto-fires rear grenade box',
-    price: 500,
+    price: 350,
     rarity: 'veryRare',
   },
   spotlightCart: {
     id: 'spotlightCart',
     label: 'Spotlight Cart',
     description: 'Radar beam sweeps & tracks fog',
-    price: 350,
+    price: 470,
     rarity: 'veryRare',
   },
   railMap: {
@@ -1151,7 +1184,7 @@ export const DEPLOYABLES: Record<DeployableId, DeployableConfig> = {
   overdrive: {
     id: 'overdrive',
     label: 'Emergency Depart',
-    description: 'Press red button to skip wave early',
+    description: 'Press red button to skip stop early',
     price: 260,
     rarity: 'rare',
   },
@@ -1168,10 +1201,10 @@ export const SPOTLIGHT_CART_CONFIG = {
 } as const;
 
 export const TESLA_CART_CONFIG = {
-  range: 14,
+  range: 19,
   damage: 4,
-  stunDuration: 4.5,
-  arcVisualDuration: 0.95,
+  stunDuration: 7.0,
+  arcVisualDuration: 1.6,
 } as const;
 
 export const ARTILLERY_CONFIG = {
@@ -1193,6 +1226,8 @@ export type LocationId =
   | 'chemical'
   | 'fireStation'
   | 'gym'
+  | 'graveyard'
+  | 'bank'
   | 'abandonedStation'
   | 'wallTelecom'
   | 'wallSubstation'
@@ -1306,6 +1341,26 @@ export const LOCATIONS: Record<LocationId, LocationConfig> = {
     allowsDeckClimb: true,
     jobPool: ['shambler', 'runner', 'brute'],
   },
+  graveyard: {
+    id: 'graveyard',
+    label: 'Graveyard',
+    shortCode: 'GRV',
+    tier: 'medium',
+    hasBeacon: false,
+    accentColor: 0x94a3b8,
+    minWave: 4,
+    jobPool: ['gravedigger'],
+  },
+  bank: {
+    id: 'bank',
+    label: 'City Bank',
+    shortCode: 'BNK',
+    tier: 'easy',
+    hasBeacon: false,
+    accentColor: 0xfbbf24,
+    minWave: 3,
+    jobPool: ['businessman'],
+  },
   wallTelecom: {
     id: 'wallTelecom',
     label: 'Telecom Wall',
@@ -1416,6 +1471,18 @@ export function generateStopForWave(
 
   const isSinglePlayer = playerCount === 1;
 
+  // Stop 30 is the Safe Zone (walled depot, dual traders, no combat)
+  if (isSafeZoneStop(wave)) {
+    return { left: null, right: null };
+  }
+
+  // Stop 31+ Endless City Boulevard: open flanks (no walls), dual special locations for chaotic combos
+  if (isCityBoulevardStop(wave)) {
+    const first = pickSpecial(['easy', 'medium', 'hard']);
+    const second = pickSpecial(['easy', 'medium', 'hard'], first);
+    return putOnRandomSide(first, second);
+  }
+
   if (wave <= 2) {
     // In single player, guarantee a protective wall even before special buildings start
     if (isSinglePlayer) {
@@ -1523,7 +1590,7 @@ export function canMountWeaponOnTurret(weaponId: WeaponId): boolean {
   return !cfg.isMelee && !cfg.usesInternalCylinder && Boolean(cfg.turret);
 }
 
-export type UpgradeId = 'repair' | 'playerHp' | 'lantern';
+export type UpgradeId = 'repair' | 'lantern';
 
 export interface UpgradeConfig {
   id: UpgradeId;
@@ -1543,15 +1610,6 @@ export const UPGRADES: Record<UpgradeId, UpgradeConfig> = {
     baseCost: 1,
     costMultiplier: 1.0,
     maxLevel: 999,
-    rarity: 'common',
-  },
-  playerHp: {
-    id: 'playerHp',
-    label: '+Armor Vest',
-    description: '+25 Max Player HP',
-    baseCost: 100,
-    costMultiplier: 1.5,
-    maxLevel: 6,
     rarity: 'common',
   },
   lantern: {
@@ -1605,8 +1663,39 @@ export const AMMO_BOX_CONFIG = {
 
 export const STARTING_CASH = 250; // Normal default; actual value comes from DIFFICULTIES[id].startingCash
 export const TOTAL_WAVES = 30;
+export const SAFE_ZONE_STOP = 30;
+export const SAFE_ZONE_BONUS_PER_PLAYER = 500;
+export const SHELTER_INTERVAL = 5;
+export const AUTO_DEPART_DELAY = 2.6;
 export const CITY_SAFE_ZONE_KM = 3.1;
 export const DISPLAY_KM_PER_WAVE = 0.1;
+
+export const MACHINE_CONFIG = {
+  standardPrice: 1000,
+  specialPrice: 1600,
+  grenadePrice: 1400,
+  burstSpend: 50,
+  standardRoundsPerDollar: 2,
+  specialRoundsPerDollar: 1,
+  grenadeCostPerUnit: 20,
+  ammoCrateCap: 1600,
+  grenadeCrateCap: 40,
+} as const;
+
+export function isSafeZoneStop(stopNum: number): boolean {
+  return stopNum === SAFE_ZONE_STOP;
+}
+
+export function isCityBoulevardStop(stopNum: number): boolean {
+  return stopNum > SAFE_ZONE_STOP;
+}
+
+export function isCityShelterStop(stopNum: number): boolean {
+  return (
+    stopNum > SAFE_ZONE_STOP &&
+    (stopNum - SAFE_ZONE_STOP) % SHELTER_INTERVAL === 0
+  );
+}
 
 export type StationStallItem =
   | { kind: 'weapon'; weaponId: WeaponId }
@@ -1636,14 +1725,14 @@ export const TRADER_THEMES: Record<
   }
 > = {
   weapons: {
-    label: 'ARMORY · WEAPONS & MODS',
+    label: 'ARMORY · WEAPONS, MODS & CLIPS',
     shortLabel: 'WEAPONS',
     accentHex: '#f97316',
     accentColor: 0xea580c,
     stripColor: 0xfdba74,
   },
   ammo: {
-    label: 'MUNITIONS · AMMO & CLIPS',
+    label: 'MUNITIONS · AMMO & GRENADES',
     shortLabel: 'AMMO',
     accentHex: '#84cc16',
     accentColor: 0x65a30d,
@@ -1673,12 +1762,24 @@ export const TRADER_CONFIG = {
   testOfferCount: 0, // 0 = use 4 + 2 * playerCount (6 in SP, 8/10/12 in 2/3/4P)
 } as const;
 
-export function getTraderOfferCount(playerCount?: 1 | 2 | 3 | 4): number {
+export function getTraderOfferCount(
+  playerCount?: 1 | 2 | 3 | 4,
+  traderType?: TraderType,
+): number {
+  if (traderType === 'train') {
+    return 6;
+  }
+  const p = playerCount ?? 1;
+  if (traderType === 'weapons') {
+    return Math.min(12, 8 + 2 * Math.max(0, p - 1));
+  }
   if (playerCount === undefined && TRADER_CONFIG.testOfferCount > 0) {
     return TRADER_CONFIG.testOfferCount;
   }
-  const p = playerCount ?? 1;
-  return TRADER_CONFIG.baseOfferCount + TRADER_CONFIG.offersPerPlayer * p;
+  return Math.min(
+    12,
+    TRADER_CONFIG.baseOfferCount + TRADER_CONFIG.offersPerPlayer * p,
+  );
 }
 
 export const BELT_CONFIG = {
@@ -1953,6 +2054,8 @@ export function pickZombieSpawnForWave(wave: number): ZombieSpawnEntry {
         'worker',
         'firefighter',
         'hazmat',
+        'gravedigger',
+        'businessman',
       ];
       return {
         type: jobPool[Math.floor(Math.random() * jobPool.length)],
@@ -1971,6 +2074,7 @@ export function buildWaveSpawnQueue(
   currentStop?: StopPair | null,
   nextStop?: StopPair | null,
 ): ZombieSpawnEntry[] {
+  if (isSafeZoneStop(wave)) return [];
   const count = getWaveZombieCount(wave);
   const giants: ZombieSpawnEntry[] = [];
   const rest: ZombieSpawnEntry[] = [];
@@ -2064,6 +2168,17 @@ export function buildWaveSpawnQueue(
     }
   }
 
-  // Slow giants first, then next-stop scouts mixed early, then the main wave
-  return giants.concat(nextScouts, rest);
+  // Mix next-stop scouts into the middle of the wave (35%–68%) so they aren't always first to appear
+  if (nextScouts.length > 0) {
+    for (let s = 0; s < nextScouts.length; s++) {
+      const frac = 0.35 + ((s + 0.5) / nextScouts.length) * 0.33 + (Math.random() - 0.5) * 0.08;
+      const idx = Math.max(
+        0,
+        Math.min(rest.length, Math.round(Math.max(0.28, Math.min(0.75, frac)) * rest.length)),
+      );
+      rest.splice(idx, 0, nextScouts[s]);
+    }
+  }
+
+  return giants.concat(rest);
 }

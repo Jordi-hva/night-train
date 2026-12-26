@@ -9,6 +9,7 @@ import {
   getBaselineZombieHp,
   getWaveSpeedScale,
   getZombieVariantMultipliers,
+  isWallLocation,
 } from './config';
 import { GameState, ZombieData, ZombieSide, addCashWithMultiplier } from './state';
 
@@ -40,6 +41,7 @@ export interface SpawnZombieOptions {
   isScout?: boolean;
   canClimbDeck?: boolean;
   scoutBiasSide?: -1 | 1 | 0;
+  spawnPos?: { x: number; z: number; y?: number };
 }
 
 export interface ZombieManager {
@@ -80,9 +82,14 @@ export interface ZombieManager {
     onToxicKill?: (zombie: ZombieData) => void,
     onToxicTick?: (zombie: ZombieData, damage: number) => void,
     onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
-    onMedicHeal?: (zombie: ZombieData) => void,
+    onMedicHeal?: (
+      zombie: ZombieData,
+      healed: Array<{ zombie: ZombieData; amount: number }>,
+    ) => void,
     onPlayerAttacked?: (damage: number, zombie: ZombieData) => void,
     onDeckSpikeHit?: (zombie: ZombieData) => void,
+    onGravediggerDig?: (zombie: ZombieData, digCount: number) => void,
+    onGravediggerSpawn?: (zombie: ZombieData) => void,
   ) => void;
   forceRemove: (state: GameState, zombieId: number) => void;
   setThermalMode: (enabled: boolean) => void;
@@ -114,8 +121,21 @@ const SHARED_GEO = {
   crossH: new THREE.BoxGeometry(0.34, 0.11, 0.05),
   healRing: new THREE.RingGeometry(0.55, 0.72, 20),
   hazTank: new THREE.BoxGeometry(0.36, 0.56, 0.22),
-  axeHandle: new THREE.BoxGeometry(0.06, 0.74, 0.06),
+  axeHandle: new THREE.BoxGeometry(0.06, 0.78, 0.06),
   axeBlade: new THREE.BoxGeometry(0.24, 0.16, 0.05),
+  axePick: new THREE.BoxGeometry(0.14, 0.05, 0.05),
+  fireBrim: new THREE.BoxGeometry(0.58, 0.06, 0.68),
+  fireShield: new THREE.BoxGeometry(0.16, 0.16, 0.04),
+  scbaTank: new THREE.BoxGeometry(0.16, 0.52, 0.16),
+  graveBrim: new THREE.BoxGeometry(0.76, 0.05, 0.76),
+  graveCrown: new THREE.BoxGeometry(0.42, 0.24, 0.42),
+  graveLantern: new THREE.BoxGeometry(0.12, 0.18, 0.12),
+  shovelHandle: new THREE.BoxGeometry(0.055, 1.05, 0.055),
+  shovelBlade: new THREE.BoxGeometry(0.24, 0.28, 0.045),
+  suitShirt: new THREE.BoxGeometry(0.2, 0.4, 0.05),
+  suitTie: new THREE.BoxGeometry(0.065, 0.36, 0.055),
+  briefcase: new THREE.BoxGeometry(0.12, 0.34, 0.44),
+  briefcaseHandle: new THREE.BoxGeometry(0.05, 0.08, 0.16),
   headband: new THREE.BoxGeometry(0.5, 0.09, 0.5),
 };
 
@@ -181,13 +201,22 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
   const redCrossMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
   const hazTankMat = makeZombieMat(0x84cc16);
   const hazVisorMat = new THREE.MeshBasicMaterial({ color: 0xa3e635 });
-  const fireStripeMat = makeZombieMat(0xfbbf24);
-  const fireAxeBladeMat = makeZombieMat(0xef4444);
+  const fireStripeMat = makeZombieMat(0xfacc15);
+  const fireHelmetMat = makeZombieMat(0xdc2626);
+  const fireAxeWoodMat = makeZombieMat(0x78350f);
+  const fireAxeSteelMat = makeZombieMat(0xcbd5e1);
+  const scbaMat = makeZombieMat(0xeab308);
+  const graveHatMat = makeZombieMat(0x292524);
+  const graveLanternMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const shovelBladeMat = makeZombieMat(0x94a3b8);
+  const suitShirtMat = makeZombieMat(0xf8fafc);
+  const suitTieMat = makeZombieMat(0xdc2626);
+  const briefcaseMat = makeZombieMat(0x713f12);
   const gymBandMat = makeZombieMat(0xf43f5e);
   const healRingMat = new THREE.MeshBasicMaterial({
     color: 0x4ade80,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.85,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -419,24 +448,106 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       visor.userData = { zombieId: data.id, isHead: true };
       headMesh.add(visor);
     } else if (data.type === 'firefighter') {
-      const stripe = new THREE.Mesh(SHARED_GEO.helmetRim, fireStripeMat);
-      stripe.scale.set(1.06, 1.1, 0.68);
-      stripe.position.set(0, 0.86, 0);
-      stripe.userData = { zombieId: data.id, isHead: false };
-      bodyGroup.add(stripe);
-      const helm = new THREE.Mesh(SHARED_GEO.helmet, shieldMat);
-      helm.position.set(0, 0.22, 0);
+      // High-visibility lime-yellow reflective turnout stripes on chest & hem
+      const stripeTop = new THREE.Mesh(SHARED_GEO.helmetRim, fireStripeMat);
+      stripeTop.scale.set(1.06, 1.15, 0.68);
+      stripeTop.position.set(0, 1.12, 0);
+      stripeTop.userData = { zombieId: data.id, isHead: false };
+      const stripeLow = new THREE.Mesh(SHARED_GEO.helmetRim, fireStripeMat);
+      stripeLow.scale.set(1.06, 1.15, 0.68);
+      stripeLow.position.set(0, 0.78, 0);
+      stripeLow.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(stripeTop, stripeLow);
+
+      // Dual yellow SCBA oxygen cylinders on back
+      for (const sx of [-0.12, 0.12]) {
+        const tank = new THREE.Mesh(SHARED_GEO.scbaTank, scbaMat);
+        tank.position.set(sx, 1.04, -0.24);
+        tank.userData = { zombieId: data.id, isHead: false };
+        bodyGroup.add(tank);
+      }
+
+      // Classic red firefighter helmet with flared rear neck brim & yellow front shield
+      const helm = new THREE.Mesh(SHARED_GEO.helmet, fireHelmetMat);
+      helm.position.set(0, 0.24, 0);
       helm.userData = { zombieId: data.id, isHead: true };
-      headMesh.add(helm);
-      // Glowing-red fire-axe on right arm (2.5x armor/spike damage!)
-      const axeHandle = new THREE.Mesh(SHARED_GEO.axeHandle, soldierVestMat);
-      axeHandle.position.set(0.39, 1.24, 0.56);
-      axeHandle.rotation.x = -0.35;
+      const brim = new THREE.Mesh(SHARED_GEO.fireBrim, fireHelmetMat);
+      brim.position.set(0, 0.12, -0.09);
+      brim.rotation.x = 0.08;
+      brim.userData = { zombieId: data.id, isHead: true };
+      const badge = new THREE.Mesh(SHARED_GEO.fireShield, goldBadgeMat);
+      badge.position.set(0, 0.24, 0.26);
+      badge.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(helm, brim, badge);
+
+      // Steel fire-axe with wooden hickory handle attached to rightArm so it swings with chops
+      const axeGroup = new THREE.Group();
+      axeGroup.position.set(0, -0.26, 0);
+      axeGroup.rotation.x = Math.PI * 0.5;
+      const axeHandle = new THREE.Mesh(SHARED_GEO.axeHandle, fireAxeWoodMat);
+      axeHandle.position.set(0, 0.22, 0);
       axeHandle.userData = { zombieId: data.id, isHead: false };
-      const axeBlade = new THREE.Mesh(SHARED_GEO.axeBlade, fireAxeBladeMat);
-      axeBlade.position.set(0.39, 1.54, 0.64);
+      const axeBlade = new THREE.Mesh(SHARED_GEO.axeBlade, fireAxeSteelMat);
+      axeBlade.position.set(0, 0.56, 0.11);
+      axeBlade.rotation.y = Math.PI / 2;
       axeBlade.userData = { zombieId: data.id, isHead: false };
-      bodyGroup.add(axeHandle, axeBlade);
+      const axePick = new THREE.Mesh(SHARED_GEO.axePick, fireAxeSteelMat);
+      axePick.position.set(0, 0.57, -0.08);
+      axePick.rotation.y = Math.PI / 2;
+      axePick.userData = { zombieId: data.id, isHead: false };
+      axeGroup.add(axeHandle, axeBlade, axePick);
+      rightArm.add(axeGroup);
+    } else if (data.type === 'gravedigger') {
+      // Wide-brimmed dark cemetery hat
+      const brim = new THREE.Mesh(SHARED_GEO.graveBrim, graveHatMat);
+      brim.position.set(0, 0.19, 0);
+      brim.userData = { zombieId: data.id, isHead: true };
+      const crown = new THREE.Mesh(SHARED_GEO.graveCrown, graveHatMat);
+      crown.position.set(0, 0.33, 0);
+      crown.userData = { zombieId: data.id, isHead: true };
+      headMesh.add(brim, crown);
+
+      // Small glowing amber belt lantern on left hip (emissive only, zero dynamic light)
+      const lantern = new THREE.Mesh(SHARED_GEO.graveLantern, graveLanternMat);
+      lantern.position.set(-0.33, 0.72, 0.12);
+      lantern.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(lantern);
+
+      // Long-handled digging shovel attached to rightArm so it scoops during dig animations
+      const shovelGroup = new THREE.Group();
+      shovelGroup.position.set(0, -0.26, 0);
+      shovelGroup.rotation.x = Math.PI * 0.45;
+      const shaft = new THREE.Mesh(SHARED_GEO.shovelHandle, fireAxeWoodMat);
+      shaft.position.set(0, 0.1, 0);
+      shaft.userData = { zombieId: data.id, isHead: false };
+      const spade = new THREE.Mesh(SHARED_GEO.shovelBlade, shovelBladeMat);
+      spade.position.set(0, -0.45, 0.03);
+      spade.rotation.x = 0.22;
+      spade.userData = { zombieId: data.id, isHead: false };
+      shovelGroup.add(shaft, spade);
+      rightArm.add(shovelGroup);
+    } else if (data.type === 'businessman') {
+      // Crisp white shirt front + red tie over dark suit jacket
+      const shirt = new THREE.Mesh(SHARED_GEO.suitShirt, suitShirtMat);
+      shirt.position.set(0, 1.1, 0.17);
+      shirt.userData = { zombieId: data.id, isHead: false };
+      const tie = new THREE.Mesh(SHARED_GEO.suitTie, suitTieMat);
+      tie.position.set(0, 1.04, 0.185);
+      tie.userData = { zombieId: data.id, isHead: false };
+      bodyGroup.add(shirt, tie);
+
+      // Brown leather briefcase dangling from right hand
+      const caseGroup = new THREE.Group();
+      caseGroup.position.set(0.04, -0.34, 0);
+      caseGroup.rotation.x = Math.PI * 0.44;
+      const caseBody = new THREE.Mesh(SHARED_GEO.briefcase, briefcaseMat);
+      caseBody.position.set(0, -0.18, 0);
+      caseBody.userData = { zombieId: data.id, isHead: false };
+      const caseHandle = new THREE.Mesh(SHARED_GEO.briefcaseHandle, graveHatMat);
+      caseHandle.position.set(0, 0.02, 0);
+      caseHandle.userData = { zombieId: data.id, isHead: false };
+      caseGroup.add(caseBody, caseHandle);
+      rightArm.add(caseGroup);
     } else if (data.type === 'gymRunner' || data.type === 'gymBrute') {
       const band = new THREE.Mesh(SHARED_GEO.headband, gymBandMat);
       band.position.set(0, 0.14, 0);
@@ -496,44 +607,72 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       }
 
       let x = 0;
+      let y = 0;
       let z = 0;
       let targetX = 0;
       let targetZ = 0;
-      const dist =
-        CART_CONFIG.spawnDistMin +
-        Math.random() * (CART_CONFIG.spawnDistMax - CART_CONFIG.spawnDistMin);
 
-      if (side === 'front') {
-        const bias = options?.scoutBiasSide ?? 0;
-        const angle = bias !== 0 ? bias * (0.28 + Math.random() * 0.35) : (Math.random() - 0.5) * 0.85;
-        x = Math.sin(angle) * dist;
-        z = -Math.cos(angle) * dist;
-        targetX = (Math.random() - 0.5) * 0.72;
-        targetZ = CART_CONFIG.zombieStopFrontZ;
+      if (options?.spawnPos) {
+        x = options.spawnPos.x;
+        z = options.spawnPos.z;
+        y = options.spawnPos.y ?? 0;
+        if (side === 'front') {
+          targetX = (Math.random() - 0.5) * 0.72;
+          targetZ = CART_CONFIG.zombieStopFrontZ;
+        } else {
+          targetX =
+            side === 'left' ? -CART_CONFIG.zombieStopX : CART_CONFIG.zombieStopX;
+          targetZ = (Math.random() - 0.5) * (CART_CONFIG.length - 0.75);
+        }
       } else {
-        // Spawn deep behind the fog across varied approach angles (±42 deg off side axis)
-        const angle = (Math.random() - 0.5) * 1.46;
-        x = (side === 'left' ? -1 : 1) * Math.cos(angle) * dist;
-        z = Math.sin(angle) * dist;
-        targetX =
-          side === 'left' ? -CART_CONFIG.zombieStopX : CART_CONFIG.zombieStopX;
-        targetZ = (Math.random() - 0.5) * (CART_CONFIG.length - 0.75);
-      }
+        const dist =
+          CART_CONFIG.spawnDistMin +
+          Math.random() * (CART_CONFIG.spawnDistMax - CART_CONFIG.spawnDistMin);
 
-      // Ensure zombie never spawns overlapping a tree, shrub, or car wreck
-      if (state.obstacles.length > 0) {
-        const zRad = 0.5 * cfg.scale;
-        for (let k = 0; k < state.obstacles.length; k++) {
-          const o = state.obstacles[k];
-          const ox = x - o.x;
-          const oz = z - o.z;
-          const minD = o.radius + zRad + 0.35;
-          const od = Math.hypot(ox, oz);
-          if (od < minD) {
-            const nx = od > 0.01 ? ox / od : 1;
-            const nz = od > 0.01 ? oz / od : 0;
-            x = o.x + nx * minD;
-            z = o.z + nz * minD;
+        if (side === 'front') {
+          const bias = options?.scoutBiasSide ?? 0;
+          const currStop = state.stops[0];
+          const wallLeft = Boolean(currStop && isWallLocation(currStop.left));
+          const wallRight = Boolean(currStop && isWallLocation(currStop.right));
+          let angle =
+            bias !== 0
+              ? bias * (0.28 + Math.random() * 0.35)
+              : (Math.random() - 0.5) * 0.85;
+          // Keep front zombies away from the corner of a walled flank so they don't sneak around it
+          if (wallLeft && !wallRight) {
+            angle = -0.06 + Math.random() * 0.48;
+          } else if (wallRight && !wallLeft) {
+            angle = 0.06 - Math.random() * 0.48;
+          }
+          x = Math.sin(angle) * dist;
+          z = -Math.cos(angle) * dist;
+          targetX = (Math.random() - 0.5) * 0.72;
+          targetZ = CART_CONFIG.zombieStopFrontZ;
+        } else {
+          // Spawn deep behind the fog across varied approach angles (±42 deg off side axis)
+          const angle = (Math.random() - 0.5) * 1.46;
+          x = (side === 'left' ? -1 : 1) * Math.cos(angle) * dist;
+          z = Math.sin(angle) * dist;
+          targetX =
+            side === 'left' ? -CART_CONFIG.zombieStopX : CART_CONFIG.zombieStopX;
+          targetZ = (Math.random() - 0.5) * (CART_CONFIG.length - 0.75);
+        }
+
+        // Ensure zombie never spawns overlapping a tree, shrub, or car wreck
+        if (state.obstacles.length > 0) {
+          const zRad = 0.5 * cfg.scale;
+          for (let k = 0; k < state.obstacles.length; k++) {
+            const o = state.obstacles[k];
+            const ox = x - o.x;
+            const oz = z - o.z;
+            const minD = o.radius + zRad + 0.35;
+            const od = Math.hypot(ox, oz);
+            if (od < minD) {
+              const nx = od > 0.01 ? ox / od : 1;
+              const nz = od > 0.01 ? oz / od : 0;
+              x = o.x + nx * minD;
+              z = o.z + nz * minD;
+            }
           }
         }
       }
@@ -561,13 +700,14 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         type: typeId,
         sizeVariant: sizeVariant === 'normal' ? undefined : sizeVariant,
         x,
-        y: 0,
+        y,
         z,
         targetX,
         targetZ,
         side,
         hp,
         maxHp: hp,
+        spawnHp: hp,
         speed,
         damage: Math.round(cfg.damage * variantMult.damage),
         attackCooldown: cfg.attackCooldown,
@@ -589,8 +729,13 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         muzzleFlashTimer: 0,
         helmetHp: cfg.hasHelmet ? 1 : 0,
         hasShield: Boolean(cfg.hasShield),
-        healTimer: cfg.isMedic ? 3.2 : undefined,
+        healTimer: cfg.isMedic ? 2.8 : undefined,
         healFlashTimer: 0,
+        healJumpTimer: 0,
+        digTargetDist: cfg.isGravedigger ? 10 + Math.random() * 15 : undefined,
+        digCount: cfg.isGravedigger ? 0 : undefined,
+        digTimer: cfg.isGravedigger ? 0 : undefined,
+        hasDug: cfg.isGravedigger ? false : undefined,
         canClimbDeck: Boolean(options?.canClimbDeck),
         onDeck: false,
         deckSpikeHits: 0,
@@ -662,7 +807,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         z.hp = 0;
         z.state = 'dying';
         z.deathTimer = 0.22;
-        const cashEarned = z.maxHp;
+        const cashEarned = Math.round(z.maxHp * (cfg.cashMultiplier ?? 1));
         if (awardCash) {
           addCashWithMultiplier(state, cashEarned);
         }
@@ -740,9 +885,14 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       onToxicKill?: (zombie: ZombieData) => void,
       onToxicTick?: (zombie: ZombieData, damage: number) => void,
       onRangedShot?: (zombie: ZombieData, muzzleWorldPos: THREE.Vector3) => void,
-      onMedicHeal?: (zombie: ZombieData) => void,
+      onMedicHeal?: (
+        zombie: ZombieData,
+        healed: Array<{ zombie: ZombieData; amount: number }>,
+      ) => void,
       onPlayerAttacked?: (damage: number, zombie: ZombieData) => void,
       onDeckSpikeHit?: (zombie: ZombieData) => void,
+      onGravediggerDig?: (zombie: ZombieData, digCount: number) => void,
+      onGravediggerSpawn?: (zombie: ZombieData) => void,
     ) {
       // Animate pooled flying hardhats
       for (const h of flyingHelmets) {
@@ -809,7 +959,10 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 z.hp = 0;
                 z.state = 'dying';
                 z.deathTimer = 0.22;
-                addCashWithMultiplier(state, z.maxHp);
+                addCashWithMultiplier(
+                  state,
+                  Math.round(z.maxHp * (ZOMBIE_TYPES[z.type].cashMultiplier ?? 1)),
+                );
                 state.kills += 1;
                 rig.headMesh.traverse((obj) => {
                   obj.userData.zombieId = -1;
@@ -914,32 +1067,43 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
 
         const speedMult = isFrozen ? AMMO_EFFECTS.giantFreezeSpeedMult : 1.0;
 
-        // Medic zombie periodic green heal pulse to nearby allies
+        // Medic zombie periodic green heal/buff wave (7m radius, +5HP, overheal capped at 2x spawnHp)
+        let medicJumpOffset = 0;
         if (z.healTimer !== undefined) {
           z.healTimer -= dt;
           if (z.healTimer <= 0) {
-            z.healTimer = 4.5;
-            let healedAny = false;
+            z.healTimer = 4.6;
+            const healedAllies: Array<{ zombie: ZombieData; amount: number }> = [];
             for (let m = 0; m < state.zombies.length; m++) {
               const ally = state.zombies[m];
               if (ally.id === z.id || ally.state === 'dying') continue;
-              if (ally.hp >= ally.maxHp) continue;
-              if (Math.hypot(ally.x - z.x, ally.z - z.z) <= 5.5) {
-                ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(ally.maxHp * 0.28));
-                healedAny = true;
+              const capHp = (ally.spawnHp ?? ally.maxHp) * 2;
+              if (ally.hp >= capHp) continue;
+              if (Math.hypot(ally.x - z.x, ally.z - z.z) <= 7.0) {
+                const gained = Math.min(5, capHp - ally.hp);
+                ally.hp += gained;
+                healedAllies.push({ zombie: ally, amount: gained });
               }
             }
-            if (healedAny) {
-              z.healFlashTimer = 0.7;
-              onMedicHeal?.(z);
+            if (healedAllies.length > 0) {
+              z.healFlashTimer = 0.85;
+              z.healJumpTimer = 0.65;
+              onMedicHeal?.(z, healedAllies);
             }
+          }
+          if ((z.healJumpTimer ?? 0) > 0) {
+            z.healJumpTimer = Math.max(0, (z.healJumpTimer ?? 0) - dt);
+            const jp = 1 - (z.healJumpTimer ?? 0) / 0.65;
+            medicJumpOffset = Math.sin(jp * Math.PI) * 0.72;
           }
           if (rig.healRing) {
             if ((z.healFlashTimer ?? 0) > 0) {
               z.healFlashTimer = Math.max(0, (z.healFlashTimer ?? 0) - dt);
-              const p = 1 - (z.healFlashTimer ?? 0) / 0.7;
+              const p = 1 - (z.healFlashTimer ?? 0) / 0.85;
               rig.healRing.visible = true;
-              rig.healRing.scale.setScalar(1 + p * 6.5);
+              rig.healRing.position.y = 0.1 - medicJumpOffset;
+              // RingGeometry outer radius is 0.72 -> scale 9.7 reaches ~7.0m!
+              rig.healRing.scale.setScalar(1 + p * 8.7);
             } else {
               rig.healRing.visible = false;
             }
@@ -982,6 +1146,40 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           const dx = z.targetX - z.x;
           const dz = z.targetZ - z.z;
           const dist = Math.hypot(dx, dz);
+
+          // Gravedigger stops at 10–25m away, digs 3 times, and raises a zombie beside them
+          if (z.digTargetDist !== undefined && !z.hasDug) {
+            const cartDist = Math.hypot(z.x, z.z);
+            if (cartDist <= z.digTargetDist) {
+              rig.root.rotation.y = Math.atan2(dx, dz);
+              z.digTimer = (z.digTimer ?? 0) + dt;
+              const digCycle = z.digTimer / 0.88;
+              const swing = Math.sin(digCycle * Math.PI);
+              z.y = THREE.MathUtils.damp(z.y, 0, 10, dt);
+              rig.root.position.set(z.x, z.y + medicJumpOffset, z.z);
+              rig.root.rotation.z = 0;
+              rig.bodyGroup.rotation.x = swing * 0.28;
+              rig.leftLeg.rotation.x = 0.14;
+              rig.rightLeg.rotation.x = -0.14;
+              rig.leftArm.rotation.x = -Math.PI * 0.3 + swing * 0.45;
+              rig.rightArm.rotation.x = -Math.PI * 0.2 + swing * 0.65;
+              if (z.digTimer >= 0.88) {
+                z.digTimer = 0;
+                z.digCount = (z.digCount ?? 0) + 1;
+                onGravediggerDig?.(z, z.digCount);
+                if (z.digCount >= 3) {
+                  z.hasDug = true;
+                  rig.bodyGroup.rotation.x = 0;
+                  onGravediggerSpawn?.(z);
+                }
+              }
+              continue;
+            }
+          }
+          if (rig.bodyGroup.rotation.x !== 0) {
+            rig.bodyGroup.rotation.x = 0;
+          }
+
           const effectiveSpeed = z.speed * speedMult;
           const step = effectiveSpeed * dt;
           z.walkPhase += dt * effectiveSpeed * 4.4;
@@ -1122,12 +1320,17 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
 
           const bob = Math.abs(Math.sin(z.walkPhase));
           const sway = Math.sin(z.walkPhase);
-          rig.root.position.set(z.x, z.y + bob * 0.07, z.z);
+          rig.root.position.set(z.x, z.y + medicJumpOffset + bob * 0.07, z.z);
           rig.root.rotation.z = sway * 0.09;
           rig.leftLeg.rotation.x = sway * 0.48;
           rig.rightLeg.rotation.x = -sway * 0.48;
-          rig.leftArm.rotation.x = -Math.PI * 0.44 + sway * 0.14;
-          rig.rightArm.rotation.x = -Math.PI * 0.44 - sway * 0.14;
+          if (medicJumpOffset > 0.02) {
+            rig.leftArm.rotation.x = -Math.PI * 0.88;
+            rig.rightArm.rotation.x = -Math.PI * 0.88;
+          } else {
+            rig.leftArm.rotation.x = -Math.PI * 0.44 + sway * 0.14;
+            rig.rightArm.rotation.x = -Math.PI * 0.44 - sway * 0.14;
+          }
         } else if (z.state === 'attacking') {
           if (z.stopDist > 0) {
             // Ranged Police / Soldier firing toward the cart and players
@@ -1200,14 +1403,19 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             const dirZ = z.side === 'front' ? 1 : 0;
             rig.root.position.set(
               z.x + dirX * lungeOffset,
-              z.y,
+              z.y + medicJumpOffset,
               z.z + dirZ * lungeOffset,
             );
             rig.root.rotation.z = 0;
             rig.leftLeg.rotation.x = 0;
             rig.rightLeg.rotation.x = 0;
-            rig.leftArm.rotation.x = -Math.PI * 0.44 - armSwing;
-            rig.rightArm.rotation.x = -Math.PI * 0.44 - armSwing;
+            if (medicJumpOffset > 0.02) {
+              rig.leftArm.rotation.x = -Math.PI * 0.88;
+              rig.rightArm.rotation.x = -Math.PI * 0.88;
+            } else {
+              rig.leftArm.rotation.x = -Math.PI * 0.44 - armSwing;
+              rig.rightArm.rotation.x = -Math.PI * 0.44 - armSwing;
+            }
           }
         }
       }
@@ -1289,6 +1497,19 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       SHARED_GEO.hazTank.dispose();
       SHARED_GEO.axeHandle.dispose();
       SHARED_GEO.axeBlade.dispose();
+      SHARED_GEO.axePick.dispose();
+      SHARED_GEO.fireBrim.dispose();
+      SHARED_GEO.fireShield.dispose();
+      SHARED_GEO.scbaTank.dispose();
+      SHARED_GEO.graveBrim.dispose();
+      SHARED_GEO.graveCrown.dispose();
+      SHARED_GEO.graveLantern.dispose();
+      SHARED_GEO.shovelHandle.dispose();
+      SHARED_GEO.shovelBlade.dispose();
+      SHARED_GEO.suitShirt.dispose();
+      SHARED_GEO.suitTie.dispose();
+      SHARED_GEO.briefcase.dispose();
+      SHARED_GEO.briefcaseHandle.dispose();
       SHARED_GEO.headband.dispose();
       for (const h of flyingHelmets) scene.remove(h.mesh);
       eyeMat.dispose();
@@ -1309,7 +1530,16 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       hazTankMat.dispose();
       hazVisorMat.dispose();
       fireStripeMat.dispose();
-      fireAxeBladeMat.dispose();
+      fireHelmetMat.dispose();
+      fireAxeWoodMat.dispose();
+      fireAxeSteelMat.dispose();
+      scbaMat.dispose();
+      graveHatMat.dispose();
+      graveLanternMat.dispose();
+      shovelBladeMat.dispose();
+      suitShirtMat.dispose();
+      suitTieMat.dispose();
+      briefcaseMat.dispose();
       gymBandMat.dispose();
       healRingMat.dispose();
     },

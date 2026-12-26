@@ -22,8 +22,12 @@ import {
   getAmmoCrateCap,
   getStopSummaryText,
   getThrowableCrateCap,
+  isCityBoulevardStop,
+  isCityShelterStop,
+  isSafeZoneStop,
   LocationId,
 } from './config';
+import { createEndgameWorld, EndgameInteractAction } from './endgameWorld';
 import { createLocationManager } from './locations';
 import {
   CartDefenseSide,
@@ -64,7 +68,8 @@ export type WorldInteractAction =
   | 'remover:gun'
   | `remover:pad:${number}`
   | 'crushScrap'
-  | 'restart';
+  | 'restart'
+  | EndgameInteractAction;
 
 interface ScrollEntry {
   x: number;
@@ -144,6 +149,7 @@ export interface WorldController {
   resetTruck: () => void;
   isShopInteractive: () => boolean;
   resetStation: (state: GameState) => void;
+  hideStation: () => void;
   refreshStationStalls: (state: GameState) => void;
   triggerStationError: (stallIdx: number, itemIdx: number) => void;
   getStationInteractables: () => THREE.Object3D[];
@@ -152,6 +158,9 @@ export interface WorldController {
   setHoveredInteractable: (obj: THREE.Object3D | null) => void;
   getInteractPrompt: (obj: THREE.Object3D | null, state: GameState) => string | null;
   refreshShopBoard: (state: GameState) => void;
+  refreshSafeZoneBoards: (state: GameState) => void;
+  triggerSafeZoneError: (side: 'left' | 'right', idx: number) => void;
+  triggerMachineFlash: (id: GameState['ownedAmmoMachines'][number] | 'grenade') => void;
   syncObstacles: (state: GameState) => void;
   getTruckEngineLevel: () => number;
   setThermalMode: (enabled: boolean) => void;
@@ -1515,16 +1524,16 @@ export function createWorld(scene: THREE.Scene): WorldController {
   }
 
   // Pooled 3D lightning bolt segments (added to scene root so targets use exact world coords)
-  const MAX_TESLA_BOLTS = 14;
-  const BOLT_SEGS = 4;
+  const MAX_TESLA_BOLTS = 18;
+  const BOLT_SEGS = 6;
   const boltMat = trackDisposable(
     new THREE.MeshBasicMaterial({
-      color: 0xa5f3fc,
+      color: 0xe0f2fe,
       transparent: true,
-      opacity: 0.96,
+      opacity: 0.98,
     }),
   );
-  const boltSegGeo = trackDisposable(new THREE.BoxGeometry(0.065, 0.065, 1));
+  const boltSegGeo = trackDisposable(new THREE.BoxGeometry(0.095, 0.095, 1));
   const boltMeshes: THREE.Mesh[] = [];
   for (let i = 0; i < MAX_TESLA_BOLTS * BOLT_SEGS; i++) {
     const m = new THREE.Mesh(boltSegGeo, boltMat);
@@ -1533,12 +1542,19 @@ export function createWorld(scene: THREE.Scene): WorldController {
     boltMeshes.push(m);
   }
   let teslaArcTimer = 0;
+  let teslaBoltTickAccum = 0;
+  let teslaBoltSeed = 1;
   const teslaArcTargets: THREE.Vector3[] = [];
   const _tStart = new THREE.Vector3();
+  const _tEnd = new THREE.Vector3();
   const _tA = new THREE.Vector3();
   const _tB = new THREE.Vector3();
   const _tMid = new THREE.Vector3();
   const _tDir = new THREE.Vector3();
+  const boltRand = (n: number): number => {
+    const s = Math.sin(n * 12.9898 + teslaBoltSeed * 78.233) * 43758.5453;
+    return s - Math.floor(s) - 0.5;
+  };
 
   // --- Artillery Cart (open see-through mortar platform) ---
   const artilleryCartGroup = new THREE.Group();
@@ -2777,6 +2793,22 @@ export function createWorld(scene: THREE.Scene): WorldController {
       drawMiniBadge(486, 18, 'ARTILLERY', aStyle.text, aStyle.border, aStyle.bg, aStyle.fg);
     }
 
+    // Shared Team Balance readout centered cleanly on the front dashboard above the cart prow
+    dashCtx.fillStyle = '#052e16';
+    dashCtx.fillRect(212, 18, 216, 44);
+    dashCtx.strokeStyle = '#34d399';
+    dashCtx.lineWidth = 3;
+    dashCtx.strokeRect(212, 18, 216, 44);
+    dashCtx.textAlign = 'center';
+    dashCtx.textBaseline = 'middle';
+    dashCtx.fillStyle = '#6ee7b7';
+    dashCtx.font = 'bold 13px monospace';
+    dashCtx.fillText(`STOP ${state.wave}`, 260, 40);
+    dashCtx.fillStyle = '#f8fafc';
+    dashCtx.font = 'bold 24px monospace';
+    dashCtx.fillText(`$${state.cash}`, 362, 40);
+    dashCtx.textBaseline = 'alphabetic';
+
     // Optional Rail Map: subway-style vertical line with vector symbols for the next 3 stops
     if (state.hasRailMap && state.stops.length > 0) {
       const mapX = 20;
@@ -2784,8 +2816,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
       const mapW = 136;
       const mapH = 152;
       const lineX = mapX + mapW / 2;
-      const trainY = mapY + mapH - 18;
-      const stepPx = 36;
+      const trainY = mapY + mapH - 22;
+      const stepPx = 31;
       const driveT =
         state.phase === 'driving'
           ? Math.min(1, Math.max(0, state.driveDistanceTraveled / CART_CONFIG.driveDistanceM))
@@ -2906,43 +2938,78 @@ export function createWorld(scene: THREE.Scene): WorldController {
           dashCtx.fillRect(4, -1, 2, 8);
           dashCtx.fillStyle = '#e7e5e4';
           dashCtx.fillRect(-9, 6, 18, 2.5);
-        } else if (locId === 'wallTelecom') {
-          dashCtx.fillStyle = '#64748b';
-          dashCtx.fillRect(-3, -2, 6, 10);
-          dashCtx.fillStyle = '#ef4444';
+        } else if (locId === 'graveyard') {
+          dashCtx.fillStyle = '#94a3b8';
           dashCtx.beginPath();
-          dashCtx.arc(0, -6, 2.6, 0, Math.PI * 2);
-          dashCtx.fill();
-          dashCtx.strokeStyle = '#ef4444';
-          dashCtx.lineWidth = 1.4;
-          dashCtx.beginPath();
-          dashCtx.arc(0, -6, 5.2, -0.7, 0.7);
-          dashCtx.stroke();
-          dashCtx.beginPath();
-          dashCtx.arc(0, -6, 5.2, Math.PI - 0.7, Math.PI + 0.7);
-          dashCtx.stroke();
-        } else if (locId === 'wallSubstation') {
-          dashCtx.fillStyle = '#64748b';
-          dashCtx.fillRect(-8, -7, 16, 14);
-          dashCtx.fillStyle = '#f59e0b';
-          dashCtx.beginPath();
-          dashCtx.moveTo(1, -6);
-          dashCtx.lineTo(-4, 1);
-          dashCtx.lineTo(0, 1);
-          dashCtx.lineTo(-1, 6);
-          dashCtx.lineTo(4, -1);
-          dashCtx.lineTo(0, -1);
+          dashCtx.arc(0, -1.5, 6.5, Math.PI, 0);
+          dashCtx.lineTo(6.5, 6);
+          dashCtx.lineTo(-6.5, 6);
           dashCtx.closePath();
           dashCtx.fill();
-        } else if (locId === 'wallWater') {
-          dashCtx.fillStyle = '#64748b';
-          dashCtx.fillRect(-7, 2, 14, 6);
-          dashCtx.fillStyle = '#38bdf8';
+          dashCtx.fillStyle = '#334155';
+          dashCtx.fillRect(-1, -5, 2, 7.5);
+          dashCtx.fillRect(-3.5, -2.8, 7, 2);
+          dashCtx.fillStyle = '#15803d';
+          dashCtx.fillRect(-8, 5.5, 16, 3);
+        } else if (locId === 'bank') {
+          dashCtx.fillStyle = '#fbbf24';
           dashCtx.beginPath();
-          dashCtx.moveTo(0, -8);
-          dashCtx.quadraticCurveTo(6, -1, 0, 2.5);
-          dashCtx.quadraticCurveTo(-6, -1, 0, -8);
+          dashCtx.arc(0, 0, 8, 0, Math.PI * 2);
           dashCtx.fill();
+          dashCtx.strokeStyle = '#92400e';
+          dashCtx.lineWidth = 1.6;
+          dashCtx.stroke();
+          dashCtx.fillStyle = '#451a03';
+          dashCtx.font = 'bold 12px monospace';
+          dashCtx.textAlign = 'center';
+          dashCtx.textBaseline = 'middle';
+          dashCtx.fillText('$', 0, 0.5);
+        } else if (
+          locId === 'wallTelecom' ||
+          locId === 'wallSubstation' ||
+          locId === 'wallWater'
+        ) {
+          // Shared 4-sided perimeter wall box so players immediately recognize a blocked flank
+          dashCtx.fillStyle = '#0f172a';
+          dashCtx.fillRect(-9, -8, 18, 16);
+          dashCtx.strokeStyle = '#94a3b8';
+          dashCtx.lineWidth = 3;
+          dashCtx.strokeRect(-8, -7, 16, 14);
+          if (locId === 'wallTelecom') {
+            // Tiny red wifi dot + waves
+            dashCtx.fillStyle = '#ef4444';
+            dashCtx.beginPath();
+            dashCtx.arc(0, 2.5, 1.5, 0, Math.PI * 2);
+            dashCtx.fill();
+            dashCtx.strokeStyle = '#ef4444';
+            dashCtx.lineWidth = 1.2;
+            dashCtx.beginPath();
+            dashCtx.arc(0, 2.5, 4, -Math.PI * 0.78, -Math.PI * 0.22);
+            dashCtx.stroke();
+            dashCtx.beginPath();
+            dashCtx.arc(0, 2.5, 6.4, -Math.PI * 0.78, -Math.PI * 0.22);
+            dashCtx.stroke();
+          } else if (locId === 'wallSubstation') {
+            // Tiny amber power bolt
+            dashCtx.fillStyle = '#f59e0b';
+            dashCtx.beginPath();
+            dashCtx.moveTo(0.8, -4.2);
+            dashCtx.lineTo(-2.6, 0.5);
+            dashCtx.lineTo(0, 0.5);
+            dashCtx.lineTo(-0.8, 4.2);
+            dashCtx.lineTo(2.6, -0.5);
+            dashCtx.lineTo(0, -0.5);
+            dashCtx.closePath();
+            dashCtx.fill();
+          } else {
+            // Tiny blue water droplet
+            dashCtx.fillStyle = '#38bdf8';
+            dashCtx.beginPath();
+            dashCtx.moveTo(0, -4.2);
+            dashCtx.quadraticCurveTo(3.8, 0.5, 0, 3.8);
+            dashCtx.quadraticCurveTo(-3.8, 0.5, 0, -4.2);
+            dashCtx.fill();
+          }
         }
         dashCtx.restore();
       };
@@ -2961,17 +3028,36 @@ export function createWorld(scene: THREE.Scene): WorldController {
       dashCtx.lineTo(lineX, trainY);
       dashCtx.stroke();
 
-      // Render stops +1, +2, +3 (and +0 fading down while driving)
-      for (let i = 1; i <= 3; i++) {
+      // Render current stop (0) + next 3 stops (+1, +2, +3), sliding smoothly while driving
+      for (let i = 0; i <= 3; i++) {
         const st = state.stops[i];
         if (!st) continue;
         const y = trainY - i * stepPx + driveT * stepPx;
-        if (y < mapY + 12 || y > trainY + 14) continue;
+        if (y < mapY + 12 || y > mapY + mapH + 14) continue;
+        const isCurrent = i === 0;
         const isNext = i === 1;
 
+        dashCtx.save();
+        if (isCurrent && driveT > 0) {
+          dashCtx.globalAlpha = Math.max(0, 1 - driveT * 1.4);
+        }
+
+        if (isCurrent) {
+          // Subtle highlighted band marking the stop you are currently at
+          dashCtx.fillStyle = 'rgba(250, 204, 21, 0.14)';
+          dashCtx.fillRect(mapX + 5, y - 12, mapW - 10, 24);
+          dashCtx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+          dashCtx.lineWidth = 1.2;
+          dashCtx.strokeRect(mapX + 5, y - 12, mapW - 10, 24);
+        }
+
         // Horizontal connector ticks from subway node to left/right symbols
-        dashCtx.strokeStyle = isNext ? '#7dd3fc' : '#475569';
-        dashCtx.lineWidth = 1.8;
+        dashCtx.strokeStyle = isCurrent
+          ? '#fde047'
+          : isNext
+            ? '#7dd3fc'
+            : '#475569';
+        dashCtx.lineWidth = isCurrent ? 2.2 : 1.8;
         if (st.left) {
           dashCtx.beginPath();
           dashCtx.moveTo(lineX - 7, y);
@@ -2986,50 +3072,73 @@ export function createWorld(scene: THREE.Scene): WorldController {
         }
 
         // Subway station dot
-        dashCtx.fillStyle = isNext ? '#f8fafc' : '#94a3b8';
+        dashCtx.fillStyle = isCurrent
+          ? '#fde047'
+          : isNext
+            ? '#f8fafc'
+            : '#94a3b8';
         dashCtx.beginPath();
-        dashCtx.arc(lineX, y, isNext ? 6.5 : 5, 0, Math.PI * 2);
+        dashCtx.arc(lineX, y, isCurrent ? 6.5 : isNext ? 6 : 4.5, 0, Math.PI * 2);
         dashCtx.fill();
-        dashCtx.strokeStyle = '#0284c7';
+        dashCtx.strokeStyle = isCurrent ? '#0f172a' : '#0284c7';
         dashCtx.lineWidth = 2;
         dashCtx.stroke();
 
         // Upcoming trader badge ring directly on the station node if a trader arrives after that wave
         const stopWave = state.wave + i;
         const stopTrader = getTraderForWave(state, stopWave);
-        if (stopTrader) {
+        if (stopTrader && !isCurrent) {
           const tColor = TRADER_THEMES[stopTrader].accentHex;
           dashCtx.strokeStyle = tColor;
-          dashCtx.lineWidth = 2.6;
+          dashCtx.lineWidth = 2.4;
           dashCtx.beginPath();
-          dashCtx.arc(lineX, y, isNext ? 10.5 : 9, 0, Math.PI * 2);
+          dashCtx.arc(lineX, y, isNext ? 9.5 : 8.5, 0, Math.PI * 2);
           dashCtx.stroke();
           // Tiny colored diamond dot above-right of the node
           dashCtx.fillStyle = tColor;
           dashCtx.beginPath();
-          dashCtx.moveTo(lineX + 11, y - 12);
-          dashCtx.lineTo(lineX + 15, y - 8);
-          dashCtx.lineTo(lineX + 11, y - 4);
-          dashCtx.lineTo(lineX + 7, y - 8);
+          dashCtx.moveTo(lineX + 10, y - 11);
+          dashCtx.lineTo(lineX + 14, y - 7);
+          dashCtx.lineTo(lineX + 10, y - 3);
+          dashCtx.lineTo(lineX + 6, y - 7);
           dashCtx.closePath();
           dashCtx.fill();
         }
 
+        // Special endgame stop badges directly on the Rail Map line
+        if (isSafeZoneStop(stopWave)) {
+          dashCtx.fillStyle = '#fbbf24';
+          dashCtx.fillRect(lineX - 28, y - 9, 56, 18);
+          dashCtx.fillStyle = '#0f172a';
+          dashCtx.font = 'bold 10px monospace';
+          dashCtx.textAlign = 'center';
+          dashCtx.textBaseline = 'middle';
+          dashCtx.fillText('SAFE', lineX, y + 0.5);
+          dashCtx.textBaseline = 'alphabetic';
+        } else if (isCityShelterStop(stopWave)) {
+          dashCtx.fillStyle = '#059669';
+          dashCtx.fillRect(lineX - 26, y - 9, 52, 18);
+          dashCtx.fillStyle = '#ecfdf5';
+          dashCtx.font = 'bold 10px monospace';
+          dashCtx.textAlign = 'center';
+          dashCtx.textBaseline = 'middle';
+          dashCtx.fillText('SHLTR', lineX, y + 0.5);
+          dashCtx.textBaseline = 'alphabetic';
+        } else if (isCityBoulevardStop(stopWave)) {
+          dashCtx.fillStyle = '#7f1d1d';
+          dashCtx.fillRect(lineX - 24, y - 9, 48, 18);
+          dashCtx.fillStyle = '#fca5a5';
+          dashCtx.font = 'bold 9px monospace';
+          dashCtx.textAlign = 'center';
+          dashCtx.textBaseline = 'middle';
+          dashCtx.fillText('CITY', lineX, y + 0.5);
+          dashCtx.textBaseline = 'alphabetic';
+        }
+
         drawLocSymbol(st.left, lineX - 38, y);
         drawLocSymbol(st.right, lineX + 38, y);
+        dashCtx.restore();
       }
-
-      // Current train position marker (pointing UP along track)
-      dashCtx.fillStyle = '#fde047';
-      dashCtx.beginPath();
-      dashCtx.moveTo(lineX, trainY - 9);
-      dashCtx.lineTo(lineX - 7, trainY + 5);
-      dashCtx.lineTo(lineX + 7, trainY + 5);
-      dashCtx.closePath();
-      dashCtx.fill();
-      dashCtx.strokeStyle = '#0f172a';
-      dashCtx.lineWidth = 1.5;
-      dashCtx.stroke();
 
       dashCtx.restore();
     }
@@ -3072,6 +3181,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
           ? '#d1fae5'
           : '#64748b';
     dashCtx.font = warnUnarmed ? 'bold 19px monospace' : 'bold 21px monospace';
+    const autoDep = state.phase === 'shop' && state.autoDepartTimer > 0;
     dashCtx.fillText(
       warnUnarmed
         ? 'UNARMED! PRESS AGAIN TO DEPART'
@@ -3081,9 +3191,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
             ? 'EMERGENCY DEPART COOLING'
             : inStationNow
               ? 'PRESS BUTTON: DEPART STATION'
-              : inShopNow
-                ? 'PRESS BUTTON: NEXT WAVE'
-                : 'ENGINE RUNNING',
+              : autoDep
+                ? `AUTO-DEPARTING · ${state.autoDepartTimer.toFixed(1)}s`
+                : state.inSafeZone && inShopNow
+                  ? 'SAFE ZONE · PRESS DEPART FOR CITY'
+                  : state.inCityShelter && inShopNow
+                    ? 'SAFE SHELTER · PRESS NEXT STOP'
+                    : inShopNow
+                      ? 'PRESS BUTTON: NEXT STOP'
+                      : 'ENGINE RUNNING',
       320,
       286,
     );
@@ -4574,6 +4690,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
       return '#475569';
     }
     if (offer.kind === 'deployable') return '#6d28d9';
+    if (offer.kind === 'ammoMachine') return '#4d7c0f';
+    if (offer.kind === 'grenadeMachine') return '#c2410c';
     if (offer.kind === 'repair') return '#a16207';
     if (offer.kind === 'revive') return '#be123c';
     return '#0e7490';
@@ -4600,7 +4718,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
                   : THROWABLES[offer.throwableType].label
                 : offer.kind === 'deployable'
                   ? DEPLOYABLES[offer.deployableId].label
-                  : MAG_TIERS[offer.capacity].label;
+                  : offer.kind === 'ammoMachine'
+                    ? `${AMMO_TYPES[offer.ammoType].shortLabel} Machine`
+                    : offer.kind === 'grenadeMachine'
+                      ? 'Frag Machine'
+                      : MAG_TIERS[offer.capacity].label;
 
   const drawOfferCard = (
     slot: OfferCardSlot,
@@ -4666,6 +4788,10 @@ export function createWorld(scene: THREE.Scene): WorldController {
           findSideShelfSlotForThrowable(state, offer.throwableType, true) === -1 &&
           isSideShelfFull(state);
       }
+    } else if (offer.kind === 'ammoMachine') {
+      alreadyOwnedOrFull = state.ownedAmmoMachines.includes(offer.ammoType);
+    } else if (offer.kind === 'grenadeMachine') {
+      alreadyOwnedOrFull = state.ownedGrenadeMachine;
     } else {
       needsFreeHand = !freeHandAvailable;
     }
@@ -5075,7 +5201,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     if (action === 'nextWave' && state.phase === 'wave') {
       if (!state.hasOverdrive) return null;
       return state.overdriveCooldownWaves === 0
-        ? 'Emergency Depart · Skip Wave [Trigger / E / Click]'
+        ? 'Emergency Depart · Skip Stop [Trigger / E / Click]'
         : 'Emergency Depart cooling down';
     }
 
@@ -5086,11 +5212,11 @@ export function createWorld(scene: THREE.Scene): WorldController {
         if (state.guns.length === 0) {
           return state.unarmedWarningTimer > 0
             ? 'WARNING: Unarmed! Press again to depart anyway [E / Click]'
-            : 'Depart to Wave 1 (No weapon!) [Trigger / E / Click]';
+            : 'Depart to Stop 1 (No weapon!) [Trigger / E / Click]';
         }
-        return 'Depart Station · Start Wave 1 [Trigger / E / Click]';
+        return 'Depart Station · Start Stop 1 [Trigger / E / Click]';
       }
-      return `Start Wave ${state.wave + 1} [Trigger / E / Click]`;
+      return `Start Stop ${state.wave + 1} [Trigger / E / Click]`;
     }
     if (action.startsWith('station:')) {
       const parts = action.split(':');
@@ -5107,7 +5233,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
       const name =
         item.kind === 'weapon'
           ? WEAPONS[item.weaponId].name
-          : MAG_TIERS[item.capacity].label;
+          : `${MAG_TIERS[item.capacity].label} (Empty)`;
       return state.cash >= cost
         ? `Buy ${name} · $${cost} [Trigger / E / Click]`
         : `${name} · Need $${cost}`;
@@ -5218,13 +5344,27 @@ export function createWorld(scene: THREE.Scene): WorldController {
           ? `Buy ${cfg.label} · $${cost}`
           : `${cfg.label} · Need $${cost}`;
       }
+      if (offer.kind === 'ammoMachine') {
+        return `${AMMO_TYPES[offer.ammoType].shortLabel} Machine · $${cost}`;
+      }
+      if (offer.kind === 'grenadeMachine') {
+        return `Frag Machine · $${cost}`;
+      }
       const tier = MAG_TIERS[offer.capacity];
       return state.cash >= cost
-        ? `Buy ${tier.label} · $${cost}`
-        : `${tier.label} · Need $${cost}`;
+        ? `Buy ${tier.label} (Empty) · $${cost}`
+        : `${tier.label} (Empty) · Need $${cost}`;
+    }
+    if (action.startsWith('sz:') || action.startsWith('machine:')) {
+      return endgameWorld.getInteractPrompt(obj, state);
     }
     return null;
   };
+
+  const endgameWorld = createEndgameWorld(scene, cartGroup);
+  for (const obj of endgameWorld.interactables) {
+    interactables.push(obj);
+  }
 
   const lanternGlowPalette = [0xe89b2d, 0xffcf6e, 0xfff5e0];
   const _beamWorldQuat = new THREE.Quaternion();
@@ -5508,7 +5648,14 @@ export function createWorld(scene: THREE.Scene): WorldController {
       lastMilestoneWaveShown = 0;
       currentNightT = 0;
       lastStationKey = '';
+      endgameWorld.reset();
       drawStationStalls(state);
+    },
+    hideStation() {
+      stationGroup.visible = false;
+      stationVisible = false;
+      milestoneGantry.visible = false;
+      endgameWorld.reset();
     },
     refreshStationStalls(state: GameState) {
       lastStationKey = '';
@@ -5542,6 +5689,15 @@ export function createWorld(scene: THREE.Scene): WorldController {
     refreshShopBoard(state: GameState) {
       lastShopKey = '';
       drawShopBoard(state);
+    },
+    refreshSafeZoneBoards(state: GameState) {
+      endgameWorld.refreshSafeZoneBoards(state);
+    },
+    triggerSafeZoneError(side: 'left' | 'right', idx: number) {
+      endgameWorld.triggerSafeZoneError(side, idx);
+    },
+    triggerMachineFlash(id: GameState['ownedAmmoMachines'][number] | 'grenade') {
+      endgameWorld.triggerMachineFlash(id);
     },
     fogColor,
     hemiLightColor,
@@ -5706,31 +5862,48 @@ export function createWorld(scene: THREE.Scene): WorldController {
       artyRecoil = THREE.MathUtils.damp(artyRecoil, 0, 9, dt);
       artyBarrel.position.z = -0.52 + artyRecoil;
 
+      teslaBoltTickAccum += dt;
+      if (teslaBoltTickAccum >= 0.05) {
+        teslaBoltTickAccum = 0;
+        teslaBoltSeed = (teslaBoltSeed + 1) % 997;
+      }
+
       if (teslaArcTimer > 0) {
         teslaArcTimer = Math.max(0, teslaArcTimer - dt);
         const progress = 1 - teslaArcTimer / TESLA_CART_CONFIG.arcVisualDuration;
         teslaWaveRing.visible = true;
         teslaWaveRing.scale.setScalar(1 + progress * TESLA_CART_CONFIG.range);
-        teslaWaveRingMat.opacity = (1 - progress) * 0.85;
+        teslaWaveRingMat.opacity = (1 - progress) * 0.9;
+        teslaOrb.scale.setScalar(1.0 + (1 - progress) * 0.35 + (teslaBoltSeed % 2) * 0.12);
         teslaOrbAnchor.getWorldPosition(_tStart);
-        boltMat.opacity = Math.max(0.2, 1 - progress * 0.8);
+        boltMat.color.setHex(teslaBoltSeed % 2 === 0 ? 0xe0f2fe : 0x22d3ee);
+        boltMat.opacity = Math.max(0.28, 1 - progress * 0.65);
+
         let used = 0;
-        for (let b = 0; b < teslaArcTargets.length && b < MAX_TESLA_BOLTS; b++) {
-          const tgt = teslaArcTargets[b];
+        const drawBolt = (
+          start: THREE.Vector3,
+          end: THREE.Vector3,
+          jitterAmp: number,
+          thicknessScale: number,
+          boltIdx: number,
+        ) => {
           for (let s = 0; s < BOLT_SEGS; s++) {
+            if (used >= boltMeshes.length) return;
             const f0 = s / BOLT_SEGS;
             const f1 = (s + 1) / BOLT_SEGS;
-            _tA.lerpVectors(_tStart, tgt, f0);
-            _tB.lerpVectors(_tStart, tgt, f1);
+            _tA.lerpVectors(start, end, f0);
+            _tB.lerpVectors(start, end, f1);
             if (s > 0) {
-              _tA.x += (Math.random() - 0.5) * 0.45;
-              _tA.y += (Math.random() - 0.5) * 0.45;
-              _tA.z += (Math.random() - 0.5) * 0.45;
+              const h = boltIdx * 31 + s * 7;
+              _tA.x += boltRand(h) * jitterAmp;
+              _tA.y += boltRand(h + 1) * jitterAmp;
+              _tA.z += boltRand(h + 2) * jitterAmp;
             }
             if (s < BOLT_SEGS - 1) {
-              _tB.x += (Math.random() - 0.5) * 0.45;
-              _tB.y += (Math.random() - 0.5) * 0.45;
-              _tB.z += (Math.random() - 0.5) * 0.45;
+              const h = boltIdx * 31 + (s + 1) * 7;
+              _tB.x += boltRand(h) * jitterAmp;
+              _tB.y += boltRand(h + 1) * jitterAmp;
+              _tB.z += boltRand(h + 2) * jitterAmp;
             }
             const segLen = _tA.distanceTo(_tB);
             if (segLen < 0.01) continue;
@@ -5738,17 +5911,81 @@ export function createWorld(scene: THREE.Scene): WorldController {
             const m = boltMeshes[used++];
             m.visible = true;
             m.position.copy(_tMid);
-            m.scale.set(1, 1, segLen);
+            m.scale.set(thicknessScale, thicknessScale, segLen);
             _tDir.copy(_tB);
             m.lookAt(_tDir);
           }
+        };
+
+        const targetCount = Math.min(teslaArcTargets.length, MAX_TESLA_BOLTS);
+        for (let b = 0; b < targetCount; b++) {
+          drawBolt(_tStart, teslaArcTargets[b], 0.85, 1.0, b);
+        }
+        // Always radiate extra lightning arcs outward so discharge looks dramatic even vs few zombies
+        const desiredTotal = Math.max(targetCount, 6);
+        for (let b = targetCount; b < desiredTotal && b < MAX_TESLA_BOLTS; b++) {
+          const angle =
+            ((b - targetCount) / Math.max(1, desiredTotal - targetCount)) *
+              Math.PI *
+              2 +
+            boltRand(b * 13) * 0.6;
+          const dist = 6 + (boltRand(b * 19) + 0.5) * (TESLA_CART_CONFIG.range * 0.55);
+          _tEnd.set(
+            _tStart.x + Math.cos(angle) * dist,
+            0.25 + (boltRand(b * 23) + 0.5) * 1.4,
+            _tStart.z + Math.sin(angle) * dist,
+          );
+          drawBolt(_tStart, _tEnd, 0.9, 0.85, b);
         }
         for (let i = used; i < boltMeshes.length; i++) {
           boltMeshes[i].visible = false;
         }
       } else {
         teslaWaveRing.visible = false;
-        for (let i = 0; i < boltMeshes.length; i++) {
+        teslaOrb.scale.setScalar(1);
+        let used = 0;
+        if (teslaCartGroup.visible && tStatus === 'ready') {
+          teslaOrbAnchor.getWorldPosition(_tStart);
+          boltMat.color.setHex(teslaBoltSeed % 2 === 0 ? 0x67e8f9 : 0xe0f2fe);
+          boltMat.opacity = 0.72;
+          for (let b = 0; b < 3; b++) {
+            const ang = (b * Math.PI * 2) / 3 + boltRand(b * 17) * 1.8;
+            _tEnd.set(
+              _tStart.x + Math.cos(ang) * 0.44,
+              _tStart.y - 0.14 + boltRand(b * 11) * 0.1,
+              _tStart.z + Math.sin(ang) * 0.44,
+            );
+            for (let s = 0; s < 3; s++) {
+              if (used >= boltMeshes.length) break;
+              const f0 = s / 3;
+              const f1 = (s + 1) / 3;
+              _tA.lerpVectors(_tStart, _tEnd, f0);
+              _tB.lerpVectors(_tStart, _tEnd, f1);
+              if (s > 0) {
+                const h = b * 19 + s * 5;
+                _tA.x += boltRand(h) * 0.16;
+                _tA.y += boltRand(h + 1) * 0.16;
+                _tA.z += boltRand(h + 2) * 0.16;
+              }
+              if (s < 2) {
+                const h = b * 19 + (s + 1) * 5;
+                _tB.x += boltRand(h) * 0.16;
+                _tB.y += boltRand(h + 1) * 0.16;
+                _tB.z += boltRand(h + 2) * 0.16;
+              }
+              const segLen = _tA.distanceTo(_tB);
+              if (segLen < 0.01) continue;
+              _tMid.lerpVectors(_tA, _tB, 0.5);
+              const m = boltMeshes[used++];
+              m.visible = true;
+              m.position.copy(_tMid);
+              m.scale.set(0.32, 0.32, segLen);
+              _tDir.copy(_tB);
+              m.lookAt(_tDir);
+            }
+          }
+        }
+        for (let i = used; i < boltMeshes.length; i++) {
           if (boltMeshes[i].visible) boltMeshes[i].visible = false;
         }
       }
@@ -5918,7 +6155,8 @@ export function createWorld(scene: THREE.Scene): WorldController {
         ? `${state.stops.slice(1, 4).map(getStopSummaryText).join(',')}:${upcomingTradersSig}:${driveStep}`
         : '';
       const sysSig = `${getTeslaStatus(state)}|${getArtilleryStatus(state)}:${state.artilleryBox?.amount ?? 0}|${state.hasSpotlightCart ? 1 : 0}|${mapSig}`;
-      const dashSig = `${state.phase}|${state.activeTraderType ?? ''}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.hasOverdrive ? 1 : 0}:${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}|${warnUnarmedNow ? 1 : 0}|${defSig}|${sysSig}`;
+      const endgameSig = `${state.inSafeZone ? 1 : 0}|${state.inCityShelter ? 1 : 0}|${state.inCityBoulevard ? 1 : 0}|${Math.ceil(state.autoDepartTimer * 10)}`;
+      const dashSig = `${state.phase}|${state.activeTraderType ?? ''}|${state.wave}|${remAlive}|${state.waveTotalZombies - state.waveSpawnedZombies}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${state.cash}|${state.hasOverdrive ? 1 : 0}:${state.overdriveCooldownWaves}|${state.cartHitFlashTimer > 0 ? 1 : 0}|${warnUnarmedNow ? 1 : 0}|${defSig}|${sysSig}|${endgameSig}`;
       if (dashSig !== lastDashSig) {
         lastDashSig = dashSig;
         drawDashboard(state);
@@ -5969,7 +6207,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
               : '',
           )
           .join(',');
-        const key = `${state.activeTraderType ?? ''}|${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.playerHp}|${state.upgrades.lantern}|${state.hasAttachmentRemover ? 1 : 0}|${state.standardAmmo}|${shelfKey}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${state.heldThrowables['hand-left'] ?? ''}:${state.heldThrowables['hand-right'] ?? ''}|${state.heldBoxes['hand-left']?.id ?? ''}:${state.heldBoxes['hand-right']?.id ?? ''}|${state.heldAttachments['hand-left']?.id ?? ''}:${state.heldAttachments['hand-right']?.id ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${scrapAtt ?? ''}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
+        const key = `${state.activeTraderType ?? ''}|${state.wave}|${state.cash}|${Math.ceil(state.cartHp)}/${state.maxCartHp}|${defSig}|${state.upgrades.lantern}|${state.hasAttachmentRemover ? 1 : 0}|${state.standardAmmo}|${shelfKey}|${state.heldDeployables['hand-left'] ?? ''}:${state.heldDeployables['hand-right'] ?? ''}|${state.heldThrowables['hand-left'] ?? ''}:${state.heldThrowables['hand-right'] ?? ''}|${state.heldBoxes['hand-left']?.id ?? ''}:${state.heldBoxes['hand-right']?.id ?? ''}|${state.heldAttachments['hand-left']?.id ?? ''}:${state.heldAttachments['hand-right']?.id ?? ''}|${gunSig}|${hasAnyFreeHand(state)}|${scrapMag?.id ?? 0}|${scrapGun?.id ?? 0}|${scrapAtt ?? ''}|${JSON.stringify(state.shopOffers)}|${state.soldOffers.join('')}|${errSig}|${hoveredObject?.uuid ?? ''}`;
         if (key !== lastShopKey) {
           lastShopKey = key;
           drawShopBoard(state);
@@ -6058,6 +6296,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
         );
       }
       locationManager.updateBeacons(moteTime);
+      endgameWorld.update(dt, moteTime, state, hoveredObject, dz);
       if (state.odometerM !== lastMilepostOdo) {
         lastMilepostOdo = state.odometerM;
         syncMileposts(state.odometerM);
@@ -6168,6 +6407,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
     })(),
     dispose() {
       locationManager.dispose();
+      endgameWorld.dispose();
       for (const d of disposables) {
         d.dispose();
       }

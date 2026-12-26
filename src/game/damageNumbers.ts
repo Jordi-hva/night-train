@@ -8,7 +8,8 @@ export type DamageNumberKind =
   | 'toxic'
   | 'ap'
   | 'melee'
-  | 'armor';
+  | 'armor'
+  | 'heal';
 
 interface DamageNumberSlot {
   sprite: THREE.Sprite;
@@ -29,13 +30,14 @@ export interface DamageNumberSystem {
     amount: number,
     kind: DamageNumberKind,
     isCrit?: boolean,
+    customText?: string,
   ) => void;
   update: (dt: number) => void;
   clear: () => void;
   dispose: () => void;
 }
 
-const POOL_SIZE = 28;
+const POOL_SIZE = 40;
 const CANVAS_W = 160;
 const CANVAS_H = 80;
 
@@ -91,6 +93,12 @@ const KIND_STYLE: Record<
     scale: 0.4,
     life: 0.62,
   },
+  heal: {
+    fill: '#4ade80',
+    stroke: '#052e16',
+    scale: 0.46,
+    life: 0.94,
+  },
 };
 
 function formatDamage(amount: number): string {
@@ -139,21 +147,23 @@ export function createDamageNumberSystem(
   let nextIdx = 0;
 
   return {
-    spawn(pos, amount, kind, isCrit = false) {
+    spawn(pos, amount, kind, isCrit = false, customText?: string) {
       const slot = slots[nextIdx];
       nextIdx = (nextIdx + 1) % POOL_SIZE;
 
       const style = KIND_STYLE[kind];
-      const text = formatDamage(amount);
+      const text = customText ?? formatDamage(amount);
       const { ctx } = slot;
 
       ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
-      ctx.font = isCrit
-        ? '700 48px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
-        : '600 42px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.font = customText
+        ? '700 38px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+        : isCrit
+          ? '700 48px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+          : '600 42px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 
       // Subtle dark outline for crisp contrast over night fog
       ctx.lineWidth = isCrit ? 7 : 6;

@@ -25,6 +25,7 @@ export interface LocationManager {
 
 const SIDE_X = 22.4;
 const WALL_X = 4.6;
+const WALL_Z_OFFSET = 3.4; // Shift wall compounds slightly toward the back of the train for clearer front angles
 // Platform depth is 4.4 (lip reaches -2.21 toward tracks); 3.48 puts inner edge at 1.27m (0.07m clear of 1.20m cart edge)
 const PLATFORM_X = 3.48;
 const NEXT_STOP_Z = -CART_CONFIG.driveDistanceM;
@@ -297,45 +298,146 @@ function buildLandmarkMesh(
     const roof = addBox(10.6, 0.22, 3.1, 0, 3.85, -0.5, rust);
     roof.rotation.x = 0.12;
     addBox(1.8, 0.65, 0.18, 0, 2.6, -1.1, signMat);
-  } else if (id === 'wallTelecom') {
-    const conc = mkLam(0x475569);
-    const steel = mkLam(0x334155);
-    // Tall acoustic concrete barrier blocking spawns on this flank
-    addBox(14.0, 3.8, 0.75, 0, 1.9, 2.2, conc);
-    addBox(14.0, 0.35, 0.9, 0, 3.9, 2.2, steel);
-    // Lattice telecom mast behind wall with blinking red aviation light
-    addBox(0.55, 11.8, 0.55, 0, 5.9, -1.5, steel);
-    addBox(2.8, 0.24, 0.24, 0, 9.2, -1.5, steel);
-    addBox(2.0, 0.22, 0.22, 0, 10.6, -1.5, steel);
-    const av = mkGlow(0xef4444, true);
-    beaconMats.push(av);
-    addBox(0.55, 0.55, 0.55, 0, 12.1, -1.5, av);
-  } else if (id === 'wallSubstation') {
-    const conc = mkLam(0x3f4756);
-    const steel = mkLam(0x64748b);
-    const warn = mkLam(0xd97706);
-    addBox(14.0, 3.7, 0.72, 0, 1.85, 2.2, conc);
-    addBox(14.0, 0.28, 0.8, 0, 2.8, 2.25, warn);
-    // Transformer boxes & insulators behind the wall
-    for (const tx of [-3.2, 2.8]) {
-      addBox(2.6, 2.8, 2.2, tx, 1.4, -0.8, steel);
-      addBox(0.32, 1.6, 0.32, tx - 0.6, 3.5, -0.8, conc);
-      addBox(0.32, 1.6, 0.32, tx + 0.6, 3.5, -0.8, conc);
+  } else if (id === 'graveyard') {
+    // Creepy fogged cemetery (no rooftop beacon!)
+    const stone = mkLam(0x64748b);
+    const darkStone = mkLam(0x334155);
+    const iron = mkLam(0x1e293b);
+    const deadWood = mkLam(0x3f3328);
+    const moss = mkLam(0x1e3a28);
+    const lanternGlow = mkGlow(0x86efac, false);
+
+    // Mossy mound base
+    addBox(12.2, 0.24, 6.6, 0, 0.12, -0.2, moss);
+
+    // Stone entrance pillars & wrought-iron fence segments (open center path)
+    for (const px of [-5.2, -1.8, 1.8, 5.2]) {
+      addBox(0.68, 2.2, 0.68, px, 1.1, 2.85, stone);
+      addBox(0.84, 0.22, 0.84, px, 2.28, 2.85, darkStone);
     }
-  } else if (id === 'wallWater') {
-    const conc = mkLam(0x4b5563);
-    const blueGrey = mkLam(0x334155);
-    addBox(14.0, 3.8, 0.72, 0, 1.9, 2.2, conc);
-    // Squat water tower behind the wall
-    const tank = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(2.6, 2.6, 2.8, 10)),
-      blueGrey,
+    for (const fx of [-3.5, 3.5]) {
+      addBox(2.8, 0.12, 0.12, fx, 1.45, 2.85, iron);
+      addBox(2.8, 0.12, 0.12, fx, 0.55, 2.85, iron);
+      for (const bx of [-1.0, -0.35, 0.35, 1.0]) {
+        addBox(0.08, 1.35, 0.08, fx + bx, 0.92, 2.85, iron);
+      }
+    }
+    // Overhead iron archway across the gate with dim fogged pale-green lanterns
+    addBox(4.1, 0.16, 0.16, 0, 2.95, 2.85, iron);
+    addBox(0.16, 0.65, 0.16, -1.8, 2.6, 2.85, iron);
+    addBox(0.16, 0.65, 0.16, 1.8, 2.6, 2.85, iron);
+    for (const lx of [-1.8, 1.8]) {
+      addBox(0.24, 0.32, 0.24, lx, 2.58, 2.85, lanternGlow);
+    }
+
+    // Scattered tilted tombstones & cross markers
+    const stones: Array<[number, number, number, number, number]> = [
+      [-3.8, 0.9, 0.65, 1.1, 0.12],
+      [-2.5, 0.2, 0.55, 0.95, -0.14],
+      [-4.2, -0.9, 0.72, 1.25, 0.08],
+      [-1.1, 1.2, 0.52, 0.88, 0.18],
+      [1.4, 0.8, 0.6, 1.05, -0.1],
+      [2.8, 1.1, 0.54, 0.9, 0.14],
+      [3.9, 0.0, 0.74, 1.3, -0.16],
+      [2.4, -1.0, 0.62, 1.0, 0.09],
+    ];
+    for (const [tx, tz, tw, th, rot] of stones) {
+      const st = addBox(tw, th, 0.22, tx, th / 2 + 0.16, tz, stone);
+      st.rotation.z = rot;
+      st.rotation.y = rot * 1.4;
+    }
+
+    // Small stone crypt / mausoleum in the back center
+    addBox(3.8, 2.5, 2.8, 0, 1.4, -2.0, darkStone);
+    addBox(4.3, 0.35, 3.2, 0, 2.75, -2.0, stone);
+    addBox(1.6, 1.9, 0.25, 0, 1.1, -0.58, iron);
+    // Roof cross silhouette
+    addBox(0.24, 1.15, 0.22, 0, 3.45, -1.8, stone);
+    addBox(0.75, 0.22, 0.22, 0, 3.62, -1.8, stone);
+
+    // Crooked dead tree silhouette on the right
+    const trunk = addBox(0.45, 5.2, 0.45, 4.6, 2.6, -1.9, deadWood);
+    trunk.rotation.z = 0.08;
+    const branch1 = addBox(2.4, 0.26, 0.26, 3.7, 4.0, -1.8, deadWood);
+    branch1.rotation.z = -0.35;
+    const branch2 = addBox(1.8, 0.22, 0.22, 5.2, 4.6, -1.9, deadWood);
+    branch2.rotation.z = 0.48;
+  } else if (id === 'bank') {
+    // Classical limestone & marble bank portico (NO rooftop beacon!)
+    const marble = mkLam(0xe2e8f0);
+    const stoneDark = mkLam(0x94a3b8);
+    const goldTrim = mkLam(0xd97706);
+    const dark = mkLam(0x1e293b);
+    addFoggyWallFacade(10.6, 5.0, 5.4, 0, 2.5, 0, 2.6, 2.75, marble, dark);
+    // Raised marble steps & portico floor
+    addBox(11.4, 0.34, 6.8, 0, 0.17, 0.6, stoneDark);
+    // Four classical columns standing clear of the central doorway
+    for (const cx of [-4.2, -2.0, 2.0, 4.2]) {
+      addBox(0.62, 4.6, 0.62, cx, 2.6, 3.25, marble);
+      addBox(0.84, 0.28, 0.84, cx, 0.44, 3.25, stoneDark);
+      addBox(0.86, 0.28, 0.86, cx, 4.92, 3.25, stoneDark);
+    }
+    // Portico entablature + stepped pediment + gold trim band
+    addBox(11.4, 0.72, 6.8, 0, 5.36, 0.55, marble);
+    addBox(11.5, 0.22, 0.24, 0, 5.36, 4.02, goldTrim);
+    addBox(8.6, 0.62, 5.8, 0, 6.02, 0.45, stoneDark);
+    addBox(5.4, 0.55, 5.2, 0, 6.6, 0.4, marble);
+    // Subtle gold vault emblem on front pediment
+    addBox(1.1, 1.1, 0.2, 0, 6.22, 3.36, goldTrim);
+  } else if (id === 'wallTelecom' || id === 'wallSubstation' || id === 'wallWater') {
+    const conc = mkLam(
+      id === 'wallSubstation' ? 0x3f4756 : id === 'wallWater' ? 0x4b5563 : 0x475569,
     );
-    tank.position.set(0, 5.8, -1.2);
-    group.add(tank);
-    for (const lx of [-1.4, 1.4]) {
-      for (const lz of [-2.4, 0.0]) {
-        addBox(0.28, 4.6, 0.28, lx, 2.3, lz, conc);
+    const cap = mkLam(0x334155);
+    const wallH = 2.6;
+    const wallThick = 0.62;
+    const width = 14.0;
+    const depth = 6.8;
+    const frontZ = 2.2;
+    const backZ = frontZ - depth;
+    const midZ = (frontZ + backZ) / 2;
+
+    // 4-sided enclosed compound perimeter wall (lower height so interior props remain clearly visible)
+    addBox(width, wallH, wallThick, 0, wallH / 2, frontZ, conc);
+    addBox(width, wallH, wallThick, 0, wallH / 2, backZ, conc);
+    addBox(wallThick, wallH, depth + wallThick, -width / 2, wallH / 2, midZ, conc);
+    addBox(wallThick, wallH, depth + wallThick, width / 2, wallH / 2, midZ, conc);
+    // Coping caps on all 4 sides
+    addBox(width + 0.16, 0.24, wallThick + 0.16, 0, wallH + 0.12, frontZ, cap);
+    addBox(width + 0.16, 0.24, wallThick + 0.16, 0, wallH + 0.12, backZ, cap);
+    addBox(wallThick + 0.16, 0.24, depth + wallThick + 0.16, -width / 2, wallH + 0.12, midZ, cap);
+    addBox(wallThick + 0.16, 0.24, depth + wallThick + 0.16, width / 2, wallH + 0.12, midZ, cap);
+
+    if (id === 'wallTelecom') {
+      // Lattice telecom mast inside the walled compound with blinking red aviation light
+      addBox(0.55, 11.4, 0.55, 0, 5.7, midZ, cap);
+      addBox(2.8, 0.24, 0.24, 0, 8.8, midZ, cap);
+      addBox(2.0, 0.22, 0.22, 0, 10.2, midZ, cap);
+      const av = mkGlow(0xef4444, true);
+      beaconMats.push(av);
+      addBox(0.55, 0.55, 0.55, 0, 11.7, midZ, av);
+    } else if (id === 'wallSubstation') {
+      const steel = mkLam(0x64748b);
+      const warn = mkLam(0xd97706);
+      addBox(width + 0.1, 0.26, wallThick + 0.1, 0, 1.95, frontZ, warn);
+      // Transformer boxes & insulators clearly rising above the lower wall
+      for (const tx of [-3.2, 2.8]) {
+        addBox(2.6, 3.2, 2.2, tx, 1.6, midZ, steel);
+        addBox(0.32, 1.9, 0.32, tx - 0.6, 4.0, midZ, conc);
+        addBox(0.32, 1.9, 0.32, tx + 0.6, 4.0, midZ, conc);
+      }
+    } else {
+      // Squat water tower inside the walled compound
+      const tank = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(2.6, 2.6, 2.8, 10)),
+        cap,
+      );
+      tank.position.set(0, 5.6, midZ);
+      group.add(tank);
+      for (const lx of [-1.4, 1.4]) {
+        for (const lz of [midZ - 1.2, midZ + 1.2]) {
+          addBox(0.28, 4.4, 0.28, lx, 2.2, lz, conc);
+        }
       }
     }
   }
@@ -410,7 +512,12 @@ export function createLocationManager(scene: THREE.Scene): LocationManager {
         m.color.setHex(blinkA ? 0x172554 : 0x3b82f6);
       }
     };
-    return { root, setLocation, updateBeacons };
+    return {
+      root,
+      setLocation,
+      updateBeacons,
+      getZOffset: () => (activeId && LOCATIONS[activeId].isWall ? WALL_Z_OFFSET : 0),
+    };
   };
 
   const currLeft = makeSlot(-1);
@@ -426,13 +533,13 @@ export function createLocationManager(scene: THREE.Scene): LocationManager {
     ) {
       currLeft.setLocation(currentStop?.left ?? null);
       currRight.setLocation(currentStop?.right ?? null);
-      currLeft.root.position.z = driveOffsetZ;
-      currRight.root.position.z = driveOffsetZ;
+      currLeft.root.position.z = driveOffsetZ + currLeft.getZOffset();
+      currRight.root.position.z = driveOffsetZ + currRight.getZOffset();
 
       nextLeft.setLocation(nextStop?.left ?? null);
       nextRight.setLocation(nextStop?.right ?? null);
-      nextLeft.root.position.z = NEXT_STOP_Z + driveOffsetZ;
-      nextRight.root.position.z = NEXT_STOP_Z + driveOffsetZ;
+      nextLeft.root.position.z = NEXT_STOP_Z + driveOffsetZ + nextLeft.getZOffset();
+      nextRight.root.position.z = NEXT_STOP_Z + driveOffsetZ + nextRight.getZOffset();
     },
     updateBeacons(elapsed: number) {
       currLeft.updateBeacons(elapsed);
