@@ -119,8 +119,8 @@ export function getMagLocForShelfSlot(slotIdx: number): ShelfMagLocation {
 export type { AmmoTypeId, DeployableId, ThrowableId };
 
 export type SideShelfItem =
-  | { kind: 'ammo'; id: AmmoTypeId; amount: number; large?: boolean }
-  | { kind: 'throwable'; id: ThrowableId; amount: number; large?: boolean }
+  | { kind: 'ammo'; id: AmmoTypeId; amount: number; large?: boolean; isMachine?: boolean }
+  | { kind: 'throwable'; id: ThrowableId; amount: number; large?: boolean; isMachine?: boolean }
   | { kind: 'attachment'; id: AttachmentId };
 
 export type HeldBoxState =
@@ -130,6 +130,7 @@ export type HeldBoxState =
       amount: number;
       originSlot: number | null;
       large?: boolean;
+      isMachine?: boolean;
     }
   | {
       kind: 'throwable';
@@ -138,6 +139,7 @@ export type HeldBoxState =
       originSlot: number | null;
       originArtillery?: boolean;
       large?: boolean;
+      isMachine?: boolean;
     };
 
 export interface HeldAttachmentState {
@@ -332,7 +334,7 @@ export interface GameState {
   teslaOnCooldown: boolean;
   hasArtilleryCart: boolean;
   artilleryEnabled: boolean;
-  artilleryBox: { id: ThrowableId; amount: number } | null;
+  artilleryBox: { id: ThrowableId; amount: number; isMachine?: boolean } | null;
   artilleryCooldown: number;
   artilleryFlareQueue: number;
   artilleryFlareTimer: number;
@@ -450,6 +452,17 @@ export interface HudSnapshot {
   inCityBoulevard: boolean;
   inCityShelter: boolean;
   autoDepartRemaining: number;
+  mpRole: 'solo' | 'host' | 'client';
+  mpRoomCode: string | null;
+  mpStatus: 'idle' | 'connecting' | 'connected' | 'error';
+  mpError: string | null;
+  mpPlayers: Array<{
+    id: string;
+    name: string;
+    colorHex: string;
+    isHost: boolean;
+    inVR: boolean;
+  }>;
 }
 
 export function buildInitialStops(playerCount: 1 | 2 | 3 | 4 = 1): StopPair[] {
@@ -918,7 +931,7 @@ export function findSideShelfSlotForAmmo(
 ): number {
   for (let i = 0; i < state.sideShelfSlots.length; i++) {
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'ammo' && s.id === id) {
+    if (s?.kind === 'ammo' && s.id === id && !s.isMachine) {
       const cap = getAmmoCrateCap(id, s.large);
       if (!requireSpace || s.amount < cap) return i;
     }
@@ -933,7 +946,7 @@ export function findSideShelfSlotForThrowable(
 ): number {
   for (let i = 0; i < state.sideShelfSlots.length; i++) {
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'throwable' && s.id === id) {
+    if (s?.kind === 'throwable' && s.id === id && !s.isMachine) {
       const cap = getThrowableCrateCap(id, s.large);
       if (!requireSpace || s.amount < cap) return i;
     }
@@ -942,16 +955,25 @@ export function findSideShelfSlotForThrowable(
 }
 
 export function hasAmmoOnShelf(state: GameState, id: AmmoTypeId): boolean {
-  if (findSideShelfSlotForAmmo(state, id) !== -1) return true;
+  for (let i = 0; i < state.sideShelfSlots.length; i++) {
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'ammo' && s.id === id) {
+      if (s.isMachine || s.amount > 0) return true;
+    }
+  }
   for (const h of ['hand-left', 'hand-right'] as const) {
     const b = state.heldBoxes[h];
-    if (b?.kind === 'ammo' && b.id === id && b.amount > 0) return true;
+    if (b?.kind === 'ammo' && b.id === id && (b.isMachine || b.amount > 0)) return true;
   }
   return false;
 }
 
 export function hasThrowableOnShelf(state: GameState, id: ThrowableId): boolean {
-  return findSideShelfSlotForThrowable(state, id) !== -1;
+  for (let i = 0; i < state.sideShelfSlots.length; i++) {
+    const s = state.sideShelfSlots[i];
+    if (s?.kind === 'throwable' && s.id === id) return true;
+  }
+  return false;
 }
 
 export function syncTotalsFromShelves(state: GameState): void {
@@ -971,7 +993,7 @@ export function syncTotalsFromShelves(state: GameState): void {
     flare: 0,
   };
   for (const s of state.sideShelfSlots) {
-    if (!s) continue;
+    if (!s || s.kind === 'attachment' || s.isMachine) continue;
     if (s.kind === 'ammo') {
       if (s.id === 'standard') std += s.amount;
       else spec[s.id] += s.amount;
@@ -981,7 +1003,7 @@ export function syncTotalsFromShelves(state: GameState): void {
   }
   for (const h of ['hand-left', 'hand-right'] as const) {
     const b = state.heldBoxes[h];
-    if (!b) continue;
+    if (!b || b.isMachine) continue;
     if (b.kind === 'ammo') {
       if (b.id === 'standard') std += b.amount;
       else spec[b.id] += b.amount;
@@ -1005,7 +1027,7 @@ export function addAmmoToShelves(
   const tryMerge = (i: number) => {
     if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'ammo' && s.id === id) {
+    if (s?.kind === 'ammo' && s.id === id && !s.isMachine) {
       const cap = getAmmoCrateCap(id, s.large);
       if (s.amount < cap) {
         const add = Math.min(cap - s.amount, rem);
@@ -1044,7 +1066,7 @@ export function consumeAmmoFromShelves(
   const tryTake = (i: number) => {
     if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'ammo' && s.id === id && s.amount > 0) {
+    if (s?.kind === 'ammo' && s.id === id && !s.isMachine && s.amount > 0) {
       const t = Math.min(s.amount, rem);
       s.amount -= t;
       rem -= t;
@@ -1062,7 +1084,7 @@ export function consumeAmmoFromShelves(
   for (const h of ['hand-left', 'hand-right'] as const) {
     if (rem <= 0) break;
     const b = state.heldBoxes[h];
-    if (b?.kind === 'ammo' && b.id === id && b.amount > 0) {
+    if (b?.kind === 'ammo' && b.id === id && !b.isMachine && b.amount > 0) {
       const t = Math.min(b.amount, rem);
       b.amount -= t;
       rem -= t;
@@ -1087,7 +1109,7 @@ export function addThrowableToShelves(
   const tryMerge = (i: number) => {
     if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'throwable' && s.id === id) {
+    if (s?.kind === 'throwable' && s.id === id && !s.isMachine) {
       const cap = getThrowableCrateCap(id, s.large);
       if (s.amount < cap) {
         const add = Math.min(cap - s.amount, rem);
@@ -1126,7 +1148,7 @@ export function consumeThrowableFromShelves(
   const tryTake = (i: number) => {
     if (rem <= 0 || i < 0 || i >= state.sideShelfSlots.length) return;
     const s = state.sideShelfSlots[i];
-    if (s?.kind === 'throwable' && s.id === id && s.amount > 0) {
+    if (s?.kind === 'throwable' && s.id === id && !s.isMachine && s.amount > 0) {
       const t = Math.min(s.amount, rem);
       s.amount -= t;
       rem -= t;
@@ -1183,7 +1205,12 @@ export function getArtilleryStatus(
 ): 'unowned' | 'disabled' | 'ready' | 'outOfAmmo' {
   if (!state.hasArtilleryCart) return 'unowned';
   if (!state.artilleryEnabled) return 'disabled';
-  if (!state.artilleryBox || state.artilleryBox.amount <= 0) return 'outOfAmmo';
+  const ab = state.artilleryBox;
+  if (!ab) return 'outOfAmmo';
+  if (ab.isMachine) {
+    return state.cash >= MACHINE_CONFIG.grenadeCostPerUnit ? 'ready' : 'outOfAmmo';
+  }
+  if (ab.amount <= 0) return 'outOfAmmo';
   return 'ready';
 }
 
@@ -1908,5 +1935,10 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     inCityBoulevard: state.inCityBoulevard,
     inCityShelter: state.inCityShelter,
     autoDepartRemaining: state.autoDepartTimer,
+    mpRole: 'solo',
+    mpRoomCode: null,
+    mpStatus: 'idle',
+    mpError: null,
+    mpPlayers: [],
   };
 }

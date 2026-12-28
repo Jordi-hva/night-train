@@ -6,6 +6,7 @@ import {
   Play,
   RotateCcw,
   Unlock,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -22,6 +23,8 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [vrSupported, setVrSupported] = useState(false);
   const [vrError, setVrError] = useState<string | null>(null);
+  const [mpName, setMpName] = useState('');
+  const [joinCode, setJoinCode] = useState('');
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -164,6 +167,19 @@ export default function App() {
                 ${hud.cash}
               </div>
             </div>
+            {hud.mpRoomCode && (
+              <>
+                <div className="h-7 w-px bg-slate-700/80" />
+                <div>
+                  <div className="text-[11px] text-slate-400">
+                    {hud.mpRole === 'host' ? 'Host' : 'Co-op'} · {hud.mpPlayers.length}/4
+                  </div>
+                  <div className="font-display font-bold text-base text-sky-300 font-mono-num tracking-wider">
+                    {hud.mpRoomCode}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Top-Center Station, Driving or Shop Status Banner */}
@@ -449,6 +465,100 @@ export default function App() {
               </div>
             </div>
 
+            <div className="mt-4 pt-4 border-t border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-sky-400" />
+                  Co-op Room (2–4 Players)
+                </span>
+                {hud.mpRoomCode && (
+                  <button
+                    type="button"
+                    onClick={() => void engineRef.current?.leaveRoom()}
+                    className="text-red-300 hover:text-red-200 underline cursor-pointer normal-case font-medium"
+                  >
+                    Leave
+                  </button>
+                )}
+              </div>
+
+              {hud.mpRoomCode ? (
+                <div className="bg-slate-900/80 border border-sky-500/40 rounded-lg p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs text-slate-300">
+                      {hud.mpRole === 'host' ? 'Hosting Room' : 'Joined Room'}
+                    </span>
+                    <span className="font-display font-bold text-lg tracking-[0.2em] text-sky-300 font-mono-num">
+                      {hud.mpRoomCode}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {hud.mpPlayers.map((p) => (
+                      <span
+                        key={p.id}
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-800 text-[11px] text-slate-100 border border-slate-700"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: p.colorHex }}
+                        />
+                        {p.name}
+                        {p.isHost ? ' (Host)' : ''}
+                      </span>
+                    ))}
+                  </div>
+                  {hud.mpRole === 'client' && (
+                    <div className="text-[11px] text-sky-200/80">
+                      Waiting for host to start (put on VR anytime).
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    maxLength={14}
+                    placeholder="Your name (optional)"
+                    value={mpName}
+                    onChange={(e) => setMpName(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={hud.mpStatus === 'connecting'}
+                      onClick={() => void engineRef.current?.hostRoom(mpName)}
+                      className="flex-1 py-2 px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/70 text-sky-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {hud.mpStatus === 'connecting' ? 'Connecting...' : 'Host Room'}
+                    </button>
+                    <input
+                      type="text"
+                      maxLength={4}
+                      placeholder="CODE"
+                      value={joinCode}
+                      onChange={(e) =>
+                        setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                      }
+                      className="w-20 px-2 py-2 rounded-lg bg-slate-900/80 border border-slate-700/80 text-center font-mono-num font-bold text-xs tracking-widest text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={hud.mpStatus === 'connecting' || joinCode.length < 4}
+                      onClick={() => void engineRef.current?.joinRoom(joinCode, mpName)}
+                      className="py-2 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/70 text-emerald-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-40"
+                    >
+                      Join
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {hud.mpError && (
+                <div className="text-xs text-red-400">{hud.mpError}</div>
+              )}
+            </div>
+
             <div className="mt-5 space-y-2.5">
               <button
                 type="button"
@@ -456,7 +566,13 @@ export default function App() {
                 className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>Play (Desktop)</span>
+                <span>
+                  {hud.mpRole === 'host'
+                    ? 'Start Co-op (Desktop)'
+                    : hud.mpRole === 'client'
+                      ? 'Ready (Waiting for Host)'
+                      : 'Play (Desktop)'}
+                </span>
               </button>
 
               <button

@@ -7,6 +7,10 @@ class NightTrainAudio {
   private minigunOsc: OscillatorNode | null = null;
   private minigunFilter: BiquadFilterNode | null = null;
   private minigunGain: GainNode | null = null;
+  private chainsawOsc: OscillatorNode | null = null;
+  private chainsawSubOsc: OscillatorNode | null = null;
+  private chainsawFilter: BiquadFilterNode | null = null;
+  private chainsawGain: GainNode | null = null;
   private truckOsc: OscillatorNode | null = null;
   private truckLfo: OscillatorNode | null = null;
   private truckLfoGain: GainNode | null = null;
@@ -50,6 +54,9 @@ class NightTrainAudio {
     }
     if (muted && this.minigunGain && this.ctx) {
       this.minigunGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
+    }
+    if (muted && this.chainsawGain && this.ctx) {
+      this.chainsawGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02);
     }
     if (muted && this.truckGain && this.ctx) {
       this.truckGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04);
@@ -1057,6 +1064,55 @@ class NightTrainAudio {
     this.minigunOsc.frequency.setTargetAtTime(targetFreq, now, 0.04);
     this.minigunFilter.frequency.setTargetAtTime(targetCutoff, now, 0.04);
     this.minigunGain.gain.setTargetAtTime(targetVol, now, 0.04);
+  }
+
+  public setChainsawSpinLevel(level: number): void {
+    const clamped = Math.max(0, Math.min(1, level));
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (clamped <= 0.01 || this.muted) {
+      if (this.chainsawGain) {
+        this.chainsawGain.gain.setTargetAtTime(0, now, 0.055);
+      }
+      return;
+    }
+    if (!this.chainsawOsc || !this.chainsawSubOsc || !this.chainsawFilter || !this.chainsawGain) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.value = 34;
+
+      const sub = this.ctx.createOscillator();
+      sub.type = 'square';
+      sub.frequency.value = 17;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 260;
+      filter.Q.value = 3.2;
+
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+
+      osc.connect(filter);
+      sub.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start();
+      sub.start();
+
+      this.chainsawOsc = osc;
+      this.chainsawSubOsc = sub;
+      this.chainsawFilter = filter;
+      this.chainsawGain = gain;
+    }
+    // Two-stroke chainsaw sputter-to-roar rising with spinCharge
+    const targetFreq = 32 + clamped * 96;
+    const targetCutoff = 220 + clamped * 880;
+    const targetVol = 0.032 + clamped * 0.125;
+    this.chainsawOsc.frequency.setTargetAtTime(targetFreq, now, 0.045);
+    this.chainsawSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, now, 0.045);
+    this.chainsawFilter.frequency.setTargetAtTime(targetCutoff, now, 0.045);
+    this.chainsawGain.gain.setTargetAtTime(targetVol, now, 0.045);
   }
 
   public playZombieStep(pan = 0, distFactor = 1): void {

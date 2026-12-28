@@ -94,6 +94,11 @@ export interface WeaponSystem {
     rightCtrl: THREE.Object3D | null,
   ) => void;
   getHandWorldPosition: (hand: HandSide, out: THREE.Vector3) => boolean;
+  getHandWorldPose: (
+    hand: HandSide,
+    outPos: THREE.Vector3,
+    outQuat: THREE.Quaternion,
+  ) => boolean;
   isControllerHoldingGun: (ctrl: THREE.Object3D) => boolean;
   getMagWellWorldPosition: (gunId: number, out: THREE.Vector3) => boolean;
   setMagWellHighlight: (gunId: number | null, canInsert: boolean) => void;
@@ -359,6 +364,8 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     stripe: THREE.Mesh;
     stripeMat: THREE.MeshBasicMaterial;
     clasp: THREE.Mesh;
+    machineParts: THREE.Group;
+    machineLedMat: THREE.MeshBasicMaterial;
     canvas: HTMLCanvasElement;
     ctx: CanvasRenderingContext2D;
     tex: THREE.CanvasTexture;
@@ -402,6 +409,52 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       group.add(backSign);
     }
 
+    // Industrial Machine add-on housing (shown only when isMachine === true)
+    const machineParts = new THREE.Group();
+    const machDarkMat = track(
+      new THREE.MeshLambertMaterial({ color: 0x0f172a, flatShading: true }),
+    );
+    const machTrimMat = track(
+      new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true }),
+    );
+    const machineLedMat = track(new THREE.MeshBasicMaterial({ color: 0x34d399 }));
+    const hopperBase = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.18, 0.038, 0.14)),
+      machDarkMat,
+    );
+    hopperBase.position.set(0, 0.184, 0);
+    const hopperRim = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.21, 0.018, 0.17)),
+      machTrimMat,
+    );
+    hopperRim.position.set(0, 0.205, 0);
+    const ventL = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.022, 0.11, 0.17)),
+      machDarkMat,
+    );
+    ventL.position.set(-0.158, 0.088, 0);
+    const ventR = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.022, 0.11, 0.17)),
+      machDarkMat,
+    );
+    ventR.position.set(0.158, 0.088, 0);
+    const ledFront = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.22, 0.022, 0.016)),
+      machineLedMat,
+    );
+    ledFront.position.set(0, 0.148, -0.115);
+    machineParts.add(hopperBase, hopperRim, ventL, ventR, ledFront);
+    if (doubleSidedSign) {
+      const ledBack = new THREE.Mesh(
+        track(new THREE.BoxGeometry(0.22, 0.022, 0.016)),
+        machineLedMat,
+      );
+      ledBack.position.set(0, 0.148, 0.115);
+      machineParts.add(ledBack);
+    }
+    machineParts.visible = false;
+    group.add(machineParts);
+
     group.visible = false;
     return {
       group,
@@ -409,6 +462,8 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       stripe,
       stripeMat,
       clasp,
+      machineParts,
+      machineLedMat,
       canvas,
       ctx,
       tex,
@@ -423,8 +478,9 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     amount: number,
     large = false,
     baseScale = 1,
+    isMachine = false,
   ) => {
-    const sig = `${kind}:${id}:${amount}:${large ? 1 : 0}:${baseScale}`;
+    const sig = `${kind}:${id}:${amount}:${large ? 1 : 0}:${baseScale}:${isMachine ? 1 : 0}`;
     if (cv.lastSig === sig) return;
     cv.lastSig = sig;
     const isAmmo = kind === 'ammo';
@@ -433,10 +489,44 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
     const accentHex = ammoCfg ? ammoCfg.bulletColor : thrCfg!.color;
     const crateHex = ammoCfg ? ammoCfg.crateColor : thrCfg!.crateColor;
     const shortBase = ammoCfg ? ammoCfg.shortLabel : `GRN ${thrCfg!.shortLabel}`;
-    const shortText = large ? `${shortBase} XL` : shortBase;
+    const shortText = isMachine
+      ? `${ammoCfg ? ammoCfg.shortLabel : thrCfg!.shortLabel} MACH`
+      : large
+        ? `${shortBase} XL`
+        : shortBase;
     const hex = `#${accentHex.toString(16).padStart(6, '0')}`;
+    const wide = large || isMachine;
 
-    cv.group.scale.set(baseScale * (large ? 1.38 : 1), baseScale, baseScale);
+    cv.group.scale.set(baseScale * (wide ? 1.38 : 1), baseScale, baseScale);
+    cv.machineParts.visible = isMachine;
+    cv.machineLedMat.color.setHex(accentHex);
+
+    if (isMachine) {
+      const rateText = isAmmo
+        ? id === 'standard'
+          ? '$1 : 2 RD'
+          : '$1 : 1 RD'
+        : '$20 : 1 GRN';
+      cv.bodyMat.color.setHex(crateHex);
+      cv.stripe.visible = false;
+      cv.clasp.visible = false;
+
+      cv.ctx.fillStyle = '#070b14';
+      cv.ctx.fillRect(0, 0, 192, 80);
+      cv.ctx.strokeStyle = hex;
+      cv.ctx.lineWidth = 7;
+      cv.ctx.strokeRect(3, 3, 186, 74);
+      cv.ctx.fillStyle = hex;
+      cv.ctx.font = 'bold 22px monospace';
+      cv.ctx.textAlign = 'center';
+      cv.ctx.fillText(shortText, 96, 30);
+      cv.ctx.fillStyle = '#fde047';
+      cv.ctx.font = 'bold 24px monospace';
+      cv.ctx.fillText(rateText, 96, 62);
+      cv.tex.needsUpdate = true;
+      return;
+    }
+
     cv.bodyMat.color.setHex(amount > 0 ? crateHex : 0x1e2430);
     cv.stripe.visible = !isAmmo;
     cv.stripeMat.color.setHex(accentHex);
@@ -991,6 +1081,19 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       return true;
     },
 
+    getHandWorldPose(
+      hand: HandSide,
+      outPos: THREE.Vector3,
+      outQuat: THREE.Quaternion,
+    ): boolean {
+      const ctrl = hand === 'hand-left' ? leftControllerRef : rightControllerRef;
+      if (!ctrl) return false;
+      ctrl.updateMatrixWorld(true);
+      ctrl.getWorldPosition(outPos);
+      ctrl.getWorldQuaternion(outQuat);
+      return true;
+    },
+
     isControllerHoldingGun(ctrl: THREE.Object3D): boolean {
       for (const rig of gunRigs.values()) {
         if (rig.root.parent === ctrl) return true;
@@ -1315,10 +1418,19 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         } else {
           setPuckSet(vis.puck, null);
           vis.crate.group.visible = true;
-          paintCrateVisual(vis.crate, item.kind, item.id, item.amount, Boolean(item.large), 1);
-          if (item.kind === 'throwable' && item.amount > 0) {
+          paintCrateVisual(
+            vis.crate,
+            item.kind,
+            item.id,
+            item.amount,
+            Boolean(item.large),
+            1,
+            Boolean(item.isMachine),
+          );
+          if (item.kind === 'throwable' && (item.isMachine || item.amount > 0)) {
             const tCfg = THROWABLES[item.id];
             vis.topGrenade.group.visible = true;
+            vis.topGrenade.group.position.set(0, item.isMachine ? 0.255 : 0.225, 0);
             vis.topGrenade.bodyMat.color.setHex(tCfg.crateColor);
             vis.topGrenade.bandMat.color.setHex(tCfg.color);
           } else {
@@ -1341,25 +1453,40 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           artillerySlotAnchor.add(artilleryBoxVisual.topGrenade.group);
         }
         const ab = state.artilleryBox;
-        if (!ab || ab.amount <= 0) {
+        if (!ab || (!ab.isMachine && ab.amount <= 0)) {
           artilleryBoxVisual.bottomCrate.group.visible = false;
           artilleryBoxVisual.topCrate.group.visible = false;
           artilleryBoxVisual.topGrenade.group.visible = false;
         } else {
           const tCfg = THROWABLES[ab.id];
-          const perCrate = tCfg.crateCount;
-          const isStacked = ab.amount > perCrate;
-          const bottomAmt = isStacked ? perCrate : ab.amount;
-          const topAmt = isStacked ? ab.amount - perCrate : 0;
-          artilleryBoxVisual.bottomCrate.group.visible = true;
-          paintCrateVisual(artilleryBoxVisual.bottomCrate, 'throwable', ab.id, bottomAmt);
-          if (isStacked) {
-            artilleryBoxVisual.topCrate.group.visible = true;
-            paintCrateVisual(artilleryBoxVisual.topCrate, 'throwable', ab.id, topAmt);
-            artilleryBoxVisual.topGrenade.group.position.set(0, 0.165 + 0.225, 0);
-          } else {
+          if (ab.isMachine) {
+            artilleryBoxVisual.bottomCrate.group.visible = true;
+            paintCrateVisual(
+              artilleryBoxVisual.bottomCrate,
+              'throwable',
+              ab.id,
+              1,
+              true,
+              1,
+              true,
+            );
             artilleryBoxVisual.topCrate.group.visible = false;
-            artilleryBoxVisual.topGrenade.group.position.set(0, 0.225, 0);
+            artilleryBoxVisual.topGrenade.group.position.set(0, 0.255, 0);
+          } else {
+            const perCrate = tCfg.crateCount;
+            const isStacked = ab.amount > perCrate;
+            const bottomAmt = isStacked ? perCrate : ab.amount;
+            const topAmt = isStacked ? ab.amount - perCrate : 0;
+            artilleryBoxVisual.bottomCrate.group.visible = true;
+            paintCrateVisual(artilleryBoxVisual.bottomCrate, 'throwable', ab.id, bottomAmt);
+            if (isStacked) {
+              artilleryBoxVisual.topCrate.group.visible = true;
+              paintCrateVisual(artilleryBoxVisual.topCrate, 'throwable', ab.id, topAmt);
+              artilleryBoxVisual.topGrenade.group.position.set(0, 0.165 + 0.225, 0);
+            } else {
+              artilleryBoxVisual.topCrate.group.visible = false;
+              artilleryBoxVisual.topGrenade.group.position.set(0, 0.225, 0);
+            }
           }
           artilleryBoxVisual.topGrenade.group.visible = true;
           artilleryBoxVisual.topGrenade.bodyMat.color.setHex(tCfg.crateColor);
@@ -1659,7 +1786,15 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         const hv = heldBoxVisuals[h];
         hv.group.visible = Boolean(hb);
         if (hb) {
-          paintCrateVisual(hv, hb.kind, hb.id, hb.amount, Boolean(hb.large), 0.76);
+          paintCrateVisual(
+            hv,
+            hb.kind,
+            hb.id,
+            hb.amount,
+            Boolean(hb.large),
+            0.76,
+            Boolean(hb.isMachine),
+          );
         }
       }
 
@@ -1785,8 +1920,20 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         rig.slideKick = THREE.MathUtils.damp(rig.slideKick, 0, 22, dt);
         rig.jabKick = THREE.MathUtils.damp(rig.jabKick, 0, 14, dt);
         rig.slideGroup.position.z = rig.slideBaseZ + rig.slideKick;
-        if (rig.barrelSpinGroup && rig.spinSpeed > 0.01) {
-          rig.barrelSpinGroup.rotation.z += rig.spinSpeed * dt;
+        if (rig.barrelSpinGroup) {
+          if (rig.weaponId === 'chainsaw') {
+            if (rig.spinSpeed > 0.05) {
+              const prevZ = rig.barrelSpinGroup.position.z;
+              let nextZ = prevZ - (rig.spinSpeed * 0.055) * dt;
+              while (nextZ < -0.078) nextZ += 0.078;
+              rig.barrelSpinGroup.position.z = nextZ;
+              rig.barrelSpinGroup.position.x = (Math.random() - 0.5) * 0.002 * (rig.spinSpeed / 26);
+            } else {
+              rig.barrelSpinGroup.position.x = 0;
+            }
+          } else if (rig.spinSpeed > 0.01) {
+            rig.barrelSpinGroup.rotation.z += rig.spinSpeed * dt;
+          }
         }
 
         if (mode === 'desktop' && id === activeDesktopGunId && rig.root.parent === desktopCameraRef) {

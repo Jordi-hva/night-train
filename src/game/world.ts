@@ -2783,12 +2783,18 @@ export function createWorld(scene: THREE.Scene): WorldController {
 
     const artyStatus = getArtilleryStatus(state);
     if (artyStatus !== 'unowned') {
-      const amt = state.artilleryBox?.amount ?? 0;
+      const ab = state.artilleryBox;
+      const amtLabel = ab?.isMachine ? 'INF' : `${ab?.amount ?? 0}`;
       const aStyle =
         artyStatus === 'ready'
-          ? { text: `READY · ${amt}`, border: '#22c55e', bg: '#052e16', fg: '#86efac' }
+          ? { text: `READY · ${amtLabel}`, border: '#22c55e', bg: '#052e16', fg: '#86efac' }
           : artyStatus === 'outOfAmmo'
-            ? { text: 'NO AMMO', border: '#ef4444', bg: '#450a0a', fg: '#fca5a5' }
+            ? {
+                text: ab?.isMachine ? 'NEED $20' : 'NO AMMO',
+                border: '#ef4444',
+                bg: '#450a0a',
+                fg: '#fca5a5',
+              }
             : { text: 'DISABLED', border: '#475569', bg: '#0f172a', fg: '#64748b' };
       drawMiniBadge(486, 18, 'ARTILLERY', aStyle.text, aStyle.border, aStyle.bg, aStyle.fg);
     }
@@ -2808,6 +2814,21 @@ export function createWorld(scene: THREE.Scene): WorldController {
     dashCtx.font = 'bold 24px monospace';
     dashCtx.fillText(`$${state.cash}`, 362, 40);
     dashCtx.textBaseline = 'alphabetic';
+
+    // Endless City Boulevard warning strip displayed right on the cart dashboard (no traveling roadside sign)
+    if (state.inCityBoulevard && !state.inCityShelter) {
+      dashCtx.fillStyle = '#450a0a';
+      dashCtx.fillRect(20, 260, 600, 42);
+      dashCtx.strokeStyle = '#ef4444';
+      dashCtx.lineWidth = 4;
+      dashCtx.strokeRect(20, 260, 600, 42);
+      dashCtx.textAlign = 'center';
+      dashCtx.textBaseline = 'middle';
+      dashCtx.fillStyle = '#fef08a';
+      dashCtx.font = 'bold 22px monospace';
+      dashCtx.fillText('NO STOPPING · HORDE ZONE · KEEP MOVING', 320, 281);
+      dashCtx.textBaseline = 'alphabetic';
+    }
 
     // Optional Rail Map: subway-style vertical line with vector symbols for the next 3 stops
     if (state.hasRailMap && state.stops.length > 0) {
@@ -3116,13 +3137,13 @@ export function createWorld(scene: THREE.Scene): WorldController {
           dashCtx.fillText('SAFE', lineX, y + 0.5);
           dashCtx.textBaseline = 'alphabetic';
         } else if (isCityShelterStop(stopWave)) {
-          dashCtx.fillStyle = '#059669';
-          dashCtx.fillRect(lineX - 26, y - 9, 52, 18);
-          dashCtx.fillStyle = '#ecfdf5';
+          dashCtx.fillStyle = '#d97706';
+          dashCtx.fillRect(lineX - 28, y - 9, 56, 18);
+          dashCtx.fillStyle = '#0f172a';
           dashCtx.font = 'bold 10px monospace';
           dashCtx.textAlign = 'center';
           dashCtx.textBaseline = 'middle';
-          dashCtx.fillText('SHLTR', lineX, y + 0.5);
+          dashCtx.fillText('CHKPT', lineX, y + 0.5);
           dashCtx.textBaseline = 'alphabetic';
         } else if (isCityBoulevardStop(stopWave)) {
           dashCtx.fillStyle = '#7f1d1d';
@@ -3182,27 +3203,29 @@ export function createWorld(scene: THREE.Scene): WorldController {
           : '#64748b';
     dashCtx.font = warnUnarmed ? 'bold 19px monospace' : 'bold 21px monospace';
     const autoDep = state.phase === 'shop' && state.autoDepartTimer > 0;
-    dashCtx.fillText(
-      warnUnarmed
-        ? 'UNARMED! PRESS AGAIN TO DEPART'
-        : odReady
-          ? 'BUTTON: EMERGENCY DEPART READY'
-          : odLocked
-            ? 'EMERGENCY DEPART COOLING'
-            : inStationNow
-              ? 'PRESS BUTTON: DEPART STATION'
-              : autoDep
-                ? `AUTO-DEPARTING · ${state.autoDepartTimer.toFixed(1)}s`
-                : state.inSafeZone && inShopNow
-                  ? 'SAFE ZONE · PRESS DEPART FOR CITY'
-                  : state.inCityShelter && inShopNow
-                    ? 'SAFE SHELTER · PRESS NEXT STOP'
-                    : inShopNow
-                      ? 'PRESS BUTTON: NEXT STOP'
-                      : 'ENGINE RUNNING',
-      320,
-      286,
-    );
+    if (!(state.inCityBoulevard && !state.inCityShelter)) {
+      dashCtx.fillText(
+        warnUnarmed
+          ? 'UNARMED! PRESS AGAIN TO DEPART'
+          : odReady
+            ? 'BUTTON: EMERGENCY DEPART READY'
+            : odLocked
+              ? 'EMERGENCY DEPART COOLING'
+              : inStationNow
+                ? 'PRESS BUTTON: DEPART STATION'
+                : autoDep
+                  ? `AUTO-DEPARTING · ${state.autoDepartTimer.toFixed(1)}s`
+                  : state.inSafeZone && inShopNow
+                    ? 'SAFE ZONE · PRESS DEPART FOR CITY'
+                    : state.inCityShelter && inShopNow
+                      ? 'CHECKPOINT · PRESS NEXT STOP'
+                      : inShopNow
+                        ? 'PRESS BUTTON: NEXT STOP'
+                        : 'ENGINE RUNNING',
+        320,
+        286,
+      );
+    }
     dashTex.needsUpdate = true;
   };
 
@@ -5193,6 +5216,9 @@ export function createWorld(scene: THREE.Scene): WorldController {
     if (action === 'artillery:slot') {
       if (state.artilleryBox) {
         const cfg = THROWABLES[state.artilleryBox.id];
+        if (state.artilleryBox.isMachine) {
+          return `Artillery Machine: ${cfg.label} ($20/shot · INF) · [Right-Click] Remove`;
+        }
         return `Artillery Ammo: ${cfg.label} (x${state.artilleryBox.amount}) · [E / Click] Load/Swap`;
       }
       return 'Artillery Ammo Slot · [E / Click] Load Grenade Box';
@@ -6203,7 +6229,7 @@ export function createWorld(scene: THREE.Scene): WorldController {
         const shelfKey = state.sideShelfSlots
           .map((s) =>
             s
-              ? `${s.kind[0]}:${s.id}:${s.kind === 'attachment' ? 1 : `${s.amount}${s.large ? 'L' : ''}`}`
+              ? `${s.kind[0]}:${s.id}:${s.kind === 'attachment' ? 1 : `${s.amount}${s.large ? 'L' : ''}${s.isMachine ? 'M' : ''}`}`
               : '',
           )
           .join(',');

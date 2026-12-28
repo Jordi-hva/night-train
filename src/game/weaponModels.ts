@@ -514,13 +514,19 @@ export function buildWeaponRig(
   let laserModule: THREE.Group;
   let magRingRotX = Math.PI / 2;
 
-  if (weaponId === 'knife' || weaponId === 'spear' || weaponId === 'sword') {
+  if (
+    weaponId === 'knife' ||
+    weaponId === 'spear' ||
+    weaponId === 'sword' ||
+    weaponId === 'chainsaw'
+  ) {
     const emptyGroup = () => {
       const g = new THREE.Group();
       g.visible = false;
       return g;
     };
     const meleeTip = new THREE.Object3D();
+    let meleeSpinGroup: THREE.Group | null = null;
 
     if (weaponId === 'knife') {
       // Tactical Combat Knife: wrapped grip, flared guard, chunky clip-point blade
@@ -590,7 +596,7 @@ export function buildWeaponRig(
       spearHead.position.set(0, -0.01, -1.39);
       root.add(spearHead);
       meleeTip.position.set(0, -0.01, -1.61);
-    } else {
+    } else if (weaponId === 'sword') {
       // Broad Sword: leather grip, heavy amber pommel, steel crossguard, wide beveled double-edge blade
       const grip = new THREE.Mesh(
         track(new THREE.CylinderGeometry(0.018, 0.021, 0.18, 6)),
@@ -633,6 +639,65 @@ export function buildWeaponRig(
       // Central fuller ridge
       addBox(root, 0.021, 0.014, 0.62, mats.gunmetal, 0, -0.008, -0.39, track);
       meleeTip.position.set(0, -0.008, -1.01);
+    } else {
+      // Top-tier Chainsaw: chunky orange low-poly engine body, wrap handle, rear trigger grip, long steel bar & moving chain teeth
+      const orangeBodyMat = track(
+        new THREE.MeshLambertMaterial({ color: 0xea580c, flatShading: true }),
+      );
+      const chainSteelMat = track(
+        new THREE.MeshLambertMaterial({ color: 0x0f172a, flatShading: true }),
+      );
+      const toothMat = track(
+        new THREE.MeshLambertMaterial({ color: 0xe2e8f0, flatShading: true }),
+      );
+      // Engine casing
+      addBox(root, 0.145, 0.155, 0.25, orangeBodyMat, 0, 0.02, -0.09, track);
+      addBox(root, 0.152, 0.036, 0.26, mats.darkFrame, 0, -0.055, -0.09, track);
+      // Cooling louver side plate + exhaust muffler
+      addBox(root, 0.025, 0.09, 0.14, mats.darkFrame, 0.075, 0.028, -0.1, track);
+      addBox(root, 0.03, 0.08, 0.11, mats.gunmetal, -0.08, 0.015, -0.12, track);
+      // Rear grip + handguard + trigger
+      addBox(root, 0.044, 0.05, 0.15, mats.darkFrame, 0, -0.01, 0.09, track);
+      addBox(root, 0.052, 0.11, 0.025, mats.darkFrame, 0, 0.035, 0.155, track);
+      addBox(root, 0.048, 0.024, 0.13, orangeBodyMat, 0, 0.095, 0.09, track);
+      // Front wrap handle bar
+      addBox(root, 0.19, 0.022, 0.022, mats.darkFrame, 0, 0.13, -0.08, track);
+      addBox(root, 0.022, 0.12, 0.022, mats.darkFrame, -0.085, 0.07, -0.08, track);
+      addBox(root, 0.022, 0.12, 0.022, mats.darkFrame, 0.085, 0.07, -0.08, track);
+      // Kickback shield
+      addBox(root, 0.11, 0.095, 0.018, orangeBodyMat, 0, 0.095, -0.19, track);
+      // Fuel cap & pull-start accent
+      const cap = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.022, 0.022, 0.02, 6)),
+        mats.quickMagTrim,
+      );
+      cap.position.set(-0.04, 0.102, -0.02);
+      root.add(cap);
+
+      // Steel guide bar extending straight forward (-Z)
+      addBox(root, 0.018, 0.095, 0.64, mats.bladeSteel, 0, 0.005, -0.52, track);
+      // Rounded bar nose
+      const nose = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.048, 0.048, 0.018, 8)),
+        mats.bladeSteel,
+      );
+      nose.rotation.z = Math.PI / 2;
+      nose.position.set(0, 0.005, -0.84);
+      root.add(nose);
+      // Black chain track rail
+      addBox(root, 0.024, 0.016, 0.64, chainSteelMat, 0, 0.056, -0.52, track);
+      addBox(root, 0.024, 0.016, 0.64, chainSteelMat, 0, -0.046, -0.52, track);
+
+      // Moving chain teeth group (driven by spinSpeed in weapons.update without spinning the bar)
+      meleeSpinGroup = new THREE.Group();
+      for (let i = 0; i < 8; i++) {
+        const tz = -0.24 - i * 0.078;
+        addBox(meleeSpinGroup, 0.026, 0.018, 0.024, toothMat, 0, 0.068, tz, track);
+        addBox(meleeSpinGroup, 0.026, 0.018, 0.024, toothMat, 0, -0.058, tz, track);
+      }
+      root.add(meleeSpinGroup);
+
+      meleeTip.position.set(0, 0.005, -0.89);
     }
 
     root.add(meleeTip);
@@ -668,7 +733,7 @@ export function buildWeaponRig(
       root,
       slideGroup,
       cylinderGroup: null,
-      barrelSpinGroup: null,
+      barrelSpinGroup: meleeSpinGroup,
       slideBaseZ: 0,
       muzzlePoint: dummyMuzzle,
       baseMuzzleZ: meleeTip.position.z,

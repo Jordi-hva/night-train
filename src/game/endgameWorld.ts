@@ -11,6 +11,7 @@ import {
   UPGRADES,
   WEAPONS,
   applyDirectionalFog,
+  isCityShelterStop,
 } from './config';
 import {
   GameState,
@@ -48,22 +49,6 @@ export interface EndgameWorldController {
 }
 
 const _dummy = new THREE.Object3D();
-
-const MACHINE_ORDER: Array<{
-  id: AmmoTypeId | 'grenade';
-  short: string;
-  color: string;
-  hex: number;
-  ratioText: string;
-}> = [
-  { id: 'standard', short: 'STD', color: '#84cc16', hex: 0x65a30d, ratioText: '$1:2' },
-  { id: 'shock', short: 'SHK', color: '#facc15', hex: 0xca8a04, ratioText: '$1:1' },
-  { id: 'freeze', short: 'FRZ', color: '#38bdf8', hex: 0x0284c7, ratioText: '$1:1' },
-  { id: 'explosive', short: 'EXP', color: '#f87171', hex: 0xb91c1c, ratioText: '$1:1' },
-  { id: 'toxic', short: 'TOX', color: '#c084fc', hex: 0x7e22ce, ratioText: '$1:1' },
-  { id: 'ap', short: 'AP', color: '#cbd5e1', hex: 0x475569, ratioText: '$1:1' },
-  { id: 'grenade', short: 'FRG', color: '#fb923c', hex: 0xc2410c, ratioText: '$20:1' },
-];
 
 function offerTitle(offer: ShopOffer): string {
   if (offer.kind === 'repair') return 'Repair Cart';
@@ -165,7 +150,7 @@ function makeWarningTexture(
 
 export function createEndgameWorld(
   scene: THREE.Scene,
-  cartGroup: THREE.Group,
+  _cartGroup: THREE.Group,
 ): EndgameWorldController {
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends THREE.BufferGeometry | THREE.Material | THREE.Texture>(
@@ -605,11 +590,7 @@ export function createEndgameWorld(
       const cost = getOfferCost(state, offer);
       let done = false;
       if (offer.kind === 'repair') done = getRepairCost(state) <= 0;
-      else if (offer.kind === 'ammoMachine') {
-        done = state.ownedAmmoMachines.includes(offer.ammoType);
-      } else if (offer.kind === 'grenadeMachine') {
-        done = state.ownedGrenadeMachine;
-      } else if (offer.kind === 'attachment') {
+      else if (offer.kind === 'attachment') {
         done = !state.guns.some((g) => gunNeedsAttachment(g, offer.attachmentId));
       } else if (offer.kind === 'ammoCrate' && !state.inVR) {
         done =
@@ -619,6 +600,11 @@ export function createEndgameWorld(
         done =
           findSideShelfSlotForThrowable(state, offer.throwableType, true) === -1 &&
           isSideShelfFull(state);
+      } else if (
+        (offer.kind === 'ammoMachine' || offer.kind === 'grenadeMachine') &&
+        !state.inVR
+      ) {
+        done = isSideShelfFull(state);
       }
 
       const needsHand =
@@ -626,7 +612,10 @@ export function createEndgameWorld(
           offer.kind === 'magazine' ||
           offer.kind === 'deployable' ||
           (state.inVR &&
-            (offer.kind === 'ammoCrate' || offer.kind === 'throwableCrate'))) &&
+            (offer.kind === 'ammoCrate' ||
+              offer.kind === 'throwableCrate' ||
+              offer.kind === 'ammoMachine' ||
+              offer.kind === 'grenadeMachine'))) &&
         !freeHand;
       const canAfford = offer.kind === 'repair' ? state.cash >= 1 : state.cash >= cost;
       const ok = !done && !needsHand && canAfford;
@@ -741,180 +730,211 @@ export function createEndgameWorld(
   }
   boulevardGroup.add(benchInst, statueInst);
 
-  // Roadside "NO STOPPING" hazard sign shown during non-shelter boulevard stops
-  const noStopTex = makeWarningTexture(
-    '#450a0a',
-    '#ef4444',
-    'NO STOPPING',
-    'HORDE ZONE · KEEP MOVING',
-    '#fef08a',
-    '#fca5a5',
-    track,
-  );
-  const noStopGroup = new THREE.Group();
-  noStopGroup.position.set(4.5, 0, -6.5);
-  noStopGroup.rotation.y = -0.35;
-  const nsPost = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 2.8, 0.14)), mkLam(0x334155));
-  nsPost.position.y = 1.4;
-  const nsFace = new THREE.Mesh(
-    track(new THREE.PlaneGeometry(2.6, 0.65)),
-    track(new THREE.MeshBasicMaterial({ map: noStopTex, fog: false })),
-  );
-  nsFace.position.set(0, 2.75, 0.08);
-  const nsBeaconMat = mkGlow(0xef4444, true);
-  const nsBeacon = new THREE.Mesh(track(new THREE.BoxGeometry(0.24, 0.24, 0.24)), nsBeaconMat);
-  nsBeacon.position.set(0, 3.22, 0.08);
-  noStopGroup.add(nsPost, nsFace, nsBeacon);
-  boulevardGroup.add(noStopGroup);
-
-  // --- 4. Safe Shelter Tunnel (Stops 35, 40, 45, ...) ---
+  // --- 4. Armored Quarantine Checkpoint Bridge-Gatehouse (Stops 35, 40, 45, ...) ---
+  // Fortified bridge-gatehouse spanning the city boulevard with heavy side barricades,
+  // floodlight towers, track-side warning stripes, and twin sliding steel blast gates.
   const shelterGroup = new THREE.Group();
   shelterGroup.visible = false;
   scene.add(shelterGroup);
 
-  const shelterConc = mkLam(0x334155);
-  const shelterDark = mkLam(0x1e293b);
-  const shelterStripMat = mkGlow(0x6ee7b7, true);
-  const addSh = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+  const cpSteelMat = mkLam(0x1e293b);
+  const cpArmorMat = mkLam(0x334155);
+  const cpConcreteMat = mkLam(0x475569);
+  const cpHazardYellowMat = mkLam(0xeab308);
+  const cpHazardDarkMat = mkLam(0x111827);
+  const cpFloodGlowMat = mkGlow(0xfffbeb, true);
+  const cpSafeStripMat = mkGlow(0x34d399, true);
+  const cpStrobeMat = mkGlow(0xf59e0b, true);
+  const cpRedStrobeMat = mkGlow(0xef4444, true);
+
+  const addCP = (
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+  ) => {
     const m = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, d)), mat);
     m.position.set(x, y, z);
     shelterGroup.add(m);
     return m;
   };
-  addSh(0.9, 4.9, 17, -4.6, 2.45, 0, shelterConc);
-  addSh(0.9, 4.9, 17, 4.6, 2.45, 0, shelterConc);
-  addSh(10.1, 0.85, 17, 0, 5.0, 0, shelterConc);
+
+  // Massive overhead bridge-gatehouse deck spanning boulevard (connecting skyscrapers left & right)
+  addCP(32, 1.55, 17.6, 0, 5.85, 0, cpArmorMat);
+  addCP(32.4, 0.36, 18.2, 0, 6.72, 0, cpConcreteMat);
+  // Lower steel soffit trim + emerald ceiling bay strips over the tracks
+  addCP(9.6, 0.22, 16.4, 0, 5.0, 0, cpSteelMat);
   for (const lz of [-5.2, 0, 5.2]) {
-    addSh(4.8, 0.09, 0.24, 0, 4.52, lz, shelterStripMat);
+    addCP(5.2, 0.08, 0.28, 0, 4.86, lz, cpSafeStripMat);
+  }
+  // Upper parapet railings flanking the bridge span
+  addCP(32, 0.65, 0.45, 0, 7.15, 8.75, cpSteelMat);
+  addCP(32, 0.65, 0.45, 0, 7.15, -8.75, cpSteelMat);
+
+  // Heavy fortified boulevard flank walls + sloped buttresses + armored pilasters
+  for (const s of [-1, 1] as const) {
+    // Inner track-corridor blast wall
+    addCP(1.35, 5.1, 17.4, s * 5.05, 2.55, 0, cpConcreteMat);
+    // Outer wing walls sealing boulevard sidewalks up to the skyscrapers
+    addCP(10.6, 4.4, 1.5, s * 10.6, 2.2, 8.1, cpArmorMat);
+    addCP(10.6, 4.4, 1.5, s * 10.6, 2.2, -8.1, cpArmorMat);
+    // Reinforced vertical rib pilasters inside the checkpoint bay
+    for (const pz of [-7.5, -2.5, 2.5, 7.5]) {
+      addCP(0.55, 5.1, 0.72, s * 4.28, 2.55, pz, cpSteelMat);
+      // Warm amber strip along inner bay wall for clear low-light framing
+      addCP(0.12, 0.14, 2.2, s * 4.35, 1.55, pz + (pz > 0 ? -1.4 : 1.4), cpSafeStripMat);
+    }
+    // Diagonal warning-stripe barrier base flanking the rails (front & rear approaches)
+    for (const zSign of [-1, 1] as const) {
+      // Heavy jersey barricade blocks outside the gates
+      addCP(0.85, 1.15, 4.2, s * 3.15, 0.575, zSign * 11.4, cpConcreteMat);
+      addCP(0.92, 0.24, 4.24, s * 3.15, 1.04, zSign * 11.4, cpHazardYellowMat);
+      // Alternating black/yellow hazard chevron blocks along lower inner portal jambs
+      for (let k = 0; k < 4; k++) {
+        addCP(
+          0.95,
+          0.52,
+          0.26,
+          s * 3.95,
+          0.42 + k * 0.78,
+          zSign * 8.68,
+          k % 2 === 0 ? cpHazardYellowMat : cpHazardDarkMat,
+        );
+      }
+      // Track-level painted warning sleepers spanning across rails at gate thresholds
+      for (let t = 0; t < 5; t++) {
+        addCP(
+          0.85,
+          0.04,
+          0.55,
+          -2.4 + t * 1.2,
+          0.03,
+          zSign * 9.8,
+          t % 2 === 0 ? cpHazardYellowMat : cpHazardDarkMat,
+        );
+      }
+      // Tall corner floodlight towers rising above the bridge parapet (fake emissive lamps, zero point lights)
+      const tx = s * 7.8;
+      const tz = zSign * 8.1;
+      addCP(0.55, 6.2, 0.55, tx, 9.6, tz, cpSteelMat);
+      addCP(1.85, 0.42, 0.42, tx, 12.6, tz, cpArmorMat);
+      const lampHousing = addCP(1.45, 0.34, 0.24, tx, 12.45, tz + zSign * 0.24, cpFloodGlowMat);
+      lampHousing.rotation.x = zSign * 0.32;
+      // Inner gate-edge strobe beacons
+      addCP(0.32, 0.38, 0.32, s * 3.85, 5.25, zSign * 8.95, zSign > 0 ? cpStrobeMat : cpRedStrobeMat);
+    }
+    // Elevated sentry guard box perched on each outer parapet flank
+    addCP(3.6, 2.5, 3.0, s * 11.4, 8.15, 0, cpArmorMat);
+    addCP(3.75, 0.22, 3.2, s * 11.4, 9.48, 0, cpSteelMat);
+    addCP(0.14, 0.72, 2.1, s * 9.56, 8.35, 0, cpFloodGlowMat);
   }
 
-  // Sliding steel blast doors at front (-Z) & rear (+Z) of shelter tunnel
-  const shDoorFront = addSh(8.4, 4.6, 0.42, 0, 2.3, -8.35, shelterDark);
-  const shDoorRear = addSh(8.4, 4.6, 0.42, 0, 2.3, 8.35, shelterDark);
-
-  const shSignCanvas = document.createElement('canvas');
-  shSignCanvas.width = 768;
-  shSignCanvas.height = 128;
-  const shSignCtx = shSignCanvas.getContext('2d')!;
-  const shSignTex = track(new THREE.CanvasTexture(shSignCanvas));
-  shSignTex.colorSpace = THREE.SRGBColorSpace;
-  const shSign = new THREE.Mesh(
-    track(new THREE.PlaneGeometry(5.8, 0.96)),
-    track(new THREE.MeshBasicMaterial({ map: shSignTex, fog: false })),
-  );
-  shSign.position.set(0, 4.95, 8.62);
-  shelterGroup.add(shSign);
-  const shSignFront = new THREE.Mesh(
-    track(new THREE.PlaneGeometry(5.8, 0.96)),
-    track(new THREE.MeshBasicMaterial({ map: shSignTex, fog: false })),
-  );
-  shSignFront.position.set(0, 4.95, -8.62);
-  shSignFront.rotation.y = Math.PI;
-  shelterGroup.add(shSignFront);
-  let lastShelterLabelStop = -1;
-
-  const shBeaconPivot = new THREE.Group();
-  shBeaconPivot.position.set(0, 5.6, 7.6);
-  const shBeaconArm = new THREE.Mesh(
-    track(new THREE.BoxGeometry(0.6, 0.22, 0.22)),
-    mkGlow(0xfbbf24, true),
-  );
-  shBeaconPivot.add(shBeaconArm);
-  shelterGroup.add(shBeaconPivot);
-
-  const drawShelterSign = (stopNum: number) => {
-    shSignCtx.fillStyle = '#052e16';
-    shSignCtx.fillRect(0, 0, 768, 128);
-    shSignCtx.strokeStyle = '#34d399';
-    shSignCtx.lineWidth = 8;
-    shSignCtx.strokeRect(4, 4, 760, 120);
-    shSignCtx.fillStyle = '#d1fae5';
-    shSignCtx.font = 'bold 44px sans-serif';
-    shSignCtx.textAlign = 'center';
-    shSignCtx.textBaseline = 'middle';
-    shSignCtx.fillText(`SAFE SHELTER · STOP ${stopNum}`, 384, 50);
-    shSignCtx.fillStyle = '#fbbf24';
-    shSignCtx.font = 'bold 24px monospace';
-    shSignCtx.fillText('BLAST DOORS SEALED · RESTOCK & PRESS DEPART', 384, 96);
-    shSignTex.needsUpdate = true;
+  // Twin animated sliding steel blast gate leaves at FRONT (-Z) and REAR (+Z) portals
+  const buildBlastGatePair = (zPos: number) => {
+    const leftLeaf = new THREE.Group();
+    const rightLeaf = new THREE.Group();
+    const makeLeaf = (g: THREE.Group, xOffset: number) => {
+      const panel = new THREE.Mesh(
+        track(new THREE.BoxGeometry(3.8, 4.95, 0.48)),
+        cpSteelMat,
+      );
+      panel.position.set(xOffset, 2.475, 0);
+      g.add(panel);
+      // Horizontal heavy armor ribs & hazard stripe bar
+      const ribTop = new THREE.Mesh(
+        track(new THREE.BoxGeometry(3.82, 0.34, 0.56)),
+        cpArmorMat,
+      );
+      ribTop.position.set(xOffset, 3.8, 0);
+      const ribBot = new THREE.Mesh(
+        track(new THREE.BoxGeometry(3.82, 0.34, 0.56)),
+        cpArmorMat,
+      );
+      ribBot.position.set(xOffset, 0.85, 0);
+      g.add(ribTop, ribBot);
+      for (let k = 0; k < 5; k++) {
+        const stripe = new THREE.Mesh(
+          track(new THREE.BoxGeometry(0.68, 0.36, 0.58)),
+          k % 2 === 0 ? cpHazardYellowMat : cpHazardDarkMat,
+        );
+        stripe.position.set(xOffset - 1.36 + k * 0.68, 1.55, 0);
+        g.add(stripe);
+      }
+      g.position.set(0, 0, zPos);
+      shelterGroup.add(g);
+    };
+    makeLeaf(leftLeaf, -1.9);
+    makeLeaf(rightLeaf, 1.9);
+    return { leftLeaf, rightLeaf };
   };
+  const frontGate = buildBlastGatePair(-8.45);
+  const rearGate = buildBlastGatePair(8.45);
 
-  // --- 5. Cart Ammo & Grenade Dispenser Rack (mounted cleanly below sightline on cart front-left bay) ---
-  const machineRackGroup = new THREE.Group();
-  machineRackGroup.position.set(-0.92, CART_CONFIG.deckY + 0.72, -1.16);
-  machineRackGroup.rotation.y = 0.42;
-  machineRackGroup.visible = false;
-  cartGroup.add(machineRackGroup);
+  // Dynamic Checkpoint Overhead Signboards (facing both inside & outside the gatehouse)
+  const cpSignCanvas = document.createElement('canvas');
+  cpSignCanvas.width = 768;
+  cpSignCanvas.height = 148;
+  const cpSignCtx = cpSignCanvas.getContext('2d')!;
+  const cpSignTex = track(new THREE.CanvasTexture(cpSignCanvas));
+  cpSignTex.colorSpace = THREE.SRGBColorSpace;
+  const cpSignMat = track(new THREE.MeshBasicMaterial({ map: cpSignTex, fog: false }));
 
-  const mrBack = new THREE.Mesh(
-    track(new THREE.BoxGeometry(0.62, 0.34, 0.05)),
-    mkLam(0x0f172a),
-  );
-  machineRackGroup.add(mrBack);
+  const signRearOut = new THREE.Mesh(track(new THREE.PlaneGeometry(7.2, 1.38)), cpSignMat);
+  signRearOut.position.set(0, 5.95, 8.86);
+  shelterGroup.add(signRearOut);
 
-  interface MachineBtnVisual {
-    id: AmmoTypeId | 'grenade';
-    mesh: THREE.Mesh;
-    canvas: HTMLCanvasElement;
-    ctx: CanvasRenderingContext2D;
-    tex: THREE.CanvasTexture;
-    flashTimer: number;
-  }
-  const machineButtons: MachineBtnVisual[] = MACHINE_ORDER.map((m, idx) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 160;
-    canvas.height = 96;
-    const ctx = canvas.getContext('2d')!;
-    const tex = track(new THREE.CanvasTexture(canvas));
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const col = idx % 4;
-    const row = Math.floor(idx / 4);
-    const mesh = new THREE.Mesh(
-      track(new THREE.PlaneGeometry(0.14, 0.11)),
-      track(new THREE.MeshBasicMaterial({ map: tex })),
-    );
-    mesh.position.set(-0.22 + col * 0.148, 0.07 - row * 0.125, 0.032);
-    mesh.userData.interactAction = (
-      m.id === 'grenade' ? 'machine:grenade' : `machine:ammo:${m.id}`
-    ) satisfies EndgameInteractAction;
-    machineRackGroup.add(mesh);
-    interactables.push(mesh);
-    return { id: m.id, mesh, canvas, ctx, tex, flashTimer: 0 };
-  });
+  const signFrontOut = new THREE.Mesh(track(new THREE.PlaneGeometry(7.2, 1.38)), cpSignMat);
+  signFrontOut.position.set(0, 5.95, -8.86);
+  signFrontOut.rotation.y = Math.PI;
+  shelterGroup.add(signFrontOut);
 
-  const drawMachineButton = (
-    mb: MachineBtnVisual,
-    owned: boolean,
-    hovered: boolean,
-    cash: number,
-  ) => {
-    mb.mesh.visible = owned;
-    if (!owned) return;
-    const meta = MACHINE_ORDER.find((m) => m.id === mb.id)!;
-    const costMin = mb.id === 'grenade' ? MACHINE_CONFIG.grenadeCostPerUnit : 1;
-    const canAfford = cash >= costMin;
-    const { ctx, canvas } = mb;
-    ctx.fillStyle = mb.flashTimer > 0 ? '#065f46' : '#0b1220';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle =
-      mb.flashTimer > 0 ? '#34d399' : hovered ? '#fbbf24' : canAfford ? meta.color : '#475569';
-    ctx.lineWidth = hovered ? 10 : 6;
-    ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
-    ctx.fillStyle = meta.color;
-    ctx.font = 'bold 34px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(meta.short, 80, 34);
-    ctx.fillStyle = canAfford ? '#f8fafc' : '#ef4444';
-    ctx.font = 'bold 24px monospace';
-    ctx.fillText(meta.ratioText, 80, 68);
-    mb.tex.needsUpdate = true;
+  // Inner signboard facing the parked player looking forward through the windshield
+  const signFrontIn = new THREE.Mesh(track(new THREE.PlaneGeometry(6.6, 1.24)), cpSignMat);
+  signFrontIn.position.set(0, 4.35, -8.14);
+  shelterGroup.add(signFrontIn);
+
+  let lastCheckpointStop = -1;
+  const drawCheckpointSign = (stopNum: number) => {
+    cpSignCtx.fillStyle = '#0f172a';
+    cpSignCtx.fillRect(0, 0, 768, 148);
+    // Hazard yellow-black stripe bands top & bottom
+    cpSignCtx.fillStyle = '#eab308';
+    cpSignCtx.fillRect(0, 0, 768, 18);
+    cpSignCtx.fillRect(0, 130, 768, 18);
+    cpSignCtx.fillStyle = '#0f172a';
+    for (let x = -24; x < 792; x += 48) {
+      cpSignCtx.beginPath();
+      cpSignCtx.moveTo(x, 0);
+      cpSignCtx.lineTo(x + 22, 0);
+      cpSignCtx.lineTo(x + 10, 18);
+      cpSignCtx.lineTo(x - 12, 18);
+      cpSignCtx.closePath();
+      cpSignCtx.fill();
+      cpSignCtx.beginPath();
+      cpSignCtx.moveTo(x, 130);
+      cpSignCtx.lineTo(x + 22, 130);
+      cpSignCtx.lineTo(x + 10, 148);
+      cpSignCtx.lineTo(x - 12, 148);
+      cpSignCtx.closePath();
+      cpSignCtx.fill();
+    }
+    cpSignCtx.textAlign = 'center';
+    cpSignCtx.textBaseline = 'middle';
+    cpSignCtx.fillStyle = '#fde047';
+    cpSignCtx.font = 'bold 42px sans-serif';
+    cpSignCtx.fillText(`QUARANTINE CHECKPOINT · ${stopNum}`, 384, 58);
+    cpSignCtx.fillStyle = '#34d399';
+    cpSignCtx.font = 'bold 26px monospace';
+    cpSignCtx.fillText('SECTOR SEALED · ZERO HOSTILES · RESTOCK & DEPART', 384, 102);
+    cpSignTex.needsUpdate = true;
   };
 
   let lastSZKey = '';
-  let lastMachineKey = '';
   let gateOpenT = 0;
-  let doorClosedT = 0;
+  let cpDoorClosedT = 0;
 
   const refreshSafeZoneBoards = (state: GameState) => {
     lastSZKey = '';
@@ -932,24 +952,18 @@ export function createEndgameWorld(
       card.errorTimer = 0.36;
       lastSZKey = '';
     },
-    triggerMachineFlash(id: AmmoTypeId | 'grenade') {
-      const btn = machineButtons.find((b) => b.id === id);
-      if (btn) {
-        btn.flashTimer = 0.22;
-        lastMachineKey = '';
-      }
+    triggerMachineFlash(_id: AmmoTypeId | 'grenade') {
+      // Legacy no-op: machines are now physical grabbable shelf/artillery boxes
     },
     reset() {
       safeZoneGroup.visible = false;
       boulevardGroup.visible = false;
       shelterGroup.visible = false;
       boardingGroup.visible = false;
-      machineRackGroup.visible = false;
       gateOpenT = 0;
-      doorClosedT = 0;
+      cpDoorClosedT = 0;
       lastSZKey = '';
-      lastMachineKey = '';
-      lastShelterLabelStop = -1;
+      lastCheckpointStop = -1;
       safeZoneGroup.position.set(0, 0, 0);
       shelterGroup.position.set(0, 0, 0);
     },
@@ -1063,49 +1077,48 @@ export function createEndgameWorld(
         benchInst.instanceMatrix.needsUpdate = true;
         statueInst.instanceMatrix.needsUpdate = true;
 
-        noStopGroup.visible = !state.inCityShelter && state.phase !== 'shop';
-        nsBeaconMat.color.setHex(Math.sin(elapsed * 8.0) > 0 ? 0xef4444 : 0x7f1d1d);
+        // Skyscrapers, streetlamps, benches & statues remain; traveling roadside sign removed
       }
 
-      // 4. Safe Shelter Tunnel (Stops 35, 40, 45, ...)
-      const showShelter = state.inCityShelter;
-      shelterGroup.visible = showShelter;
-      if (showShelter) {
-        if (lastShelterLabelStop !== state.wave) {
-          lastShelterLabelStop = state.wave;
-          drawShelterSign(state.wave);
+      // 4. Armored Quarantine Checkpoint (Stops 35, 40, 45, ...)
+      const arrivingCheckpoint =
+        state.phase === 'driving' && isCityShelterStop(state.wave + 1);
+      const leavingCheckpoint =
+        state.phase === 'driving' &&
+        isCityShelterStop(state.wave) &&
+        shelterGroup.position.z < 64;
+      const showCheckpoint =
+        state.inCityShelter || arrivingCheckpoint || leavingCheckpoint;
+      shelterGroup.visible = showCheckpoint;
+      if (showCheckpoint) {
+        const displayStop = arrivingCheckpoint ? state.wave + 1 : state.wave;
+        if (lastCheckpointStop !== displayStop) {
+          lastCheckpointStop = displayStop;
+          drawCheckpointSign(displayStop);
         }
-        const closeTarget = state.phase === 'shop' ? 1 : 0;
-        doorClosedT = THREE.MathUtils.damp(doorClosedT, closeTarget, 3.6, dt);
-        shDoorFront.position.y = 2.3 + (1 - doorClosedT) * 4.5;
-        shDoorRear.position.y = 2.3 + (1 - doorClosedT) * 4.5;
-        shBeaconPivot.rotation.y += dt * 4.5;
+        if (arrivingCheckpoint) {
+          const driveT = Math.min(1, state.driveDistanceTraveled / CART_CONFIG.driveDistanceM);
+          shelterGroup.position.z = -CART_CONFIG.driveDistanceM * (1 - driveT);
+          cpDoorClosedT = THREE.MathUtils.damp(cpDoorClosedT, 0, 5.0, dt);
+        } else if (leavingCheckpoint) {
+          shelterGroup.position.z += dz;
+          cpDoorClosedT = THREE.MathUtils.damp(cpDoorClosedT, 0, 4.2, dt);
+        } else {
+          shelterGroup.position.z = 0;
+          cpDoorClosedT = THREE.MathUtils.damp(cpDoorClosedT, 1, 3.8, dt);
+        }
+        const leafSlide = (1 - cpDoorClosedT) * 3.85;
+        frontGate.leftLeaf.position.x = -leafSlide;
+        frontGate.rightLeaf.position.x = leafSlide;
+        rearGate.leftLeaf.position.x = -leafSlide;
+        rearGate.rightLeaf.position.x = leafSlide;
+
+        const strobePulse = Math.sin(elapsed * 7.5) > 0;
+        cpStrobeMat.color.setHex(strobePulse ? 0xfbbf24 : 0x78350f);
+        cpRedStrobeMat.color.setHex(strobePulse ? 0x7f1d1d : 0xef4444);
       } else {
-        doorClosedT = 0;
-      }
-
-      // 5. Owned Cart Ammo & Grenade Machines
-      const anyOwned = state.ownedAmmoMachines.length > 0 || state.ownedGrenadeMachine;
-      machineRackGroup.visible = anyOwned;
-      if (anyOwned) {
-        let flashing = false;
-        for (const mb of machineButtons) {
-          if (mb.flashTimer > 0) {
-            mb.flashTimer = Math.max(0, mb.flashTimer - dt);
-            flashing = true;
-          }
-        }
-        const mKey = `${state.ownedAmmoMachines.join(',')}|${state.ownedGrenadeMachine ? 1 : 0}|${state.cash}|${hoveredObj?.uuid ?? ''}|${flashing ? 1 : 0}`;
-        if (mKey !== lastMachineKey) {
-          lastMachineKey = mKey;
-          for (const mb of machineButtons) {
-            const owned =
-              mb.id === 'grenade'
-                ? state.ownedGrenadeMachine
-                : state.ownedAmmoMachines.includes(mb.id);
-            drawMachineButton(mb, owned, hoveredObj === mb.mesh, state.cash);
-          }
-        }
+        cpDoorClosedT = 0;
+        shelterGroup.position.set(0, 0, 0);
       }
     },
     getInteractPrompt(obj, state) {
@@ -1129,16 +1142,14 @@ export function createEndgameWorld(
             : `Repair Cart · Need $1+/HP`;
         }
         if (offer.kind === 'ammoMachine') {
-          if (state.ownedAmmoMachines.includes(offer.ammoType)) return 'Already installed';
           const ratio = offer.ammoType === 'standard' ? '$1 → 2 rds' : '$1 → 1 rd';
           return state.cash >= cost
             ? `Buy ${AMMO_TYPES[offer.ammoType].shortLabel} Machine (${ratio}) · $${cost}`
             : `${AMMO_TYPES[offer.ammoType].shortLabel} Machine · Need $${cost}`;
         }
         if (offer.kind === 'grenadeMachine') {
-          if (state.ownedGrenadeMachine) return 'Already installed';
           return state.cash >= cost
-            ? `Buy Frag Machine ($20 → 1 frag) · $${cost}`
+            ? `Buy Frag Machine ($20 → 1 frag · Fits Artillery) · $${cost}`
             : `Frag Machine · Need $${cost}`;
         }
         return state.cash >= cost

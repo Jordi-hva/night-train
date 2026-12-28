@@ -12,6 +12,7 @@ import {
   isWallLocation,
 } from './config';
 import { GameState, ZombieData, ZombieSide, addCashWithMultiplier } from './state';
+import type { NetZombieSnap } from './net';
 
 interface ZombieRig {
   root: THREE.Group;
@@ -90,6 +91,11 @@ export interface ZombieManager {
     onDeckSpikeHit?: (zombie: ZombieData) => void,
     onGravediggerDig?: (zombie: ZombieData, digCount: number) => void,
     onGravediggerSpawn?: (zombie: ZombieData) => void,
+  ) => void;
+  syncFromRemote: (
+    state: GameState,
+    remoteZombies: NetZombieSnap[],
+    dt: number,
   ) => void;
   forceRemove: (state: GameState, zombieId: number) => void;
   setThermalMode: (enabled: boolean) => void;
@@ -1450,6 +1456,214 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           entry.mesh.material = entry.mat;
         }
         thermalSavedMats.length = 0;
+      }
+    },
+
+    syncFromRemote(
+      state: GameState,
+      remoteZombies: NetZombieSnap[],
+      dt: number,
+    ) {
+      const activeIds = new Set<number>();
+      let addedOrRemoved = false;
+      const fxClock = performance.now() * 0.025;
+      const alpha = 1 - Math.exp(-14 * dt);
+
+      const byId = new Map<number, ZombieData>();
+      for (let i = 0; i < state.zombies.length; i++) {
+        byId.set(state.zombies[i].id, state.zombies[i]);
+      }
+
+      for (let i = 0; i < remoteZombies.length; i++) {
+        const rz = remoteZombies[i];
+        activeIds.add(rz.id);
+        let z = byId.get(rz.id);
+        if (!z) {
+          const cfg = ZOMBIE_TYPES[rz.t];
+          z = {
+            id: rz.id,
+            type: rz.t,
+            sizeVariant: rz.sv,
+            x: rz.x,
+            y: rz.y,
+            z: rz.z,
+            targetX: rz.tx,
+            targetZ: rz.tz,
+            side: rz.sd,
+            hp: rz.hp,
+            maxHp: rz.mhp,
+            spawnHp: rz.mhp,
+            speed: cfg.speed,
+            damage: cfg.damage,
+            attackCooldown: cfg.attackCooldown,
+            attackTimer: 0.5,
+            state: rz.st,
+            walkPhase: Math.random() * Math.PI * 2,
+            hitFlashTimer: rz.fl,
+            headHitFlashTimer: rz.hfl,
+            lungeTimer: 0,
+            deathTimer: rz.st === 'dying' ? 0.22 : 0,
+            shockTimer: rz.sh,
+            shockCooldown: 0,
+            freezeTimer: rz.fr,
+            toxicTimer: rz.tx2,
+            toxicTickTimer: 0,
+            stopDist: 0,
+            burstRemaining: 0,
+            burstTimer: 0,
+            muzzleFlashTimer: 0,
+            helmetHp: rz.hm,
+            hasShield: rz.hs === 1,
+            healJumpTimer: rz.hj,
+            healFlashTimer: rz.hf,
+            onDeck: rz.od === 1,
+            digCount: rz.dg,
+            forcedSide: rz.sd,
+          };
+          state.zombies.push(z);
+          byId.set(rz.id, z);
+          rigs.set(rz.id, createRig(z));
+          addedOrRemoved = true;
+        } else {
+          // Smooth position interpolation to hide ~10 Hz host snapshot cadence
+          const distJump = Math.hypot(rz.x - z.x, rz.z - z.z);
+          if (distJump > 3.5) {
+            z.x = rz.x;
+            z.y = rz.y;
+            z.z = rz.z;
+          } else {
+            z.x += (rz.x - z.x) * alpha;
+            z.y += (rz.y - z.y) * alpha;
+            z.z += (rz.z - z.z) * alpha;
+          }
+          z.targetX = rz.tx;
+          z.targetZ = rz.tz;
+          z.side = rz.sd;
+          z.hp = rz.hp;
+          z.maxHp = rz.mhp;
+          z.state = rz.st;
+          z.shockTimer = rz.sh;
+          z.freezeTimer = rz.fr;
+          z.toxicTimer = rz.tx2;
+          z.hitFlashTimer = Math.max(z.hitFlashTimer, rz.fl);
+          z.headHitFlashTimer = Math.max(z.headHitFlashTimer, rz.hfl);
+          z.healJumpTimer = rz.hj;
+          z.healFlashTimer = rz.hf;
+          z.onDeck = rz.od === 1;
+          z.digCount = rz.dg;
+          if (rz.hm === 0 && (z.helmetHp ?? 0) > 0) {
+            z.helmetHp = 0;
+            const r = rigs.get(z.id);
+            if (r?.hardhatMesh) {
+              r.hardhatMesh.visible = false;
+              spawnFlyingHelmet(z.x, 1.78 * (r.scale || 1), z.z);
+            }
+          }
+        }
+
+        const rig = rigs.get(z.id);
+        if (!rig) continue;
+
+        if (z.hitFlashTimer > 0) z.hitFlashTimer = Math.max(0, z.hitFlashTimer - dt);
+        if (z.headHitFlashTimer > 0) z.headHitFlashTimer = Math.max(0, z.headHitFlashTimer - dt);
+
+        const isFrozen = z.freezeTimer > 0 && z.state !== 'dying';
+        const isShocked = z.shockTimer > 0 && z.state !== 'dying';
+        const isToxic = z.toxicTimer > 0 && z.state !== 'dying';
+        rig.iceBlock.visible = isFrozen;
+
+        if (z.hitFlashTimer > 0) {
+          rig.shirtMat.color.setHex(0xffffff);
+          rig.bodyMat.color.setHex(0xffd6d0);
+        } else if (isShocked) {
+          const pulse = Math.sin(fxClock * 2.2 + z.id * 3.1) > 0;
+          rig.shirtMat.color.setHex(pulse ? 0xfef08a : 0xfacc15);
+          rig.bodyMat.color.setHex(pulse ? 0xffffff : 0xfde047);
+        } else if (isFrozen) {
+          rig.shirtMat.color.setHex(0x0284c7);
+          rig.bodyMat.color.setHex(0x7dd3fc);
+        } else if (isToxic) {
+          rig.shirtMat.color.setHex(0x7e22ce);
+          rig.bodyMat.color.setHex(0xc084fc);
+        } else {
+          rig.shirtMat.color.setHex(rig.baseShirtColor);
+          rig.bodyMat.color.setHex(rig.baseSkinColor);
+        }
+
+        if (z.headHitFlashTimer > 0) {
+          rig.headMat.color.setHex(0xffffff);
+        } else if (isShocked) {
+          const pulse = Math.sin(fxClock * 2.2 + z.id * 3.1) > 0;
+          rig.headMat.color.setHex(pulse ? 0xffffff : 0xfef08a);
+        } else if (isFrozen) {
+          rig.headMat.color.setHex(0xbae6fd);
+        } else if (isToxic) {
+          rig.headMat.color.setHex(0xd8b4fe);
+        } else {
+          rig.headMat.color.setHex(rig.baseSkinColor);
+        }
+
+        if (z.state === 'dying') {
+          rig.iceBlock.visible = false;
+          rig.root.scale.setScalar(rig.scale * 0.7);
+          rig.root.rotation.z += dt * 7;
+          rig.headMesh.traverse((obj) => {
+            obj.userData.zombieId = -1;
+          });
+          rig.bodyGroup.traverse((obj) => {
+            obj.userData.zombieId = -1;
+          });
+          rig.iceBlock.userData.zombieId = -1;
+        } else {
+          const lift = isShocked ? 0.28 + Math.sin(fxClock * 0.9 + z.id) * 0.055 : 0;
+          const jump =
+            (z.healJumpTimer ?? 0) > 0
+              ? Math.sin((1 - (z.healJumpTimer ?? 0) / 0.65) * Math.PI) * 0.72
+              : 0;
+          rig.root.position.set(z.x, z.y + lift + jump, z.z);
+          rig.root.rotation.y = Math.atan2(z.targetX - z.x, z.targetZ - z.z);
+          rig.root.rotation.z = isShocked ? Math.sin(fxClock * 3.8 + z.id) * 0.14 : 0;
+          if (z.state === 'walking' && !isFrozen && !isShocked) {
+            z.walkPhase += dt * 5.2;
+            const swing = Math.sin(z.walkPhase) * 0.45;
+            rig.leftLeg.rotation.x = swing;
+            rig.rightLeg.rotation.x = -swing;
+          } else {
+            rig.leftLeg.rotation.x = 0;
+            rig.rightLeg.rotation.x = 0;
+          }
+          if (rig.healRing) {
+            if ((z.healFlashTimer ?? 0) > 0) {
+              const p = 1 - Math.min(1, (z.healFlashTimer ?? 0) / 0.85);
+              rig.healRing.visible = true;
+              rig.healRing.position.y = 0.1 - jump;
+              rig.healRing.scale.setScalar(1 + p * 8.7);
+            } else {
+              rig.healRing.visible = false;
+            }
+          }
+        }
+      }
+
+      for (let i = state.zombies.length - 1; i >= 0; i--) {
+        const z = state.zombies[i];
+        if (!activeIds.has(z.id)) {
+          state.zombies.splice(i, 1);
+          const rig = rigs.get(z.id);
+          if (rig) {
+            scene.remove(rig.root);
+            rig.bodyMat.dispose();
+            rig.shirtMat.dispose();
+            rig.pantsMat.dispose();
+            rig.headMat.dispose();
+            rigs.delete(z.id);
+          }
+          addedOrRemoved = true;
+        }
+      }
+
+      if (addedOrRemoved) {
+        rebuildHitTargets();
       }
     },
 

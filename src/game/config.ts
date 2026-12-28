@@ -12,7 +12,8 @@ export type WeaponId =
   | 'shotgun'
   | 'knife'
   | 'spear'
-  | 'sword';
+  | 'sword'
+  | 'chainsaw';
 
 export type Rarity = 'common' | 'rare' | 'veryRare';
 
@@ -90,6 +91,7 @@ export const WEAPON_ORDER: WeaponId[] = [
   'knife',
   'spear',
   'sword',
+  'chainsaw',
 ];
 
 export const WEAPONS: Record<WeaponId, WeaponConfig> = {
@@ -392,6 +394,32 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     meleeRangeVR: 1.25,
     meleeRangePC: 2.6,
     meleeCooldown: 0.4,
+  },
+  chainsaw: {
+    id: 'chainsaw',
+    name: 'Chainsaw',
+    shortLabel: 'SAW',
+    description: '5 DMG · Hold to Shred · Melee',
+    price: 520,
+    scrapRefund: 120,
+    rarity: 'veryRare',
+    baseDamage: 5,
+    headshotMultiplier: 1.6,
+    fireInterval: 0.14,
+    pellets: 0,
+    spread: 0,
+    auto: true,
+    range: 2.3,
+    magSize: 0,
+    reloadTime: 0,
+    isMelee: true,
+    meleeDamage: 5,
+    meleeHeadDamage: 8,
+    meleeRangeVR: 1.15,
+    meleeRangePC: 2.3,
+    meleeCooldown: 0.14,
+    spinUpTime: 0.45,
+    spinDownTime: 0.65,
   },
 };
 
@@ -1476,11 +1504,9 @@ export function generateStopForWave(
     return { left: null, right: null };
   }
 
-  // Stop 31+ Endless City Boulevard: open flanks (no walls), dual special locations for chaotic combos
+  // Stop 31+ Endless City Boulevard: skyscrapers only (no special buildings or walls)
   if (isCityBoulevardStop(wave)) {
-    const first = pickSpecial(['easy', 'medium', 'hard']);
-    const second = pickSpecial(['easy', 'medium', 'hard'], first);
-    return putOnRandomSide(first, second);
+    return { left: null, right: null };
   }
 
   if (wave <= 2) {
@@ -2074,7 +2100,7 @@ export function buildWaveSpawnQueue(
   currentStop?: StopPair | null,
   nextStop?: StopPair | null,
 ): ZombieSpawnEntry[] {
-  if (isSafeZoneStop(wave)) return [];
+  if (isSafeZoneStop(wave) || isCityShelterStop(wave)) return [];
   const count = getWaveZombieCount(wave);
   const giants: ZombieSpawnEntry[] = [];
   const rest: ZombieSpawnEntry[] = [];
@@ -2130,6 +2156,52 @@ export function buildWaveSpawnQueue(
         });
       }
     }
+  }
+
+  // Stop 31+ Endless City Boulevard: no special buildings, 10–20% normal and 80–90% job/special/giant combos from all sides
+  if (isCityBoulevardStop(wave)) {
+    const sides: Array<'front' | 'left' | 'right'> = ['front', 'left', 'right'];
+    const jobPool: ZombieTypeId[] = [
+      'police',
+      'riot',
+      'soldier',
+      'worker',
+      'firefighter',
+      'medic',
+      'hazmat',
+      'gravedigger',
+      'businessman',
+    ];
+    for (let i = 0; i < count; i++) {
+      const side = sides[Math.floor(Math.random() * sides.length)];
+      const r = Math.random();
+      let entry: ZombieSpawnEntry;
+      if (r < 0.15) {
+        entry = {
+          type: pickZombieTypeForWave(wave),
+          sizeVariant: 'normal',
+          forcedSide: side,
+        };
+      } else if (r < 0.25) {
+        entry = { type: 'giant', sizeVariant: 'normal', forcedSide: side };
+      } else if (r < 0.37) {
+        const jType = jobPool[Math.floor(Math.random() * jobPool.length)];
+        entry = {
+          type: jType,
+          sizeVariant: jType === 'medic' ? 'normal' : 'giant',
+          forcedSide: side,
+        };
+      } else {
+        const jType = jobPool[Math.floor(Math.random() * jobPool.length)];
+        entry = { type: jType, sizeVariant: 'normal', forcedSide: side };
+      }
+      if (entry.type === 'giant' || entry.sizeVariant === 'giant') {
+        giants.push(entry);
+      } else {
+        rest.push(entry);
+      }
+    }
+    return giants.concat(rest);
   }
 
   for (let i = 0; i < count; i++) {
