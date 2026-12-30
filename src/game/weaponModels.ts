@@ -152,6 +152,28 @@ export function createWeaponMaterials(
   };
 }
 
+export const VR_REST_PITCH = -0.22;
+
+export function setWeaponMaterialsPink(mats: WeaponMaterials, enabled: boolean): void {
+  if (enabled) {
+    mats.wood.color.setHex(0xf9a8d4);
+    mats.darkFrame.color.setHex(0xdb2777);
+    mats.steel.color.setHex(0xf472b6);
+    mats.gunmetal.color.setHex(0xec4899);
+    mats.olive.color.setHex(0xfbcfe8);
+    mats.bladeSteel.color.setHex(0xfce7f3);
+    mats.quickMagTrim.color.setHex(0xfb7185);
+  } else {
+    mats.wood.color.setHex(0x4b3222);
+    mats.darkFrame.color.setHex(0x222834);
+    mats.steel.color.setHex(0x566175);
+    mats.gunmetal.color.setHex(0x353d4d);
+    mats.olive.color.setHex(0x3c4a3e);
+    mats.bladeSteel.color.setHex(0xb6c2d4);
+    mats.quickMagTrim.color.setHex(0xd97706);
+  }
+}
+
 function addBox(
   parent: THREE.Object3D,
   w: number,

@@ -36,6 +36,7 @@ import {
   ThrowableId,
   UPGRADES,
   WEAPONS,
+  WeaponId,
   ZOMBIE_TYPES,
   ZombieTypeId,
   buildWaveSpawnQueue,
@@ -123,6 +124,8 @@ import { createWorld } from './world';
 import { createZombieManager } from './zombies';
 import { createAvatarSystem } from './avatars';
 import {
+  BeltItemSnap,
+  HeldItemSnap,
   NetThrowableSnap,
   NetWorldSnapshot,
   PlayerPose,
@@ -137,6 +140,7 @@ export interface GameEngine {
   enterVR: (options?: { autoStart?: boolean }) => Promise<void>;
   restartGame: () => void;
   setDifficulty: (difficulty: DifficultyId) => void;
+  setPlayerName: (name: string) => void;
   startNextWave: () => void;
   reload: () => void;
   toggleMute: () => void;
@@ -303,9 +307,26 @@ export function createGameEngine(
     snap.mpRooms = net.getRoomsForHud();
     onHudSnapshot(snap);
   };
+  const ensureStationStallsForPlayerCount = () => {
+    const needed = gameState.playerCount >= 3 ? 2 : 1;
+    let added = false;
+    while (gameState.stationStalls.length < needed) {
+      gameState.stationStalls.push(STATION_STALL_ITEMS.map(() => false));
+      added = true;
+    }
+    return added;
+  };
+
   net.setOnStatusChange(() => {
     if (net.role === 'host') {
       gameState.playerCount = Math.max(1, Math.min(4, net.connectedCount)) as 1 | 2 | 3 | 4;
+      const added = ensureStationStallsForPlayerCount();
+      if (added) {
+        if (gameState.phase === 'station') {
+          world.refreshStationStalls(gameState);
+        }
+        net.publishSnapshot(gameState, true);
+      }
     }
     emitHudNow();
   });
@@ -512,10 +533,24 @@ export function createGameEngine(
   };
 
   const applyRemoteSnapshot = (snap: NetWorldSnapshot, dt: number) => {
+    const prevPhase = lastAppliedPhase;
     const phaseChanged = snap.phase !== lastAppliedPhase;
     const waveChanged = snap.wave !== lastAppliedWave;
     lastAppliedPhase = snap.phase;
     lastAppliedWave = snap.wave;
+
+    // On restart/derail returning to the station, wipe clients' gear just like the host
+    if (phaseChanged && snap.phase === 'station' && prevPhase !== 'title') {
+      zombies.clearAll(gameState);
+      damageNumbers.clear();
+      vfx.clear();
+      resetGameState(gameState);
+      resetClientSharedCaches();
+      lastAppliedShopKey = '';
+      lastAppliedStationKey = '';
+      lastAppliedSafeZoneKey = '';
+      lastAppliedTruckDispatched = false;
+    }
 
     gameState.difficulty = snap.difficulty;
     gameState.playerCount = snap.playerCount;
@@ -594,6 +629,7 @@ export function createGameEngine(
     gameState.hasSpotlightCart = snap.hasSpotlightCart;
     gameState.hasRailMap = snap.hasRailMap;
     gameState.hasOverdrive = snap.hasOverdrive;
+    gameState.hasAttachmentRemover = Boolean(snap.hasAttachmentRemover);
     gameState.spotlightYaw = snap.spotlightYaw;
     gameState.cartArmor = {
       left: { ...snap.cartArmor.left },
@@ -686,6 +722,7 @@ export function createGameEngine(
     if (stationKey !== lastAppliedStationKey) {
       lastAppliedStationKey = stationKey;
       gameState.stationStalls = (snap.stationStalls ?? []).map((r) => r.slice());
+      ensureStationStallsForPlayerCount();
       world.refreshStationStalls(gameState);
     }
 
@@ -819,6 +856,7 @@ export function createGameEngine(
     world.hideGameOverPanel();
     world.resetTruck();
     resetGameState(gameState);
+    ensureStationStallsForPlayerCount();
     world.syncObstacles(gameState);
     gameState.phase = 'station';
     gameState.stationDeparting = false;
@@ -1112,6 +1150,7 @@ export function createGameEngine(
       world.triggerStationError(stallIdx, itemIdx);
       weapons.triggerHandShake(preferredHand ?? 'hand-right');
     };
+    ensureStationStallsForPlayerCount();
     const stallRow = gameState.stationStalls[stallIdx];
     const item = STATION_STALL_ITEMS[itemIdx];
     if (!stallRow || !item || stallRow[itemIdx]) {
@@ -1609,8 +1648,18 @@ export function createGameEngine(
         emitHudNow();
         return;
       }
-      if (depId === 'attachmentRemover' && gameState.hasAttachmentRemover) {
-        rejectBuy();
+      if (depId === 'attachmentRemover') {
+        if (gameState.hasAttachmentRemover) {
+          rejectBuy();
+          return;
+        }
+        gameState.hasAttachmentRemover = true;
+        gameState.cash -= cost;
+        sold[offerIndex] = true;
+        audio.playCashDing();
+        audio.playMagIn();
+        onRefresh();
+        emitHudNow();
         return;
       }
       if (gameState.inVR) {
@@ -1621,9 +1670,7 @@ export function createGameEngine(
         gameState.heldDeployables[preferredHand] = depId;
       } else {
         // Desktop convenience: auto-install on first valid pedestal, bay, or side
-        if (depId === 'attachmentRemover') {
-          gameState.hasAttachmentRemover = true;
-        } else if (depId === 'turret') {
+        if (depId === 'turret') {
           const freePed = (['front', 'left', 'right'] as const).find(
             (p) => !gameState.pedestals[p].hasTurret,
           );
@@ -2662,15 +2709,15 @@ export function createGameEngine(
         const s = gameState.sideShelfSlots[i];
         const magHere = Boolean(getMagAtLocation(gameState, getMagLocForShelfSlot(i)));
         if (heldMag) {
-          // Only drop/swap mags on ammo boxes
-          if (!s || s.kind !== 'ammo') continue;
+          // Drop/swap mags onto ammo boxes OR empty shelves (for sharing with teammates)
+          if (s && s.kind !== 'ammo') continue;
         } else {
           if (!s && !magHere) continue;
         }
         world.sideShelfAnchors[i].getWorldPosition(_slotPos);
         if (heldMag) {
-          // Generous drop/refill zone centered around the top of the ammo box
-          _slotPos.y += 0.16;
+          // Generous drop/refill zone centered around the top of the ammo box or empty shelf
+          _slotPos.y += s ? 0.16 : 0.08;
           const d = handPos.distanceTo(_slotPos);
           if (d <= Math.max(SHELF_SLOT_RADIUS + 0.12, 0.34)) {
             consider({ kind: 'sideShelf', slotIdx: i, topGrab: false, dist: d });
@@ -2906,8 +2953,8 @@ export function createGameEngine(
         return;
       }
 
-      // 4. Holding a magazine -> place/swap onto ammo box
-      if (heldMag && slotItem?.kind === 'ammo') {
+      // 4. Holding a magazine -> place/swap onto ammo box or empty shelf slot
+      if (heldMag && (!slotItem || slotItem.kind === 'ammo')) {
         if (slotMag) slotMag.location = hand;
         heldMag.location = magLoc;
         audio.playHolster();
@@ -5863,6 +5910,7 @@ export function createGameEngine(
             dirtyHud = true;
           }
         } else if (ev.type === 'buyStation') {
+          ensureStationStallsForPlayerCount();
           const row = gameState.stationStalls[ev.stallIdx];
           if (row && !row[ev.itemIdx] && gameState.cash >= ev.spent) {
             gameState.cash -= ev.spent;
@@ -5898,6 +5946,7 @@ export function createGameEngine(
             else if (dep === 'spotlightCart') gameState.hasSpotlightCart = true;
             else if (dep === 'railMap') gameState.hasRailMap = true;
             else if (dep === 'overdrive') gameState.hasOverdrive = true;
+            else if (dep === 'attachmentRemover') gameState.hasAttachmentRemover = true;
             else if (dep === 'lightArmor') {
               const s = (['front', 'left', 'right'] as const).find(
                 (sd) => gameState.cartArmor[sd].hp <= 0,
@@ -7109,6 +7158,41 @@ export function createGameEngine(
       const rightGun = gameState.inVR
         ? getGunInHand(gameState, 'hand-right')
         : getPrimaryGun(gameState);
+      const buildHeldItemSnap = (hand: HandSide): HeldItemSnap | null => {
+        if (!gameState.inVR) return null;
+        if (getGunInHand(gameState, hand)) return null;
+        const dep = gameState.heldDeployables[hand];
+        if (dep) return { k: 'dep', id: dep };
+        const thr = gameState.heldThrowables[hand];
+        if (thr) return { k: 'throw', id: thr };
+        const box = gameState.heldBoxes[hand];
+        if (box) {
+          return {
+            k: 'box',
+            bk: box.kind,
+            id: box.id,
+            ...(box.large ? { large: true } : {}),
+            ...(box.isMachine ? { isMachine: true } : {}),
+          };
+        }
+        const att = gameState.heldAttachments[hand];
+        if (att) return { k: 'att', id: att.id };
+        const mag = getMagInHand(gameState, hand);
+        if (mag) return { k: 'mag', at: mag.ammoType, cap: mag.maxAmmo };
+        return null;
+      };
+      const beltSlots: BeltMagSlot[] = ['belt-0', 'belt-1', 'belt-2'];
+      const belt: Array<BeltItemSnap | null> = beltSlots.map((slot) => {
+        const m = getMagAtLocation(gameState, slot);
+        if (m) return { k: 'm', at: m.ammoType, cap: m.maxAmmo };
+        const t = gameState.beltThrowables[slot];
+        if (t) return { k: 't', id: t };
+        return null;
+      });
+      const holsters: [WeaponId | null, WeaponId | null] = [
+        getGunInHolster(gameState, 'holster-left')?.weaponId ?? null,
+        getGunInHolster(gameState, 'holster-right')?.weaponId ?? null,
+      ];
       const pose: PlayerPose = {
         hx: _poseHeadPos.x,
         hy: _poseHeadPos.y,
@@ -7136,6 +7220,10 @@ export function createGameEngine(
         hasRightHand: hasR,
         leftWeaponId: leftGun?.weaponId ?? null,
         rightWeaponId: rightGun?.weaponId ?? null,
+        leftHeld: buildHeldItemSnap('hand-left'),
+        rightHeld: buildHeldItemSnap('hand-right'),
+        belt,
+        holsters,
       };
       net.publishPose(pose);
       avatars.update(dt, net.players, net.playerId);
@@ -7378,6 +7466,11 @@ export function createGameEngine(
     setDifficulty(difficulty: DifficultyId) {
       gameState.difficulty = difficulty;
       emitHudNow();
+    },
+    setPlayerName(name: string) {
+      const isPink = name.trim() === 'Li';
+      weapons.setPinkGuns(isPink);
+      avatars.setPinkGuns(isPink);
     },
     startNextWave() {
       audio.unlock();

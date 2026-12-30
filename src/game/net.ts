@@ -15,6 +15,8 @@ import {
   update,
 } from 'firebase/database';
 import type {
+  AttachmentId,
+  DeployableId,
   DifficultyId,
   MagCapacity,
   StopPair,
@@ -79,6 +81,17 @@ export interface RoomListEntry {
   updatedAt: number;
 }
 
+export type HeldItemSnap =
+  | { k: 'dep'; id: DeployableId }
+  | { k: 'throw'; id: ThrowableId }
+  | { k: 'box'; bk: 'ammo' | 'throwable'; id: string; large?: boolean; isMachine?: boolean }
+  | { k: 'att'; id: AttachmentId }
+  | { k: 'mag'; cap: number; at: AmmoTypeId };
+
+export type BeltItemSnap =
+  | { k: 'm'; cap: number; at: AmmoTypeId }
+  | { k: 't'; id: ThrowableId };
+
 export interface PlayerPose {
   hx: number;
   hy: number;
@@ -106,6 +119,10 @@ export interface PlayerPose {
   hasRightHand: boolean;
   leftWeaponId?: WeaponId | null;
   rightWeaponId?: WeaponId | null;
+  leftHeld?: HeldItemSnap | null;
+  rightHeld?: HeldItemSnap | null;
+  belt?: Array<BeltItemSnap | null>;
+  holsters?: Array<WeaponId | null>;
 }
 
 export interface RemotePlayerRecord {
@@ -228,6 +245,7 @@ export interface NetWorldSnapshot {
   hasSpotlightCart: boolean;
   hasRailMap: boolean;
   hasOverdrive: boolean;
+  hasAttachmentRemover: boolean;
   spotlightYaw: number;
   cartArmor: Record<CartDefenseSide, ArmorPlateState>;
   cartSpikes: Record<CartDefenseSide, SpikesState>;
@@ -541,6 +559,7 @@ export function serializeSnapshot(state: GameState): NetWorldSnapshot {
     hasSpotlightCart: state.hasSpotlightCart,
     hasRailMap: state.hasRailMap,
     hasOverdrive: state.hasOverdrive,
+    hasAttachmentRemover: state.hasAttachmentRemover,
     spotlightYaw: round2(state.spotlightYaw),
     cartArmor: {
       left: { ...state.cartArmor.left },
@@ -991,6 +1010,10 @@ export function createNetManager(): NetManager {
       hasRightHand: pose.hasRightHand,
       leftWeaponId: pose.leftWeaponId ?? null,
       rightWeaponId: pose.rightWeaponId ?? null,
+      leftHeld: pose.leftHeld ?? null,
+      rightHeld: pose.rightHeld ?? null,
+      belt: pose.belt ?? [null, null, null],
+      holsters: pose.holsters ?? [null, null],
     };
     void update(ref(db, `rooms/${roomCode}/players/${playerId}`), {
       pose: compact,

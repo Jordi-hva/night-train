@@ -30,10 +30,12 @@ import {
   isTurretLocation,
 } from './state';
 import {
+  VR_REST_PITCH,
   WeaponRig,
   buildAttachmentPuckMesh,
   buildWeaponRig,
   createWeaponMaterials,
+  setWeaponMaterialsPink,
 } from './weaponModels';
 
 interface TracerSlot {
@@ -104,6 +106,7 @@ export interface WeaponSystem {
   setMagWellHighlight: (gunId: number | null, canInsert: boolean) => void;
   setBeltSlotHighlight: (slot: BeltMagSlot, active: boolean, colorHex?: number) => void;
   setHolsterHighlight: (slot: HolsterSlot, active: boolean) => void;
+  setPinkGuns: (enabled: boolean) => void;
   getMuzzleRay: (
     gunId: number,
     outOrigin: THREE.Vector3,
@@ -163,7 +166,7 @@ export interface WeaponSystem {
 const _mid = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _rotMat = new THREE.Matrix4();
-const _vrRestEuler = new THREE.Euler(-0.22, 0, 0);
+const _vrRestEuler = new THREE.Euler(VR_REST_PITCH, 0, 0);
 const _headPos = new THREE.Vector3();
 const _headDir = new THREE.Vector3();
 
@@ -1856,12 +1859,13 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
 
         if (magParent && mv.group.parent !== magParent) {
           magParent.add(mv.group);
-          mv.group.position.set(
-            0,
-            isShelfMagLocation(mag.location) ? 0.24 : 0,
-            0,
-          );
+          mv.group.position.set(0, 0, 0);
           mv.group.rotation.set(0, 0, 0);
+        }
+        if (isShelfMagLocation(mag.location)) {
+          const idx = getShelfSlotFromMagLoc(mag.location);
+          const onBox = idx >= 0 && Boolean(state.sideShelfSlots[idx]);
+          mv.group.position.y = onBox ? 0.24 : 0.08;
         }
 
         const ratio = Math.max(0, Math.min(1, mag.ammo / Math.max(1, mag.maxAmmo)));
@@ -2014,6 +2018,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           sl.mat.opacity = Math.max(0, 1 - age);
         }
       }
+    },
+
+    setPinkGuns(enabled: boolean) {
+      setWeaponMaterialsPink(weaponMats, enabled);
     },
 
     dispose() {

@@ -33,12 +33,17 @@ export default function App() {
       setHud(snapshot);
     });
     engineRef.current = engine;
+    engine.setPlayerName(mpName);
 
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    engineRef.current?.setPlayerName(mpName);
+  }, [mpName]);
 
   useEffect(() => {
     let active = true;
