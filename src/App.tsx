@@ -60,16 +60,38 @@ export default function App() {
     };
   }, []);
 
-  const handleEnterVR = async () => {
+  const handleEnterVR = async (autoStart = true) => {
     if (!engineRef.current || !vrSupported) return;
     setVrError(null);
     try {
-      await engineRef.current.enterVR();
+      await engineRef.current.enterVR({ autoStart });
     } catch (err) {
       setVrError(
         err instanceof Error ? err.message : 'Unable to start WebXR session.',
       );
     }
+  };
+
+  const handleHostRoom = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setVrError(null);
+    // Start VR synchronously inside the click gesture so Quest Browser preserves user activation
+    if (vrSupported) {
+      void handleEnterVR(false);
+    }
+    void engine.hostRoom(mpName);
+  };
+
+  const handleJoinRoom = (code: string) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setVrError(null);
+    // Start VR synchronously inside the click gesture so Quest Browser preserves user activation
+    if (vrSupported) {
+      void handleEnterVR(false);
+    }
+    void engine.joinRoom(code, mpName);
   };
 
   const cartHpPct = Math.max(
@@ -508,7 +530,7 @@ export default function App() {
                   </div>
                   {hud.mpRole === 'client' && (
                     <div className="text-[11px] text-sky-200/80">
-                      Waiting for host to start (put on VR anytime).
+                      Waiting for host to start...
                     </div>
                   )}
                 </div>
@@ -526,7 +548,7 @@ export default function App() {
                     <button
                       type="button"
                       disabled={hud.mpStatus === 'connecting'}
-                      onClick={() => void engineRef.current?.hostRoom(mpName)}
+                      onClick={handleHostRoom}
                       className="py-2 px-3.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/70 text-sky-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                     >
                       {hud.mpStatus === 'connecting' ? 'Hosting...' : 'Host Game'}
@@ -559,7 +581,7 @@ export default function App() {
                             <button
                               type="button"
                               disabled={isFull || hud.mpStatus === 'connecting'}
-                              onClick={() => void engineRef.current?.joinRoom(room.code, mpName)}
+                              onClick={() => handleJoinRoom(room.code)}
                               className="px-3 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/70 text-emerald-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
                             >
                               {isFull ? 'Full' : 'Join'}
@@ -578,36 +600,37 @@ export default function App() {
             </div>
 
             <div className="mt-5 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startDesktopPlay()}
-                className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                <span>
-                  {hud.mpRole === 'host'
-                    ? 'Start Co-op (Desktop)'
-                    : hud.mpRole === 'client'
-                      ? 'Ready (Waiting for Host)'
-                      : 'Play (Desktop)'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!vrSupported}
-                onClick={handleEnterVR}
-                className={`w-full py-3 px-4 rounded-lg border font-display font-bold text-base flex items-center justify-center gap-2 transition-colors ${
-                  vrSupported
-                    ? 'bg-sky-500/15 border-sky-400 text-sky-200 hover:bg-sky-500/25 cursor-pointer'
-                    : 'bg-slate-900/70 border-slate-800 text-slate-500 cursor-not-allowed'
-                }`}
-              >
-                <Headset className="w-4 h-4" />
-                <span>
-                  {vrSupported ? 'Enter VR (Quest 3)' : 'Enter VR (Unavailable)'}
-                </span>
-              </button>
+              {vrSupported ? (
+                <button
+                  type="button"
+                  onClick={() => void handleEnterVR(hud.mpRole !== 'client')}
+                  className="w-full py-3 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-display font-bold text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Headset className="w-4 h-4" />
+                  <span>
+                    {hud.mpRole === 'client'
+                      ? 'Enter Co-op in VR'
+                      : hud.mpRole === 'host'
+                        ? 'Enter Hosted Game (VR)'
+                        : 'Play Solo in VR (Quest 3)'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.startDesktopPlay()}
+                  className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-base flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>
+                    {hud.mpRole === 'host'
+                      ? 'Start Co-op (Desktop)'
+                      : hud.mpRole === 'client'
+                        ? 'Waiting for Host'
+                        : 'Play Solo (Desktop)'}
+                  </span>
+                </button>
+              )}
 
               {vrError && (
                 <div className="text-xs text-red-400 pt-1">{vrError}</div>
@@ -616,7 +639,11 @@ export default function App() {
 
             <div className="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center gap-1.5">
               <Crosshair className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>WASD move · Click shoot · R reload · G/T throw · E shop</span>
+              <span>
+                {vrSupported
+                  ? 'Trigger shoot · Grip grab/throw · Thumbstick turn/walk'
+                  : 'WASD move · Click shoot · R reload · G/T throw · E shop'}
+              </span>
             </div>
           </div>
         </div>

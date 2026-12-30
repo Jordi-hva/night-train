@@ -134,7 +134,7 @@ import {
 
 export interface GameEngine {
   startDesktopPlay: () => void;
-  enterVR: () => Promise<void>;
+  enterVR: (options?: { autoStart?: boolean }) => Promise<void>;
   restartGame: () => void;
   setDifficulty: (difficulty: DifficultyId) => void;
   startNextWave: () => void;
@@ -5483,11 +5483,15 @@ export function createGameEngine(
 
   input.setupVRControllers(cameraRig, renderer);
 
+  let autoStartOnNextVRSession = true;
+
   renderer.xr.addEventListener('sessionstart', () => {
+    const shouldAutoStart = autoStartOnNextVRSession;
+    autoStartOnNextVRSession = true;
     input.onEnterVRSession();
     cameraRig.position.set(0, CART_CONFIG.deckY, 0);
     cameraRig.rotation.set(0, 0, 0);
-    if (gameState.phase === 'title' && net.role !== 'client') {
+    if (shouldAutoStart && gameState.phase === 'title' && net.role !== 'client') {
       startNewRun();
     } else {
       emitHudNow();
@@ -7349,13 +7353,19 @@ export function createGameEngine(
       }
       startNewRun();
     },
-    async enterVR() {
+    async enterVR(options?: { autoStart?: boolean }) {
       audio.unlock();
       if (!navigator.xr) return;
-      const session = await navigator.xr.requestSession('immersive-vr', {
-        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
-      });
-      await renderer.xr.setSession(session);
+      autoStartOnNextVRSession = options?.autoStart ?? true;
+      try {
+        const session = await navigator.xr.requestSession('immersive-vr', {
+          optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
+        });
+        await renderer.xr.setSession(session);
+      } catch (err) {
+        autoStartOnNextVRSession = true;
+        throw err;
+      }
     },
     restartGame() {
       audio.unlock();
@@ -7392,7 +7402,14 @@ export function createGameEngine(
       const code = await net.hostRoom(gameState.difficulty, name);
       if (code) {
         gameState.playerCount = 1;
-        net.publishSnapshot(gameState, true);
+        // Automatically enter the hosted run so friends joining drop straight into the station
+        if (gameState.phase === 'title') {
+          startNewRun();
+        } else {
+          net.publishSnapshot(gameState, true);
+        }
+      } else if (gameState.phase === 'title') {
+        await renderer.xr.getSession()?.end().catch(() => {});
       }
       emitHudNow();
       return code;
@@ -7411,6 +7428,8 @@ export function createGameEngine(
         lastAppliedSafeZoneKey = '';
         lastAppliedTruckDispatched = false;
         resetClientSharedCaches();
+      } else if (gameState.phase === 'title') {
+        await renderer.xr.getSession()?.end().catch(() => {});
       }
       emitHudNow();
       return ok;
