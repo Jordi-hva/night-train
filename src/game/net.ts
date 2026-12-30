@@ -14,19 +14,31 @@ import {
   set,
   update,
 } from 'firebase/database';
-import type { DifficultyId, ThrowableId, TraderType, ZombieSizeVariant, ZombieTypeId } from './config';
+import type {
+  DifficultyId,
+  MagCapacity,
+  StopPair,
+  ThrowableId,
+  TraderType,
+  WeaponId,
+  ZombieSizeVariant,
+  ZombieTypeId,
+} from './config';
 import type {
   AmmoTypeId,
   ArmorPlateState,
   CartDefenseSide,
   GamePhase,
   GameState,
+  GunData,
+  RackSlot,
   ShopOffer,
+  SideShelfItem,
   SpikesState,
   UpgradeLevels,
   ZombieSide,
 } from './state';
-import type { StopPair } from './config';
+import { RACK_SLOTS, SIDE_SHELF_SLOT_COUNT, getMagLocForShelfSlot } from './state';
 
 // User-provided client-side Firebase Realtime Database config (static build / GitHub Pages safe)
 const FIREBASE_CONFIG = {
@@ -56,6 +68,17 @@ export const PLAYER_COLOR_HEX: readonly string[] = [
   '#f472b6',
 ];
 
+export interface RoomListEntry {
+  code: string;
+  hostName: string;
+  playerCount: number;
+  maxPlayers: number;
+  phase: GamePhase;
+  wave: number;
+  difficulty: DifficultyId;
+  updatedAt: number;
+}
+
 export interface PlayerPose {
   hx: number;
   hy: number;
@@ -81,6 +104,8 @@ export interface PlayerPose {
   inVR: boolean;
   hasLeftHand: boolean;
   hasRightHand: boolean;
+  leftWeaponId?: WeaponId | null;
+  rightWeaponId?: WeaponId | null;
 }
 
 export interface RemotePlayerRecord {
@@ -95,6 +120,39 @@ export interface RemotePlayerRecord {
   pose?: PlayerPose;
 }
 
+export interface SharedMagSnap {
+  ammo: number;
+  maxAmmo: MagCapacity;
+  ammoType: AmmoTypeId;
+}
+
+export interface SharedGunSnap {
+  weaponId: WeaponId;
+  hasLaser: boolean;
+  hasReflex: boolean;
+  hasExtendedBarrel: boolean;
+  hasFlashlight: boolean;
+  hasBayonet: boolean;
+  hasQuickMag: boolean;
+  loadedMag?: SharedMagSnap | null;
+  internalAmmo?: number;
+  internalAmmoType?: AmmoTypeId;
+}
+
+export interface NetThrowableSnap {
+  id: number;
+  t: ThrowableId;
+  st: 'flying' | 'active';
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  tm: number;
+  mtm: number;
+}
+
 export interface NetZombieSnap {
   id: number;
   t: ZombieTypeId;
@@ -104,6 +162,7 @@ export interface NetZombieSnap {
   z: number;
   tx: number;
   tz: number;
+  ry?: number;
   sd: ZombieSide;
   hp: number;
   mhp: number;
@@ -156,6 +215,10 @@ export interface NetWorldSnapshot {
   safeZoneOffersRight: ShopOffer[];
   safeZoneSoldRight: boolean[];
   stationStalls: boolean[][];
+  sideShelfSlots: Array<SideShelfItem | null>;
+  shelfMags: Array<SharedMagSnap | null>;
+  rackGuns: Record<RackSlot, SharedGunSnap | null>;
+  activeThrowables: NetThrowableSnap[];
   hasTeslaCart: boolean;
   teslaEnabled: boolean;
   teslaOnCooldown: boolean;
@@ -178,6 +241,7 @@ export type NetClientEvent =
       zid: number;
       dmg: number;
       hs: boolean;
+      popHelmet?: boolean;
       ammo?: AmmoTypeId;
       ts: number;
     }
@@ -206,6 +270,45 @@ export type NetClientEvent =
       ts: number;
     }
   | {
+      type: 'shelfSet';
+      from: string;
+      idx: number;
+      item: SideShelfItem | null;
+      ts: number;
+    }
+  | {
+      type: 'shelfMagSet';
+      from: string;
+      idx: number;
+      mag: SharedMagSnap | null;
+      ts: number;
+    }
+  | {
+      type: 'rackSet';
+      from: string;
+      slot: RackSlot;
+      gun: SharedGunSnap | null;
+      ts: number;
+    }
+  | {
+      type: 'artillerySet';
+      from: string;
+      box: { id: ThrowableId; amount: number; isMachine?: boolean } | null;
+      ts: number;
+    }
+  | {
+      type: 'throw';
+      from: string;
+      throwType: ThrowableId;
+      x: number;
+      y: number;
+      z: number;
+      vx: number;
+      vy: number;
+      vz: number;
+      ts: number;
+    }
+  | {
       type: 'depart';
       from: string;
       ts: number;
@@ -219,21 +322,32 @@ export type NetClientEvent =
       type: 'restart';
       from: string;
       ts: number;
-    }
-  | {
-      type: 'blast';
-      from: string;
-      x: number;
-      y: number;
-      z: number;
-      radius: number;
-      dmg: number;
-      kind: ThrowableId;
-      ts: number;
     };
+
+export type NetSfxId =
+  | 'overdrive'
+  | 'blastDoor'
+  | 'truckDepart'
+  | 'railStart'
+  | 'cartDamage'
+  | 'barbedHit'
+  | 'zombiePop'
+  | 'tesla'
+  | 'artillery'
+  | 'medicHeal'
+  | 'gravediggerDig'
+  | 'enemyShot'
+  | 'explosion'
+  | 'shock'
+  | 'freeze'
+  | 'toxic'
+  | 'hazmat'
+  | 'flareIgnite'
+  | 'grenadeThrow';
 
 export interface NetFxEvent {
   from: string;
+  kind?: 'tracer' | 'blast' | 'bolt' | 'puffs' | 'dirt' | 'sfx';
   sx: number;
   sy: number;
   sz: number;
@@ -241,10 +355,18 @@ export interface NetFxEvent {
   ey: number;
   ez: number;
   color: number;
+  radius?: number;
+  duration?: number;
+  opacity?: number;
+  count?: number;
+  sfx?: NetSfxId;
+  flag?: boolean;
+  wid?: WeaponId;
   ts: number;
 }
 
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_STALE_MS = 120_000;
 
 function makeRoomCode(): string {
   let out = '';
@@ -275,6 +397,33 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+export function serializeGunSnap(gun: GunData, state: GameState): SharedGunSnap {
+  const mag =
+    gun.loadedMagId !== null
+      ? state.magazines.find((m) => m.id === gun.loadedMagId)
+      : undefined;
+  return {
+    weaponId: gun.weaponId,
+    hasLaser: Boolean(gun.hasLaser),
+    hasReflex: Boolean(gun.hasReflex),
+    hasExtendedBarrel: Boolean(gun.hasExtendedBarrel),
+    hasFlashlight: Boolean(gun.hasFlashlight),
+    hasBayonet: Boolean(gun.hasBayonet),
+    hasQuickMag: Boolean(gun.hasQuickMag),
+    loadedMag: mag
+      ? {
+          ammo: mag.ammo,
+          maxAmmo: mag.maxAmmo,
+          ammoType: mag.ammoType,
+        }
+      : null,
+    ...(gun.internalAmmo !== undefined ? { internalAmmo: gun.internalAmmo } : {}),
+    ...(gun.internalAmmoType !== undefined
+      ? { internalAmmoType: gun.internalAmmoType }
+      : {}),
+  };
+}
+
 export function serializeSnapshot(state: GameState): NetWorldSnapshot {
   const zombies: NetZombieSnap[] = state.zombies.map((z) => ({
     id: z.id,
@@ -285,6 +434,7 @@ export function serializeSnapshot(state: GameState): NetWorldSnapshot {
     z: round2(z.z),
     tx: round2(z.targetX),
     tz: round2(z.targetZ),
+    ...(z.yaw !== undefined ? { ry: round2(z.yaw) } : {}),
     sd: z.side,
     hp: Math.round(z.hp * 10) / 10,
     mhp: Math.round(z.maxHp * 10) / 10,
@@ -300,6 +450,47 @@ export function serializeSnapshot(state: GameState): NetWorldSnapshot {
     hs: z.hasShield ? 1 : 0,
     od: z.onDeck ? 1 : 0,
     dg: z.digCount ?? 0,
+  }));
+
+  const rackGuns: Record<RackSlot, SharedGunSnap | null> = {
+    'rack-0': null,
+    'rack-1': null,
+    'rack-2': null,
+    'rack-3': null,
+  };
+  for (const slot of RACK_SLOTS) {
+    const g = state.guns.find((item) => item.location === slot);
+    if (g) rackGuns[slot] = serializeGunSnap(g, state);
+  }
+
+  const shelfMags: Array<SharedMagSnap | null> = Array.from(
+    { length: SIDE_SHELF_SLOT_COUNT },
+    () => null,
+  );
+  for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+    const loc = getMagLocForShelfSlot(i);
+    const m = state.magazines.find((item) => item.location === loc);
+    if (m) {
+      shelfMags[i] = {
+        ammo: m.ammo,
+        maxAmmo: m.maxAmmo,
+        ammoType: m.ammoType,
+      };
+    }
+  }
+
+  const activeThrowables: NetThrowableSnap[] = state.activeThrowables.map((t) => ({
+    id: t.id,
+    t: t.type,
+    st: t.stage,
+    x: round2(t.x),
+    y: round2(t.y),
+    z: round2(t.z),
+    vx: round2(t.vx),
+    vy: round2(t.vy),
+    vz: round2(t.vz),
+    tm: round2(t.timer),
+    mtm: round2(t.maxTimer),
   }));
 
   return {
@@ -337,6 +528,10 @@ export function serializeSnapshot(state: GameState): NetWorldSnapshot {
     safeZoneOffersRight: state.safeZoneOffersRight,
     safeZoneSoldRight: state.safeZoneSoldRight,
     stationStalls: state.stationStalls,
+    sideShelfSlots: state.sideShelfSlots.map((s) => (s ? { ...s } : null)),
+    shelfMags,
+    rackGuns,
+    activeThrowables,
     hasTeslaCart: state.hasTeslaCart,
     teslaEnabled: state.teslaEnabled,
     teslaOnCooldown: state.teslaOnCooldown,
@@ -387,6 +582,15 @@ export interface NetManager {
     isHost: boolean;
     inVR: boolean;
   }>;
+  getRoomsForHud: () => Array<{
+    code: string;
+    hostName: string;
+    playerCount: number;
+    maxPlayers: number;
+    phase: GamePhase;
+    wave: number;
+    difficulty: DifficultyId;
+  }>;
   setOnStatusChange: (cb: () => void) => void;
   dispose: () => void;
 }
@@ -413,7 +617,9 @@ export function createNetManager(): NetManager {
   let myColorIndex = 0;
 
   const players = new Map<string, RemotePlayerRecord>();
+  let availableRooms: RoomListEntry[] = [];
   const unsubs: Unsubscribe[] = [];
+  let roomListUnsub: Unsubscribe | null = null;
   let onStatusChange: (() => void) | null = null;
 
   let pendingSnapshot: NetWorldSnapshot | null = null;
@@ -422,12 +628,54 @@ export function createNetManager(): NetManager {
 
   let lastPoseSentMs = 0;
   let lastSnapSentMs = 0;
+  let lastRoomListSentMs = 0;
   let lastFxSentMs = 0;
   let joinTimeMs = 0;
 
   const notify = () => {
     onStatusChange?.();
   };
+
+  // Start browsing active hosted games immediately so friends can click Join with no code typing
+  const startRoomBrowser = () => {
+    try {
+      const database = ensureDb();
+      const listRef = ref(database, 'roomList');
+      roomListUnsub = onValue(
+        listRef,
+        (snap: DataSnapshot) => {
+          const val = snap.val() as Record<string, RoomListEntry> | null;
+          const now = Date.now();
+          const out: RoomListEntry[] = [];
+          if (val) {
+            for (const entry of Object.values(val)) {
+              if (!entry || !entry.code) continue;
+              if (now - (entry.updatedAt ?? 0) > ROOM_STALE_MS) continue;
+              out.push({
+                code: entry.code,
+                hostName: typeof entry.hostName === 'string' ? entry.hostName.slice(0, 14) : 'Host',
+                playerCount: Math.max(1, Math.min(4, entry.playerCount || 1)),
+                maxPlayers: entry.maxPlayers || 4,
+                phase: entry.phase || 'title',
+                wave: entry.wave || 1,
+                difficulty: entry.difficulty || 'normal',
+                updatedAt: entry.updatedAt || now,
+              });
+            }
+          }
+          out.sort((a, b) => b.updatedAt - a.updatedAt);
+          availableRooms = out;
+          notify();
+        },
+        () => {
+          // silently ignore offline/permission errors in browser preview
+        },
+      );
+    } catch {
+      // ignore if offline
+    }
+  };
+  startRoomBrowser();
 
   const cleanupListeners = () => {
     for (const u of unsubs) {
@@ -438,6 +686,29 @@ export function createNetManager(): NetManager {
       }
     }
     unsubs.length = 0;
+  };
+
+  const publishRoomListing = (
+    database: Database,
+    code: string,
+    state?: GameState,
+    force = false,
+  ) => {
+    const now = Date.now();
+    if (!force && now - lastRoomListSentMs < 5000) return;
+    lastRoomListSentMs = now;
+    const listItemRef = ref(database, `roomList/${code}`);
+    const payload: RoomListEntry = {
+      code,
+      hostName: playerName,
+      playerCount: Math.max(1, Math.min(4, players.size || 1)),
+      maxPlayers: 4,
+      phase: state?.phase ?? 'title',
+      wave: state?.wave ?? 1,
+      difficulty: state?.difficulty ?? 'normal',
+      updatedAt: now,
+    };
+    void set(listItemRef, payload).catch(() => {});
   };
 
   const attachCommonListeners = (database: Database, code: string) => {
@@ -471,6 +742,9 @@ export function createNetManager(): NetManager {
             players.delete(uid);
           }
         }
+        if (role === 'host' && db && roomCode) {
+          publishRoomListing(db, roomCode, undefined, true);
+        }
         notify();
       }),
     );
@@ -492,6 +766,7 @@ export function createNetManager(): NetManager {
 
   const leaveRoom = async () => {
     const oldCode = roomCode;
+    const oldRole = role;
     cleanupListeners();
     roomCode = null;
     hostId = null;
@@ -507,6 +782,9 @@ export function createNetManager(): NetManager {
     if (oldCode && db) {
       try {
         await remove(ref(db, `rooms/${oldCode}/players/${playerId}`));
+        if (oldRole === 'host') {
+          await remove(ref(db, `roomList/${oldCode}`));
+        }
       } catch {
         // best effort cleanup
       }
@@ -563,6 +841,12 @@ export function createNetManager(): NetManager {
         createdAt: joinTimeMs,
       });
       await registerSelf(database, code, myColorIndex);
+      try {
+        onDisconnect(ref(database, `roomList/${code}`)).remove();
+      } catch {
+        // ignore
+      }
+      publishRoomListing(database, code, undefined, true);
 
       attachCommonListeners(database, code);
 
@@ -600,7 +884,7 @@ export function createNetManager(): NetManager {
     const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
     if (code.length !== 4) {
       status = 'error';
-      error = 'Enter a 4-letter room code.';
+      error = 'Invalid room code.';
       notify();
       return false;
     }
@@ -615,7 +899,7 @@ export function createNetManager(): NetManager {
       const metaSnap = await get(ref(database, `rooms/${code}/meta`));
       if (!metaSnap.exists()) {
         status = 'error';
-        error = `Room "${code}" not found.`;
+        error = `Room "${code}" no longer exists.`;
         notify();
         return false;
       }
@@ -705,6 +989,8 @@ export function createNetManager(): NetManager {
       inVR: pose.inVR,
       hasLeftHand: pose.hasLeftHand,
       hasRightHand: pose.hasRightHand,
+      leftWeaponId: pose.leftWeaponId ?? null,
+      rightWeaponId: pose.rightWeaponId ?? null,
     };
     void update(ref(db, `rooms/${roomCode}/players/${playerId}`), {
       pose: compact,
@@ -718,6 +1004,7 @@ export function createNetManager(): NetManager {
     lastSnapSentMs = now;
     const snap = serializeSnapshot(state);
     void set(ref(db, `rooms/${roomCode}/state`), snap).catch(() => {});
+    publishRoomListing(db, roomCode, state, force);
   };
 
   const sendEvent = (event: NetClientEvent) => {
@@ -725,11 +1012,27 @@ export function createNetManager(): NetManager {
     void push(ref(db, `rooms/${roomCode}/events`), event).catch(() => {});
   };
 
+  const lastSfxSentAt = new Map<string, number>();
+
   const sendFx = (fx: Omit<NetFxEvent, 'from' | 'ts'>) => {
     if (role === 'solo' || !roomCode || !db || status !== 'connected') return;
     const now = performance.now();
-    if (now - lastFxSentMs < 75) return; // avoid flooding RTDB on minigun/chainsaw
-    lastFxSentMs = now;
+    const kind = fx.kind ?? 'tracer';
+    if (kind === 'tracer') {
+      if (now - lastFxSentMs < 75) return; // avoid flooding RTDB on minigun/chainsaw
+      lastFxSentMs = now;
+    } else if (fx.sfx) {
+      // Per-SFX soft cooldown so rapid multi-kills/hits don't flood RTDB, while keeping blasts instant
+      const prev = lastSfxSentAt.get(fx.sfx) ?? -1000;
+      const minGap =
+        fx.sfx === 'zombiePop' || fx.sfx === 'barbedHit' || fx.sfx === 'cartDamage'
+          ? 85
+          : fx.sfx === 'toxic' || fx.sfx === 'shock' || fx.sfx === 'freeze'
+            ? 60
+            : 25;
+      if (kind === 'sfx' && now - prev < minGap) return;
+      lastSfxSentAt.set(fx.sfx, now);
+    }
     const payload: NetFxEvent = {
       ...fx,
       sx: round2(fx.sx),
@@ -807,13 +1110,35 @@ export function createNetManager(): NetManager {
         inVR: p.inVR,
       }));
     },
+    getRoomsForHud() {
+      return availableRooms.map((r) => ({
+        code: r.code,
+        hostName: r.hostName,
+        playerCount: r.playerCount,
+        maxPlayers: r.maxPlayers,
+        phase: r.phase,
+        wave: r.wave,
+        difficulty: r.difficulty,
+      }));
+    },
     setOnStatusChange(cb: () => void) {
       onStatusChange = cb;
     },
     dispose() {
       cleanupListeners();
+      if (roomListUnsub) {
+        try {
+          roomListUnsub();
+        } catch {
+          // ignore
+        }
+        roomListUnsub = null;
+      }
       if (roomCode && db) {
         void remove(ref(db, `rooms/${roomCode}/players/${playerId}`)).catch(() => {});
+        if (role === 'host') {
+          void remove(ref(db, `roomList/${roomCode}`)).catch(() => {});
+        }
       }
       players.clear();
     },

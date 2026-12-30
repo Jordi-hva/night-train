@@ -255,6 +255,25 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
     slot.life = 1.4;
     slot.mesh.visible = true;
   };
+  const animateFlyingHelmets = (dt: number) => {
+    for (const h of flyingHelmets) {
+      if (h.life <= 0) continue;
+      h.life -= dt;
+      h.vy -= 14.5 * dt;
+      h.mesh.position.x += h.vx * dt;
+      h.mesh.position.y += h.vy * dt;
+      h.mesh.position.z += h.vz * dt;
+      h.mesh.rotation.x += dt * 7;
+      h.mesh.rotation.z += dt * 5;
+      if (h.mesh.position.y < 0.08) {
+        h.mesh.position.y = 0.08;
+        h.vy *= -0.35;
+        h.vx *= 0.65;
+        h.vz *= 0.65;
+      }
+      if (h.life <= 0) h.mesh.visible = false;
+    }
+  };
 
   const createRig = (data: ZombieData): ZombieRig => {
     const cfg = ZOMBIE_TYPES[data.type];
@@ -901,23 +920,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       onGravediggerSpawn?: (zombie: ZombieData) => void,
     ) {
       // Animate pooled flying hardhats
-      for (const h of flyingHelmets) {
-        if (h.life <= 0) continue;
-        h.life -= dt;
-        h.vy -= 14.5 * dt;
-        h.mesh.position.x += h.vx * dt;
-        h.mesh.position.y += h.vy * dt;
-        h.mesh.position.z += h.vz * dt;
-        h.mesh.rotation.x += dt * 7;
-        h.mesh.rotation.z += dt * 5;
-        if (h.mesh.position.y < 0.08) {
-          h.mesh.position.y = 0.08;
-          h.vy *= -0.35;
-          h.vx *= 0.65;
-          h.vz *= 0.65;
-        }
-        if (h.life <= 0) h.mesh.visible = false;
-      }
+      animateFlyingHelmets(dt);
 
       let deckZombieCount = 0;
       for (let i = 0; i < state.zombies.length; i++) {
@@ -1312,6 +1315,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
               z.z += moveZ * step;
             }
             rig.root.rotation.y = Math.atan2(moveX, moveZ);
+            z.yaw = rig.root.rotation.y;
           }
 
           // Climb onto the Abandoned Station platform (x ∈ [1.27, 5.68], z ∈ [-6.25, 6.25], top y = 0.92)
@@ -1343,6 +1347,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             const dx = z.targetX - z.x;
             const dz = z.targetZ - z.z;
             rig.root.rotation.y = Math.atan2(dx, dz);
+            z.yaw = rig.root.rotation.y;
             const cfg = ZOMBIE_TYPES[z.type];
 
             const fireOne = () => {
@@ -1389,6 +1394,7 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
           } else {
             rig.root.rotation.y =
               z.side === 'front' ? 0 : z.side === 'left' ? Math.PI / 2 : -Math.PI / 2;
+            z.yaw = rig.root.rotation.y;
             z.attackTimer -= dt;
             if (z.attackTimer <= 0) {
               z.attackTimer = z.attackCooldown;
@@ -1464,6 +1470,9 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
       remoteZombies: NetZombieSnap[],
       dt: number,
     ) {
+      // Animate pooled flying hardhats on clients so popped helmets never freeze mid-air
+      animateFlyingHelmets(dt);
+
       const activeIds = new Set<number>();
       let addedOrRemoved = false;
       const fxClock = performance.now() * 0.025;
@@ -1519,13 +1528,21 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             onDeck: rz.od === 1,
             digCount: rz.dg,
             forcedSide: rz.sd,
+            yaw: rz.ry ?? Math.atan2(rz.tx - rz.x, rz.tz - rz.z),
           };
           state.zombies.push(z);
           byId.set(rz.id, z);
-          rigs.set(rz.id, createRig(z));
+          const createdRig = createRig(z);
+          createdRig.root.rotation.y = z.yaw ?? 0;
+          if (rz.hm === 0 && createdRig.hardhatMesh) {
+            createdRig.hardhatMesh.visible = false;
+          }
+          rigs.set(rz.id, createdRig);
           addedOrRemoved = true;
         } else {
           // Smooth position interpolation to hide ~10 Hz host snapshot cadence
+          const prevX = z.x;
+          const prevZ = z.z;
           const distJump = Math.hypot(rz.x - z.x, rz.z - z.z);
           if (distJump > 3.5) {
             z.x = rz.x;
@@ -1535,6 +1552,15 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
             z.x += (rz.x - z.x) * alpha;
             z.y += (rz.y - z.y) * alpha;
             z.z += (rz.z - z.z) * alpha;
+          }
+          if (rz.ry !== undefined) {
+            z.yaw = rz.ry;
+          } else {
+            const mvx = z.x - prevX;
+            const mvz = z.z - prevZ;
+            if (mvx * mvx + mvz * mvz > 0.0001) {
+              z.yaw = Math.atan2(mvx, mvz);
+            }
           }
           z.targetX = rz.tx;
           z.targetZ = rz.tz;
@@ -1621,7 +1647,11 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
               ? Math.sin((1 - (z.healJumpTimer ?? 0) / 0.65) * Math.PI) * 0.72
               : 0;
           rig.root.position.set(z.x, z.y + lift + jump, z.z);
-          rig.root.rotation.y = Math.atan2(z.targetX - z.x, z.targetZ - z.z);
+          const targetYaw = z.yaw ?? Math.atan2(z.targetX - z.x, z.targetZ - z.z);
+          let deltaYaw = targetYaw - rig.root.rotation.y;
+          while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+          while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+          rig.root.rotation.y += deltaYaw * Math.min(1, alpha * 1.15);
           rig.root.rotation.z = isShocked ? Math.sin(fxClock * 3.8 + z.id) * 0.14 : 0;
           if (z.state === 'walking' && !isFrozen && !isShocked) {
             z.walkPhase += dt * 5.2;

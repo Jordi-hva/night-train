@@ -284,6 +284,7 @@ export interface ZombieData {
   deckSpikeHits?: number;
   isScout?: boolean;
   forcedSide?: ZombieSide;
+  yaw?: number;
 }
 
 export interface WorldObstacle {
@@ -462,6 +463,15 @@ export interface HudSnapshot {
     colorHex: string;
     isHost: boolean;
     inVR: boolean;
+  }>;
+  mpRooms: Array<{
+    code: string;
+    hostName: string;
+    playerCount: number;
+    maxPlayers: number;
+    phase: GamePhase;
+    wave: number;
+    difficulty: DifficultyId;
   }>;
 }
 
@@ -1940,5 +1950,6 @@ export function buildHudSnapshot(state: GameState): HudSnapshot {
     mpStatus: 'idle',
     mpError: null,
     mpPlayers: [],
+    mpRooms: [],
   };
 }

@@ -1,11 +1,21 @@
 import * as THREE from 'three';
+import type { WeaponId } from './config';
 import type { RemotePlayerRecord } from './net';
+import { buildWeaponRig, createWeaponMaterials } from './weaponModels';
+
+interface HeldWeaponVisual {
+  weaponId: WeaponId;
+  root: THREE.Group;
+  disposables: Array<{ dispose: () => void }>;
+}
 
 interface AvatarRig {
   root: THREE.Group;
   head: THREE.Group;
   leftHand: THREE.Group;
   rightHand: THREE.Group;
+  leftWeapon: HeldWeaponVisual | null;
+  rightWeapon: HeldWeaponVisual | null;
   bodyMat: THREE.MeshLambertMaterial;
   visorMat: THREE.MeshBasicMaterial;
   targetHeadPos: THREE.Vector3;
@@ -28,16 +38,68 @@ export interface AvatarSystem {
   dispose: () => void;
 }
 
-// Low-poly flat-shaded teammate avatars (zero shadows, zero dynamic lights, shared geometries)
+// Low-poly flat-shaded teammate avatars with visible held weapons (zero shadows, zero dynamic lights)
 export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
   const rigs = new Map<string, AvatarRig>();
+  const sharedDisposables: Array<{ dispose: () => void }> = [];
+  const trackShared = <T extends { dispose: () => void }>(item: T): T => {
+    sharedDisposables.push(item);
+    return item;
+  };
+  const weaponMats = createWeaponMaterials(trackShared);
 
-  const headGeo = new THREE.BoxGeometry(0.24, 0.24, 0.26);
-  const visorGeo = new THREE.BoxGeometry(0.22, 0.085, 0.08);
-  const strapGeo = new THREE.BoxGeometry(0.255, 0.055, 0.27);
-  const handGeo = new THREE.BoxGeometry(0.08, 0.075, 0.14);
-  const cuffGeo = new THREE.BoxGeometry(0.095, 0.09, 0.06);
-  const strapMat = new THREE.MeshLambertMaterial({ color: 0x1e293b, flatShading: true });
+  const headGeo = trackShared(new THREE.BoxGeometry(0.24, 0.24, 0.26));
+  const visorGeo = trackShared(new THREE.BoxGeometry(0.22, 0.085, 0.08));
+  const strapGeo = trackShared(new THREE.BoxGeometry(0.255, 0.055, 0.27));
+  const handGeo = trackShared(new THREE.BoxGeometry(0.08, 0.075, 0.14));
+  const cuffGeo = trackShared(new THREE.BoxGeometry(0.095, 0.09, 0.06));
+  const strapMat = trackShared(
+    new THREE.MeshLambertMaterial({ color: 0x1e293b, flatShading: true }),
+  );
+
+  const disposeHeldWeapon = (
+    parent: THREE.Group,
+    visual: HeldWeaponVisual | null,
+  ): null => {
+    if (!visual) return null;
+    parent.remove(visual.root);
+    for (const d of visual.disposables) {
+      try {
+        d.dispose();
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  };
+
+  const syncHeldWeapon = (
+    parent: THREE.Group,
+    current: HeldWeaponVisual | null,
+    weaponId: WeaponId | null | undefined,
+  ): HeldWeaponVisual | null => {
+    const desired = weaponId ?? null;
+    if (current?.weaponId === desired) return current;
+    disposeHeldWeapon(parent, current);
+    if (!desired) return null;
+
+    const disposables: Array<{ dispose: () => void }> = [];
+    const track = <T extends { dispose: () => void }>(item: T): T => {
+      disposables.push(item);
+      return item;
+    };
+    try {
+      const built = buildWeaponRig(desired, weaponMats, track);
+      parent.add(built.root);
+      return {
+        weaponId: desired,
+        root: built.root,
+        disposables,
+      };
+    } catch {
+      return null;
+    }
+  };
 
   const createRig = (record: RemotePlayerRecord): AvatarRig => {
     const root = new THREE.Group();
@@ -77,6 +139,8 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
       head,
       leftHand,
       rightHand,
+      leftWeapon: null,
+      rightWeapon: null,
       bodyMat,
       visorMat,
       targetHeadPos: new THREE.Vector3(0, 1.5, 0),
@@ -93,6 +157,8 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
   const removeRig = (id: string) => {
     const rig = rigs.get(id);
     if (!rig) return;
+    disposeHeldWeapon(rig.leftHand, rig.leftWeapon);
+    disposeHeldWeapon(rig.rightHand, rig.rightWeapon);
     scene.remove(rig.root);
     rig.bodyMat.dispose();
     rig.visorMat.dispose();
@@ -130,8 +196,19 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
         rig.targetRightPos.set(pose.rx, pose.ry, pose.rz);
         rig.targetRightQuat.set(pose.rqx, pose.rqy, pose.rqz, pose.rqw);
 
-        rig.leftHand.visible = pose.hasLeftHand;
-        rig.rightHand.visible = pose.hasRightHand;
+        rig.leftHand.visible = pose.hasLeftHand || Boolean(pose.leftWeaponId);
+        rig.rightHand.visible = pose.hasRightHand || Boolean(pose.rightWeaponId);
+
+        rig.leftWeapon = syncHeldWeapon(
+          rig.leftHand,
+          rig.leftWeapon,
+          pose.leftWeaponId,
+        );
+        rig.rightWeapon = syncHeldWeapon(
+          rig.rightHand,
+          rig.rightWeapon,
+          pose.rightWeaponId,
+        );
 
         if (!rig.initialized) {
           rig.head.position.copy(rig.targetHeadPos);
@@ -168,12 +245,14 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
       for (const id of Array.from(rigs.keys())) {
         removeRig(id);
       }
-      headGeo.dispose();
-      visorGeo.dispose();
-      strapGeo.dispose();
-      handGeo.dispose();
-      cuffGeo.dispose();
-      strapMat.dispose();
+      for (const d of sharedDisposables) {
+        try {
+          d.dispose();
+        } catch {
+          // ignore
+        }
+      }
+      sharedDisposables.length = 0;
     },
   };
 }

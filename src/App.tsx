@@ -24,7 +24,6 @@ export default function App() {
   const [vrSupported, setVrSupported] = useState(false);
   const [vrError, setVrError] = useState<string | null>(null);
   const [mpName, setMpName] = useState('');
-  const [joinCode, setJoinCode] = useState('');
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -515,41 +514,60 @@ export default function App() {
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <input
-                    type="text"
-                    maxLength={14}
-                    placeholder="Your name (optional)"
-                    value={mpName}
-                    onChange={(e) => setMpName(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-                  />
                   <div className="flex gap-2">
+                    <input
+                      type="text"
+                      maxLength={14}
+                      placeholder="Your name (optional)"
+                      value={mpName}
+                      onChange={(e) => setMpName(e.target.value)}
+                      className="flex-1 px-3 py-2 rounded-lg bg-slate-900/80 border border-slate-700/80 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                    />
                     <button
                       type="button"
                       disabled={hud.mpStatus === 'connecting'}
                       onClick={() => void engineRef.current?.hostRoom(mpName)}
-                      className="flex-1 py-2 px-3 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/70 text-sky-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                      className="py-2 px-3.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/70 text-sky-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                     >
-                      {hud.mpStatus === 'connecting' ? 'Connecting...' : 'Host Room'}
+                      {hud.mpStatus === 'connecting' ? 'Hosting...' : 'Host Game'}
                     </button>
-                    <input
-                      type="text"
-                      maxLength={4}
-                      placeholder="CODE"
-                      value={joinCode}
-                      onChange={(e) =>
-                        setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
-                      }
-                      className="w-20 px-2 py-2 rounded-lg bg-slate-900/80 border border-slate-700/80 text-center font-mono-num font-bold text-xs tracking-widest text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
-                    />
-                    <button
-                      type="button"
-                      disabled={hud.mpStatus === 'connecting' || joinCode.length < 4}
-                      onClick={() => void engineRef.current?.joinRoom(joinCode, mpName)}
-                      className="py-2 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/70 text-emerald-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-40"
-                    >
-                      Join
-                    </button>
+                  </div>
+
+                  <div className="rounded-lg bg-slate-900/60 border border-slate-800 p-2 space-y-1.5 max-h-36 overflow-y-auto">
+                    {hud.mpRooms.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 text-center py-1.5">
+                        No open games right now — click Host Game.
+                      </div>
+                    ) : (
+                      hud.mpRooms.map((room) => {
+                        const isFull = room.playerCount >= room.maxPlayers;
+                        return (
+                          <div
+                            key={room.code}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-800/80 border border-slate-700/70"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-100 truncate">
+                                {room.hostName}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {room.playerCount}/{room.maxPlayers} ·{' '}
+                                {room.phase === 'title' ? 'Lobby' : `Stop ${room.wave}`} ·{' '}
+                                {DIFFICULTIES[room.difficulty]?.label ?? room.difficulty}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isFull || hud.mpStatus === 'connecting'}
+                              onClick={() => void engineRef.current?.joinRoom(room.code, mpName)}
+                              className="px-3 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/70 text-emerald-100 font-display font-bold text-xs transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                            >
+                              {isFull ? 'Full' : 'Join'}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               )}
