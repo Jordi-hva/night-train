@@ -96,6 +96,7 @@ import {
   getMagAtLocation,
   getMagInHand,
   getMagLocForShelfSlot,
+  getMagRounds,
   getOfferCost,
   getPrimaryGun,
   getRepairCost,
@@ -112,10 +113,13 @@ import {
   dispenseAmmoMachine,
   dispenseGrenadeMachine,
   getTraderForWave,
+  popMagRounds,
+  pushMagRounds,
   resetGameState,
   rollSafeZoneOffers,
   rollShopOffers,
   setGunAttachment,
+  setMagRoundsFromSnap,
   syncTotalsFromShelves,
 } from './state';
 import { computeThrowVelocity, createVfxSystem } from './vfx';
@@ -377,7 +381,14 @@ export function createGameEngine(
 
   const getShelfMagSnap = (idx: number): SharedMagSnap | null => {
     const m = getMagAtLocation(gameState, getMagLocForShelfSlot(idx));
-    return m ? { ammo: m.ammo, maxAmmo: m.maxAmmo, ammoType: m.ammoType } : null;
+    if (!m) return null;
+    const stack = getMagRounds(m).map((r) => ({ t: r.t, n: r.n }));
+    return {
+      ammo: m.ammo,
+      maxAmmo: m.maxAmmo,
+      ammoType: m.ammoType,
+      ...(stack.length > 0 ? { rounds: stack } : {}),
+    };
   };
 
   const applySharedShelfMag = (idx: number, snap: SharedMagSnap | null) => {
@@ -390,19 +401,19 @@ export function createGameEngine(
       return;
     }
     if (existing) {
-      existing.ammo = Math.max(0, Math.min(snap.maxAmmo, snap.ammo));
-      existing.maxAmmo = snap.maxAmmo;
-      existing.ammoType = snap.ammoType;
+      setMagRoundsFromSnap(existing, snap.ammo, snap.maxAmmo, snap.ammoType, snap.rounds);
       return;
     }
-    gameState.magazines.push({
+    const created: (typeof gameState.magazines)[number] = {
       id: gameState.nextMagId++,
-      ammo: Math.max(0, Math.min(snap.maxAmmo, snap.ammo)),
+      ammo: 0,
       maxAmmo: snap.maxAmmo,
       ammoType: snap.ammoType,
       location: loc,
       refillAccum: 0,
-    });
+    };
+    setMagRoundsFromSnap(created, snap.ammo, snap.maxAmmo, snap.ammoType, snap.rounds);
+    gameState.magazines.push(created);
   };
 
   const applyRemoteThrowables = (list: NetThrowableSnap[] | undefined) => {
@@ -499,14 +510,22 @@ export function createGameEngine(
     let loadedMagId: number | null = null;
     if (snap.loadedMag) {
       loadedMagId = gameState.nextMagId++;
-      gameState.magazines.push({
+      const created: (typeof gameState.magazines)[number] = {
         id: loadedMagId,
-        ammo: snap.loadedMag.ammo,
+        ammo: 0,
         maxAmmo: snap.loadedMag.maxAmmo,
         ammoType: snap.loadedMag.ammoType,
         location: 'gun',
         refillAccum: 0,
-      });
+      };
+      setMagRoundsFromSnap(
+        created,
+        snap.loadedMag.ammo,
+        snap.loadedMag.maxAmmo,
+        snap.loadedMag.ammoType,
+        snap.loadedMag.rounds,
+      );
+      gameState.magazines.push(created);
     }
 
     const newGunId = gameState.nextGunId++;
@@ -1066,7 +1085,7 @@ export function createGameEngine(
       return true;
     }
 
-    if (mag.ammo >= mag.maxAmmo && mag.ammoType === desiredType) return true;
+    if (mag.ammo >= mag.maxAmmo) return true;
     const reserve =
       desiredType === 'standard'
         ? gameState.standardAmmo
@@ -1075,17 +1094,10 @@ export function createGameEngine(
       audio.playErrorBuzz();
       return false;
     }
-    if (mag.ammo > 0 && mag.ammoType !== desiredType) {
-      if (mag.ammoType === 'standard' || hasAmmoOnShelf(gameState, mag.ammoType)) {
-        addAmmoToShelves(gameState, mag.ammoType, mag.ammo);
-      }
-      mag.ammo = 0;
-    }
     const need = mag.maxAmmo - mag.ammo;
     const take = consumeAmmoFromShelves(gameState, desiredType, need);
     if (take <= 0) return false;
-    mag.ammo += take;
-    mag.ammoType = desiredType;
+    pushMagRounds(mag, desiredType, take);
     audio.playMagIn();
     emitHudNow();
     return true;
@@ -3423,17 +3435,22 @@ export function createGameEngine(
       const wantRemove = Math.floor(scrapUnloadMag.refillAccum);
       if (wantRemove > 0) {
         scrapUnloadMag.refillAccum -= wantRemove;
-        const removed = Math.min(scrapUnloadMag.ammo, wantRemove);
-        scrapUnloadMag.ammo -= removed;
-        if (
-          scrapUnloadMag.ammoType === 'standard' ||
-          hasAmmoOnShelf(gameState, scrapUnloadMag.ammoType)
-        ) {
-          addAmmoToShelves(gameState, scrapUnloadMag.ammoType, removed);
+        const stack = getMagRounds(scrapUnloadMag);
+        const top = stack[stack.length - 1];
+        if (top) {
+          const popped = popMagRounds(scrapUnloadMag, Math.min(top.n, wantRemove));
+          if (
+            popped.removed > 0 &&
+            (popped.ammoType === 'standard' ||
+              hasAmmoOnShelf(gameState, popped.ammoType))
+          ) {
+            addAmmoToShelves(gameState, popped.ammoType, popped.removed);
+          }
         }
         if (scrapUnloadMag.ammo <= 0) {
           scrapUnloadMag.ammo = 0;
           scrapUnloadMag.ammoType = 'standard';
+          scrapUnloadMag.rounds = [];
           scrapUnloadMag.refillAccum = 0;
         }
         audio.playAmmoTick();
@@ -3534,33 +3551,7 @@ export function createGameEngine(
 
         const magRate = getMagTransferRate(mag.maxAmmo);
 
-        // If the clip holds a different ammo type, unload it back to matching finite box first
-        if (mag.ammo > 0 && mag.ammoType !== boxType) {
-          if (!boxHasRounds) {
-            mag.refillAccum = 0;
-            continue;
-          }
-          mag.refillAccum += magRate * dt;
-          const wantRemove = Math.floor(mag.refillAccum);
-          if (wantRemove > 0) {
-            mag.refillAccum -= wantRemove;
-            const removed = Math.min(mag.ammo, wantRemove);
-            mag.ammo -= removed;
-            if (mag.ammoType === 'standard' || hasAmmoOnShelf(gameState, mag.ammoType)) {
-              addAmmoToShelves(gameState, mag.ammoType, removed);
-            }
-            if (mag.ammo <= 0) {
-              mag.ammo = 0;
-              mag.ammoType = boxType;
-              mag.refillAccum = 0;
-            }
-            audio.playAmmoTick();
-            dirtyHud = true;
-          }
-          shelfRefilling[i] = true;
-          continue;
-        }
-
+        // Mixed-ammo LIFO magazines: keep existing rounds and top off with boxType on top
         if (mag.ammo >= mag.maxAmmo || (!isMach && s.amount <= 0) || !boxHasRounds) {
           mag.refillAccum = 0;
           continue;
@@ -3576,8 +3567,7 @@ export function createGameEngine(
             : Math.min(need, wantAdd, s.amount);
           if (added > 0) {
             if (!isMach) s.amount -= added;
-            if (mag.ammo === 0) mag.ammoType = boxType;
-            mag.ammo += added;
+            pushMagRounds(mag, boxType, added);
             if (!isMach) syncTotalsFromShelves(gameState);
             audio.playAmmoTick();
             dirtyHud = true;
@@ -3663,25 +3653,7 @@ export function createGameEngine(
         const mag = getMagInHand(gameState, itemHand);
         if (mag) {
           const magRate = getMagTransferRate(mag.maxAmmo);
-          if (mag.ammo > 0 && mag.ammoType !== box.id) {
-            mag.refillAccum += magRate * dt;
-            const wantRemove = Math.floor(mag.refillAccum);
-            if (wantRemove > 0) {
-              mag.refillAccum -= wantRemove;
-              const removed = Math.min(mag.ammo, wantRemove);
-              mag.ammo -= removed;
-              if (mag.ammoType === 'standard' || hasAmmoOnShelf(gameState, mag.ammoType)) {
-                addAmmoToShelves(gameState, mag.ammoType, removed);
-              }
-              if (mag.ammo <= 0) {
-                mag.ammo = 0;
-                mag.ammoType = box.id;
-                mag.refillAccum = 0;
-              }
-              audio.playAmmoTick();
-              dirtyHud = true;
-            }
-          } else if (mag.ammo < mag.maxAmmo) {
+          if (mag.ammo < mag.maxAmmo) {
             mag.refillAccum += magRate * dt;
             const wantAdd = Math.floor(mag.refillAccum);
             if (wantAdd > 0) {
@@ -3696,8 +3668,7 @@ export function createGameEngine(
                   if (box.amount <= 0) gameState.heldBoxes[boxHand] = null;
                   syncTotalsFromShelves(gameState);
                 }
-                if (mag.ammo === 0) mag.ammoType = box.id;
-                mag.ammo += added;
+                pushMagRounds(mag, box.id, added);
                 audio.playAmmoTick();
                 dirtyHud = true;
               }
@@ -4532,9 +4503,9 @@ export function createGameEngine(
       if (!loadedMag || loadedMag.ammo <= 0) {
         return false;
       }
-      ammoType = loadedMag.ammoType;
-      consumed = Math.min(loadedMag.ammo, ammoCost);
-      loadedMag.ammo -= consumed;
+      const popped = popMagRounds(loadedMag, ammoCost);
+      ammoType = popped.ammoType;
+      consumed = popped.removed;
     } else {
       // Desktop consumes finite standard ammo OR finite special ammo reserve when toggled via Tab
       if (gameState.desktopAmmoType !== 'standard') {
@@ -6884,9 +6855,9 @@ export function createGameEngine(
       if (!loadedMag || loadedMag.ammo <= 0) return false;
 
       const ammoCost = cfg.ammoPerShot ?? 1;
-      const consumed = Math.min(loadedMag.ammo, ammoCost);
-      loadedMag.ammo -= consumed;
-      const ammoType = loadedMag.ammoType;
+      const popped = popMagRounds(loadedMag, ammoCost);
+      const consumed = popped.removed;
+      const ammoType = popped.ammoType;
 
       weapons.triggerRecoilAndFlash(gun.id);
       audio.playGunshot(cfg.id, tStats.fireInterval);
@@ -7477,9 +7448,11 @@ export function createGameEngine(
       emitHudNow();
     },
     setPlayerName(name: string) {
-      const isPink = name.trim() === 'Li';
+      const trimmed = name.trim();
+      const isPink = trimmed === 'Li';
       weapons.setPinkGuns(isPink);
       avatars.setPinkGuns(isPink);
+      audio.setFartGuns(trimmed === 'Timo');
     },
     startNextWave() {
       audio.unlock();

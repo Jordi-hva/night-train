@@ -19,10 +19,12 @@ import {
   GunData,
   HandSide,
   HolsterSlot,
+  MagazineData,
   PedestalId,
   REMOVER_PAD_COUNT,
   RackSlot,
   SIDE_SHELF_SLOT_COUNT,
+  getMagRounds,
   getPrimaryGun,
   getShelfSlotFromMagLoc,
   isRackLocation,
@@ -60,15 +62,63 @@ interface SlashSlot {
   maxLife: number;
 }
 
+const MAX_MAG_BAR_SEGMENTS = 6;
+
 interface MagVisual {
   capacity: MagCapacity;
   group: THREE.Group;
-  fillBar: THREE.Mesh;
-  fillMat: THREE.MeshBasicMaterial;
+  fillBars: THREE.Mesh[];
+  fillMats: THREE.MeshBasicMaterial[];
   fillTopY: number;
   fillFullHeight: number;
   topBullet: THREE.Mesh;
   topBulletMat: THREE.MeshBasicMaterial;
+}
+
+function updateMagVisualFill(mv: MagVisual, mag: MagazineData): void {
+  const stack = getMagRounds(mag);
+  const topRound = stack.length > 0 ? stack[stack.length - 1] : null;
+  mv.topBullet.visible = Boolean(topRound);
+  if (topRound) {
+    mv.topBulletMat.color.setHex(AMMO_TYPES[topRound.t].bulletColor);
+  }
+
+  const bottomLimitY = mv.fillTopY - mv.fillFullHeight;
+  if (!topRound || mag.ammo <= 0) {
+    const emptyH = mv.fillFullHeight * 0.08;
+    mv.fillBars[0].visible = true;
+    mv.fillBars[0].scale.y = emptyH;
+    mv.fillBars[0].position.y = mv.fillTopY - emptyH * 0.5;
+    mv.fillMats[0].color.setHex(0x334155);
+    for (let i = 1; i < mv.fillBars.length; i++) {
+      mv.fillBars[i].visible = false;
+    }
+    return;
+  }
+
+  // Draw top -> bottom so last-loaded bullets stay at the top feed lips and firing drains from the bottom upward
+  let cursorY = mv.fillTopY;
+  let segIdx = 0;
+  const maxAmmo = Math.max(1, mag.maxAmmo);
+  for (let i = stack.length - 1; i >= 0 && segIdx < mv.fillBars.length; i--) {
+    const layer = stack[i];
+    const desiredH = (layer.n / maxAmmo) * mv.fillFullHeight;
+    const minH = mv.fillFullHeight * 0.03;
+    const remainingH = cursorY - bottomLimitY;
+    if (remainingH <= 0.001) break;
+    const h = Math.min(remainingH, Math.max(minH, desiredH));
+    const mesh = mv.fillBars[segIdx];
+    const mat = mv.fillMats[segIdx];
+    mesh.visible = true;
+    mesh.scale.y = h;
+    mesh.position.y = cursorY - h * 0.5;
+    mat.color.setHex(AMMO_TYPES[layer.t].bulletColor);
+    cursorY -= h;
+    segIdx++;
+  }
+  for (let i = segIdx; i < mv.fillBars.length; i++) {
+    mv.fillBars[i].visible = false;
+  }
 }
 
 export interface BeltSlotRefs {
@@ -926,19 +976,24 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       fillZ = 0.042;
     }
 
-    const fillMat = track(new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
-    const fillBar = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.009, fillFullHeight, 0.009)),
-      fillMat,
-    );
-    fillBar.position.set(0, fillTopY - fillFullHeight * 0.5, fillZ);
-    group.add(fillBar);
+    const segGeo = track(new THREE.BoxGeometry(0.009, 1, 0.009));
+    const fillBars: THREE.Mesh[] = [];
+    const fillMats: THREE.MeshBasicMaterial[] = [];
+    for (let si = 0; si < MAX_MAG_BAR_SEGMENTS; si++) {
+      const mat = track(new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
+      const bar = new THREE.Mesh(segGeo, mat);
+      bar.position.set(0, fillTopY - fillFullHeight * 0.5, fillZ);
+      bar.visible = si === 0;
+      group.add(bar);
+      fillBars.push(bar);
+      fillMats.push(mat);
+    }
 
     const visual: MagVisual = {
       capacity,
       group,
-      fillBar,
-      fillMat,
+      fillBars,
+      fillMats,
       fillTopY,
       fillFullHeight,
       topBullet,
@@ -1623,21 +1678,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
                   mv.group.rotation.set(0, 0, 0);
                 }
                 mv.group.visible = true;
-                const ratio = Math.max(0, Math.min(1, loaded.ammo / Math.max(1, loaded.maxAmmo)));
-                const ammoColor = AMMO_TYPES[loaded.ammoType].bulletColor;
-                mv.topBullet.visible = loaded.ammo > 0;
-                mv.topBulletMat.color.setHex(ammoColor);
-                const bottomAnchorY = mv.fillTopY - mv.fillFullHeight;
-                if (loaded.ammo <= 0) {
-                  mv.fillBar.scale.y = 0.08;
-                  mv.fillBar.position.y = bottomAnchorY + mv.fillFullHeight * 0.04;
-                  mv.fillMat.color.setHex(0x334155);
-                } else {
-                  const sy = Math.max(0.08, ratio);
-                  mv.fillBar.scale.y = sy;
-                  mv.fillBar.position.y = bottomAnchorY + mv.fillFullHeight * sy * 0.5;
-                  mv.fillMat.color.setHex(ammoColor);
-                }
+                updateMagVisualFill(mv, loaded);
               }
             }
             continue;
@@ -1868,21 +1909,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
           mv.group.position.y = onBox ? 0.24 : 0.08;
         }
 
-        const ratio = Math.max(0, Math.min(1, mag.ammo / Math.max(1, mag.maxAmmo)));
-        const ammoColor = AMMO_TYPES[mag.ammoType].bulletColor;
-        mv.topBullet.visible = mag.ammo > 0;
-        mv.topBulletMat.color.setHex(ammoColor);
-        const bottomAnchorY = mv.fillTopY - mv.fillFullHeight;
-        if (mag.ammo <= 0) {
-          mv.fillBar.scale.y = 0.08;
-          mv.fillBar.position.y = bottomAnchorY + mv.fillFullHeight * 0.04;
-          mv.fillMat.color.setHex(0x334155);
-        } else {
-          const sy = Math.max(0.08, ratio);
-          mv.fillBar.scale.y = sy;
-          mv.fillBar.position.y = bottomAnchorY + mv.fillFullHeight * sy * 0.5;
-          mv.fillMat.color.setHex(ammoColor);
-        }
+        updateMagVisualFill(mv, mag);
       }
     },
 

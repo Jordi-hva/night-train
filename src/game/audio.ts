@@ -23,7 +23,12 @@ class NightTrainAudio {
   private lastZombieGroanTime = 0;
   private lastGunshotTime = 0;
   private lastRemoteGunshotTime = 0;
+  private fartGuns = false;
   private muted = false;
+
+  public setFartGuns(enabled: boolean): void {
+    this.fartGuns = enabled;
+  }
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
@@ -208,6 +213,139 @@ class NightTrainAudio {
     this.windGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.12);
   }
 
+  private playFartGunshot(
+    weaponId: string,
+    now: number,
+    vScale: number,
+    dest: AudioNode,
+    revDest: GainNode | null,
+  ): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const jit = 0.86 + Math.random() * 0.3;
+
+    let dur = 0.18;
+    let f0 = 112;
+    let f1 = 58;
+    let flutterHz = 28;
+    let flutterDepth = 26;
+    let filtStart = 420;
+    let filtQ = 6.2;
+    let vol = 0.72;
+    let revAmt = 0.65;
+
+    if (weaponId === 'smg' || weaponId === 'minigun') {
+      dur = weaponId === 'minigun' ? 0.095 : 0.11;
+      f0 = weaponId === 'minigun' ? 140 : 165;
+      f1 = weaponId === 'minigun' ? 78 : 96;
+      flutterHz = 42;
+      flutterDepth = 30;
+      filtStart = 540;
+      filtQ = 5.4;
+      vol = weaponId === 'minigun' ? 0.56 : 0.52;
+      revAmt = 0.38;
+    } else if (weaponId === 'revolver' || weaponId === 'lmg') {
+      dur = 0.24;
+      f0 = 96;
+      f1 = 44;
+      flutterHz = 23;
+      flutterDepth = 28;
+      filtStart = 360;
+      filtQ = 6.8;
+      vol = 0.82;
+      revAmt = 0.9;
+    } else if (weaponId === 'shotgun') {
+      dur = 0.3;
+      f0 = 86;
+      f1 = 36;
+      flutterHz = 19;
+      flutterDepth = 32;
+      filtStart = 320;
+      filtQ = 7.2;
+      vol = 0.9;
+      revAmt = 1.15;
+    } else if (weaponId === 'sniper') {
+      // Dramatic echoing marathon rip with a tiny upward squeak at the end
+      dur = 0.48;
+      f0 = 92;
+      f1 = 48;
+      flutterHz = 21;
+      flutterDepth = 34;
+      filtStart = 380;
+      filtQ = 7.6;
+      vol = 0.94;
+      revAmt = 1.4;
+    } else if (weaponId === 'carbine' || weaponId === 'rifle') {
+      dur = 0.15;
+      f0 = 126;
+      f1 = 68;
+      flutterHz = 32;
+      flutterDepth = 24;
+      filtStart = 450;
+      filtQ = 5.8;
+      vol = 0.66;
+      revAmt = 0.58;
+    }
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(f0 * jit, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(24, f1 * jit), now + dur * 0.82);
+    if (weaponId === 'sniper') {
+      osc.frequency.exponentialRampToValueAtTime(145 * jit, now + dur);
+    }
+
+    const lfo = this.ctx.createOscillator();
+    lfo.type = 'triangle';
+    lfo.frequency.setValueAtTime(flutterHz * (0.9 + Math.random() * 0.25), now);
+    const lfoGain = this.ctx.createGain();
+    lfoGain.gain.setValueAtTime(flutterDepth, now);
+    lfoGain.gain.exponentialRampToValueAtTime(4, now + dur);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(filtStart * jit, now);
+    lp.frequency.exponentialRampToValueAtTime(135, now + dur);
+    lp.Q.value = filtQ;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(vol * vScale, now + 0.012);
+    g.gain.setValueAtTime(vol * vScale * 0.85, now + dur * 0.62);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.03);
+
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(dest);
+    if (revDest && revAmt > 0) {
+      const rg = this.ctx.createGain();
+      rg.gain.value = revAmt;
+      g.connect(rg);
+      rg.connect(revDest);
+    }
+
+    // Tiny puff of filtered air so it sounds extra cheeky
+    const puff = this.ctx.createBufferSource();
+    puff.buffer = this.noiseBuffer;
+    const pbp = this.ctx.createBiquadFilter();
+    pbp.type = 'bandpass';
+    pbp.frequency.setValueAtTime(340 * jit, now);
+    pbp.Q.value = 1.6;
+    const pg = this.ctx.createGain();
+    pg.gain.setValueAtTime(vol * 0.32 * vScale, now);
+    pg.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.85);
+    puff.connect(pbp);
+    pbp.connect(pg);
+    pg.connect(dest);
+
+    osc.start(now);
+    osc.stop(now + dur + 0.04);
+    lfo.start(now);
+    lfo.stop(now + dur + 0.04);
+    puff.start(now, Math.random() * 0.4, dur + 0.02);
+  }
+
   public playGunshot(
     weaponId = 'pistol',
     fireInterval = 0.26,
@@ -230,6 +368,11 @@ class NightTrainAudio {
     const vScale = Math.max(0.15, Math.min(1.2, volumeScale)) * duck;
     const dest = this.gunBus ?? this.masterGain;
     const revDest = this.gunReverbSend;
+
+    if (this.fartGuns) {
+      this.playFartGunshot(weaponId, now, vScale, dest, revDest);
+      return;
+    }
     const pitchJit = 0.93 + Math.random() * 0.14;
     const whiteBuf = this.whiteNoiseBuffer ?? this.noiseBuffer;
 

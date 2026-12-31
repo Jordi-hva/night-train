@@ -33,6 +33,7 @@ import type {
   GamePhase,
   GameState,
   GunData,
+  MagRoundStackEntry,
   RackSlot,
   ShopOffer,
   SideShelfItem,
@@ -40,7 +41,12 @@ import type {
   UpgradeLevels,
   ZombieSide,
 } from './state';
-import { RACK_SLOTS, SIDE_SHELF_SLOT_COUNT, getMagLocForShelfSlot } from './state';
+import {
+  RACK_SLOTS,
+  SIDE_SHELF_SLOT_COUNT,
+  getMagLocForShelfSlot,
+  getMagRounds,
+} from './state';
 
 // User-provided client-side Firebase Realtime Database config (static build / GitHub Pages safe)
 const FIREBASE_CONFIG = {
@@ -141,6 +147,7 @@ export interface SharedMagSnap {
   ammo: number;
   maxAmmo: MagCapacity;
   ammoType: AmmoTypeId;
+  rounds?: MagRoundStackEntry[];
 }
 
 export interface SharedGunSnap {
@@ -429,11 +436,15 @@ export function serializeGunSnap(gun: GunData, state: GameState): SharedGunSnap 
     hasBayonet: Boolean(gun.hasBayonet),
     hasQuickMag: Boolean(gun.hasQuickMag),
     loadedMag: mag
-      ? {
-          ammo: mag.ammo,
-          maxAmmo: mag.maxAmmo,
-          ammoType: mag.ammoType,
-        }
+      ? (() => {
+          const stack = getMagRounds(mag).map((r) => ({ t: r.t, n: r.n }));
+          return {
+            ammo: mag.ammo,
+            maxAmmo: mag.maxAmmo,
+            ammoType: mag.ammoType,
+            ...(stack.length > 0 ? { rounds: stack } : {}),
+          };
+        })()
       : null,
     ...(gun.internalAmmo !== undefined ? { internalAmmo: gun.internalAmmo } : {}),
     ...(gun.internalAmmoType !== undefined
@@ -489,10 +500,12 @@ export function serializeSnapshot(state: GameState): NetWorldSnapshot {
     const loc = getMagLocForShelfSlot(i);
     const m = state.magazines.find((item) => item.location === loc);
     if (m) {
+      const stack = getMagRounds(m).map((r) => ({ t: r.t, n: r.n }));
       shelfMags[i] = {
         ammo: m.ammo,
         maxAmmo: m.maxAmmo,
         ammoType: m.ammoType,
+        ...(stack.length > 0 ? { rounds: stack } : {}),
       };
     }
   }

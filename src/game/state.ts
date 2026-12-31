@@ -149,13 +149,137 @@ export interface HeldAttachmentState {
   fromScrap?: boolean;
 }
 
+export interface MagRoundStackEntry {
+  t: AmmoTypeId;
+  n: number;
+}
+
 export interface MagazineData {
   id: number;
   ammo: number;
   maxAmmo: MagCapacity;
   ammoType: AmmoTypeId;
+  /** Optional LIFO stack (bottom -> top); top entry is fired first. Kept in sync with ammo & ammoType. */
+  rounds?: MagRoundStackEntry[];
   location: MagLocation;
   refillAccum: number;
+}
+
+export function getMagRounds(mag: MagazineData): MagRoundStackEntry[] {
+  let raw: MagRoundStackEntry[];
+  if (mag.rounds && mag.rounds.length > 0) {
+    raw = mag.rounds;
+  } else if (mag.ammo > 0) {
+    raw = [{ t: mag.ammoType, n: mag.ammo }];
+  } else {
+    mag.rounds = [];
+    return mag.rounds;
+  }
+  const merged: MagRoundStackEntry[] = [];
+  let total = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    const count = Math.max(0, Math.floor(entry.n));
+    if (count <= 0) continue;
+    const room = mag.maxAmmo - total;
+    if (room <= 0) break;
+    const take = Math.min(count, room);
+    const prev = merged[merged.length - 1];
+    if (prev && prev.t === entry.t) {
+      prev.n += take;
+    } else {
+      merged.push({ t: entry.t, n: take });
+    }
+    total += take;
+  }
+  mag.rounds = merged;
+  return merged;
+}
+
+export function syncMagDerivedFields(mag: MagazineData): void {
+  const stack = getMagRounds(mag);
+  let total = 0;
+  for (let i = 0; i < stack.length; i++) {
+    total += stack[i].n;
+  }
+  mag.ammo = total;
+  if (stack.length > 0) {
+    mag.ammoType = stack[stack.length - 1].t;
+  }
+}
+
+export function pushMagRounds(
+  mag: MagazineData,
+  ammoType: AmmoTypeId,
+  count: number,
+): number {
+  const want = Math.max(0, Math.floor(count));
+  if (want <= 0) return 0;
+  const stack = getMagRounds(mag);
+  let total = 0;
+  for (let i = 0; i < stack.length; i++) total += stack[i].n;
+  const room = Math.max(0, mag.maxAmmo - total);
+  const added = Math.min(want, room);
+  if (added <= 0) return 0;
+  const top = stack[stack.length - 1];
+  if (top && top.t === ammoType) {
+    top.n += added;
+  } else {
+    stack.push({ t: ammoType, n: added });
+  }
+  mag.ammo = total + added;
+  mag.ammoType = ammoType;
+  return added;
+}
+
+export function popMagRounds(
+  mag: MagazineData,
+  count: number,
+): { ammoType: AmmoTypeId; removed: number } {
+  const want = Math.max(0, Math.floor(count));
+  const stack = getMagRounds(mag);
+  if (want <= 0 || stack.length === 0) {
+    syncMagDerivedFields(mag);
+    return { ammoType: mag.ammoType, removed: 0 };
+  }
+  const firedType = stack[stack.length - 1].t;
+  let removed = 0;
+  let left = want;
+  while (left > 0 && stack.length > 0) {
+    const top = stack[stack.length - 1];
+    const take = Math.min(left, top.n);
+    top.n -= take;
+    removed += take;
+    left -= take;
+    if (top.n <= 0) {
+      stack.pop();
+    }
+  }
+  syncMagDerivedFields(mag);
+  if (mag.ammo <= 0) {
+    mag.ammo = 0;
+    mag.ammoType = firedType;
+  }
+  return { ammoType: firedType, removed };
+}
+
+export function setMagRoundsFromSnap(
+  mag: MagazineData,
+  ammo: number,
+  maxAmmo: MagCapacity,
+  ammoType: AmmoTypeId,
+  rounds?: MagRoundStackEntry[],
+): void {
+  mag.maxAmmo = maxAmmo;
+  if (rounds && rounds.length > 0) {
+    mag.rounds = rounds.map((r) => ({ t: r.t, n: Math.max(0, Math.floor(r.n)) }));
+    syncMagDerivedFields(mag);
+  } else {
+    const clamped = Math.max(0, Math.min(maxAmmo, Math.floor(ammo)));
+    mag.ammo = clamped;
+    mag.ammoType = ammoType;
+    mag.rounds = clamped > 0 ? [{ t: ammoType, n: clamped }] : [];
+  }
 }
 
 export interface GunData {
