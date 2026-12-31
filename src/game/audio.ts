@@ -1,7 +1,10 @@
 class NightTrainAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private gunBus: GainNode | null = null;
+  private gunReverbSend: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private whiteNoiseBuffer: AudioBuffer | null = null;
   private windSource: AudioBufferSourceNode | null = null;
   private windGain: GainNode | null = null;
   private minigunOsc: OscillatorNode | null = null;
@@ -18,6 +21,8 @@ class NightTrainAudio {
   private truckFilter: BiquadFilterNode | null = null;
   private lastZombieStepTime = 0;
   private lastZombieGroanTime = 0;
+  private lastGunshotTime = 0;
+  private lastRemoteGunshotTime = 0;
   private muted = false;
 
   public unlock(): void {
@@ -31,10 +36,12 @@ class NightTrainAudio {
 
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.7;
+      this.masterGain.gain.value = this.muted ? 0 : 0.72;
       this.masterGain.connect(this.ctx.destination);
 
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
+      this.whiteNoiseBuffer = this.createWhiteNoiseBuffer(this.ctx);
+      this.setupGunBus(this.ctx);
       this.startNightWind();
     }
 
@@ -43,11 +50,100 @@ class NightTrainAudio {
     }
   }
 
+  private setupGunBus(ctx: AudioContext): void {
+    if (!this.masterGain) return;
+    // Shared punch bus: gentle soft-clip saturation -> compressor/limiter
+    // so shots sound big and weighty on Quest speakers without clipping.
+    const bus = ctx.createGain();
+    bus.gain.value = 1.0;
+
+    const shaper = ctx.createWaveShaper();
+    const curveLen = 256;
+    const curve = new Float32Array(curveLen);
+    for (let i = 0; i < curveLen; i++) {
+      const x = (i * 2) / (curveLen - 1) - 1;
+      curve[i] = Math.tanh(x * 1.95) / Math.tanh(1.95);
+    }
+    shaper.curve = curve;
+    shaper.oversample = 'none';
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.knee.value = 12;
+    comp.ratio.value = 4.5;
+    comp.attack.value = 0.0025;
+    comp.release.value = 0.11;
+
+    bus.connect(shaper);
+    shaper.connect(comp);
+    comp.connect(this.masterGain);
+
+    // Single shared short outdoor slapback/reverb tail mimicking the night rail yard
+    const revSend = ctx.createGain();
+    revSend.gain.value = 0.28;
+
+    const convolver = ctx.createConvolver();
+    convolver.buffer = this.createOutdoorImpulse(ctx, 0.44);
+
+    const revFilter = ctx.createBiquadFilter();
+    revFilter.type = 'lowpass';
+    revFilter.frequency.value = 2100;
+
+    const revOut = ctx.createGain();
+    revOut.gain.value = 0.65;
+
+    revSend.connect(convolver);
+    convolver.connect(revFilter);
+    revFilter.connect(revOut);
+    revOut.connect(comp);
+
+    this.gunBus = bus;
+    this.gunReverbSend = revSend;
+  }
+
+  private createWhiteNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    const length = ctx.sampleRate;
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
+
+  private createOutdoorImpulse(ctx: AudioContext, durationSec: number): AudioBuffer {
+    const length = Math.floor(ctx.sampleRate * durationSec);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    // Soft decaying noise tail
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      const env = Math.pow(1 - t, 2.7);
+      data[i] = (Math.random() * 2 - 1) * env * 0.42;
+    }
+    // Subtle early slapback reflections off rail-yard walls / buildings
+    const taps = [
+      { ms: 46, amp: 0.45 },
+      { ms: 94, amp: 0.3 },
+      { ms: 162, amp: 0.2 },
+      { ms: 248, amp: 0.12 },
+    ];
+    for (const tap of taps) {
+      const idx = Math.floor((tap.ms / 1000) * ctx.sampleRate);
+      if (idx >= 0 && idx < length - 8) {
+        for (let k = 0; k < 8; k++) {
+          data[idx + k] += (Math.random() * 2 - 1) * tap.amp * (1 - k / 8);
+        }
+      }
+    }
+    return buffer;
+  }
+
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
-        muted ? 0 : 0.7,
+        muted ? 0 : 0.72,
         this.ctx.currentTime,
         0.02,
       );
@@ -112,49 +208,105 @@ class NightTrainAudio {
     this.windGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.12);
   }
 
-  public playGunshot(weaponId = 'pistol', fireInterval = 0.26): void {
+  public playGunshot(
+    weaponId = 'pistol',
+    fireInterval = 0.26,
+    volumeScale = 1,
+  ): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
     const now = this.ctx.currentTime;
+    const isRemote = volumeScale < 0.85;
+    // Light overlap protection so 4 players with miniguns stay crisp on Quest 3
+    if (isRemote && now - this.lastRemoteGunshotTime < 0.032) {
+      return;
+    }
+    let duck = 1;
+    if (now - this.lastGunshotTime < 0.028) {
+      duck = 0.72;
+    }
+    this.lastGunshotTime = now;
+    if (isRemote) this.lastRemoteGunshotTime = now;
 
+    const vScale = Math.max(0.15, Math.min(1.2, volumeScale)) * duck;
+    const dest = this.gunBus ?? this.masterGain;
+    const revDest = this.gunReverbSend;
+    const pitchJit = 0.93 + Math.random() * 0.14;
+    const whiteBuf = this.whiteNoiseBuffer ?? this.noiseBuffer;
+
+    // Layer 1: crisp supersonic crack / transient bite
+    const addSnap = (freq: number, dur: number, vol: number, q = 0.9) => {
+      if (!this.ctx) return;
+      const n = this.ctx.createBufferSource();
+      n.buffer = whiteBuf;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(freq * pitchJit, now);
+      hp.frequency.exponentialRampToValueAtTime(Math.max(400, freq * 0.32 * pitchJit), now + dur);
+      hp.Q.value = q;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(vol * vScale, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.015);
+      n.connect(hp);
+      hp.connect(g);
+      g.connect(dest);
+      n.start(now, Math.random() * 0.3, dur + 0.02);
+    };
+
+    // Layer 2: full powder roar / body (also feeds short outdoor rail-yard echo)
     const addCrack = (
       startFreq: number,
       endFreq: number,
       dur: number,
       vol: number,
-      q = 0.8,
+      q = 0.75,
+      reverbAmt = 0.75,
     ) => {
-      if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+      if (!this.ctx || !this.noiseBuffer) return;
       const noise = this.ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(startFreq, now);
-      bp.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+      bp.frequency.setValueAtTime(startFreq * pitchJit, now);
+      bp.frequency.exponentialRampToValueAtTime(Math.max(90, endFreq * pitchJit), now + dur);
       bp.Q.value = q;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(vol, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.03);
+      g.gain.setValueAtTime(vol * vScale, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.035);
       noise.connect(bp);
       bp.connect(g);
-      g.connect(this.masterGain);
-      noise.start(now, Math.random() * 0.4, dur + 0.04);
+      g.connect(dest);
+      if (revDest && reverbAmt > 0) {
+        const rg = this.ctx.createGain();
+        rg.gain.value = reverbAmt;
+        g.connect(rg);
+        rg.connect(revDest);
+      }
+      noise.start(now, Math.random() * 0.4, dur + 0.05);
     };
 
-    const addThump = (startFreq: number, endFreq: number, dur: number, vol: number) => {
-      if (!this.ctx || !this.masterGain) return;
+    // Layer 3: sub-bass chest punch
+    const addThump = (
+      startFreq: number,
+      endFreq: number,
+      dur: number,
+      vol: number,
+      type: OscillatorType = 'triangle',
+    ) => {
+      if (!this.ctx) return;
       const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(startFreq, now);
-      osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+      osc.type = type;
+      osc.frequency.setValueAtTime(startFreq * (0.95 + Math.random() * 0.1), now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(22, endFreq), now + dur);
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(vol, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.02);
+      g.gain.setValueAtTime(vol * vScale, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur + 0.025);
       osc.connect(g);
-      g.connect(this.masterGain);
+      g.connect(dest);
       osc.start(now);
       osc.stop(now + dur + 0.03);
     };
 
+    // Layer 4: mechanical slide/bolt/brass foley
     const addMechClick = (offset: number, f0: number, f1: number, dur: number, vol: number) => {
       if (!this.ctx || !this.masterGain) return;
       const t = now + offset;
@@ -163,7 +315,7 @@ class NightTrainAudio {
       osc.frequency.setValueAtTime(f0, t);
       osc.frequency.exponentialRampToValueAtTime(f1, t + dur);
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(vol, t);
+      g.gain.setValueAtTime(vol * vScale, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + dur + 0.02);
       osc.connect(g);
       g.connect(this.masterGain);
@@ -181,7 +333,7 @@ class NightTrainAudio {
       bp.frequency.setValueAtTime(freq, t);
       bp.Q.value = 3.2;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(vol, t);
+      g.gain.setValueAtTime(vol * vScale, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + dur);
       n.connect(bp);
       bp.connect(g);
@@ -190,71 +342,89 @@ class NightTrainAudio {
     };
 
     if (weaponId === 'revolver') {
-      addCrack(1950, 310, 0.14, 0.66, 0.62);
-      addThump(168, 42, 0.13, 0.54);
-      addMechClick(0.09, 1300, 740, 0.032, 0.16);
+      // Magnum cannon: whip-crack + booming mid roar + heavy chest slam + hammer ring
+      addSnap(3600, 0.026, 0.56, 0.85);
+      addCrack(1850, 260, 0.19, 0.88, 0.58, 1.0);
+      addThump(165, 36, 0.16, 0.78, 'sine');
+      addThump(260, 68, 0.09, 0.34, 'triangle');
+      addMechClick(0.09, 1380, 760, 0.032, 0.18);
       return;
     }
 
     if (weaponId === 'smg') {
-      addCrack(2100, 720, 0.06, 0.36, 1.0);
-      addThump(240, 88, 0.055, 0.25);
+      addSnap(4100, 0.017, 0.34, 1.05);
+      addCrack(2150, 660, 0.072, 0.46, 0.95, 0.45);
+      addThump(235, 78, 0.058, 0.36, 'triangle');
+      addMechClick(0.022, 1650, 920, 0.018, 0.09);
       return;
     }
 
     if (weaponId === 'carbine') {
-      addCrack(2000, 560, 0.075, 0.48, 0.85);
-      addThump(220, 70, 0.065, 0.34);
+      addSnap(3900, 0.02, 0.44, 0.92);
+      addCrack(1950, 480, 0.095, 0.62, 0.78, 0.68);
+      addThump(210, 58, 0.075, 0.48, 'triangle');
+      addMechClick(0.032, 1480, 780, 0.022, 0.1);
       return;
     }
 
     if (weaponId === 'rifle') {
-      addCrack(1850, 480, 0.072, 0.5, 0.75);
-      addThump(210, 58, 0.065, 0.36);
+      addSnap(3700, 0.022, 0.48, 0.85);
+      addCrack(1800, 400, 0.11, 0.68, 0.7, 0.78);
+      addThump(195, 52, 0.088, 0.56, 'sine');
+      addThump(290, 78, 0.052, 0.24, 'triangle');
+      addMechClick(0.035, 1320, 690, 0.024, 0.11);
       return;
     }
 
     if (weaponId === 'lmg') {
-      addCrack(1350, 290, 0.1, 0.6, 0.65);
-      addThump(155, 38, 0.09, 0.48);
+      addSnap(3200, 0.024, 0.52, 0.78);
+      addCrack(1380, 260, 0.145, 0.78, 0.6, 0.88);
+      addThump(150, 34, 0.125, 0.68, 'sine');
+      addThump(240, 62, 0.068, 0.28, 'triangle');
       return;
     }
 
     if (weaponId === 'minigun') {
-      addCrack(1550, 320, 0.068, 0.56, 0.72);
-      addThump(145, 42, 0.062, 0.44);
+      addSnap(3400, 0.018, 0.42, 0.88);
+      addCrack(1520, 280, 0.082, 0.64, 0.68, 0.55);
+      addThump(142, 38, 0.068, 0.54, 'triangle');
       return;
     }
 
     if (weaponId === 'sniper') {
-      // Heavy thunder crack + deep boom
-      addCrack(2600, 220, 0.28, 0.72, 0.55);
-      addThump(165, 28, 0.22, 0.6);
-      // Bolt-action cycle timed cleanly across the full fireInterval so lock finishes as ready to shoot
+      // Anti-material thunderclap: fierce snap + long dark booming tail + sub drop + crisp bolt cycle
+      addSnap(4600, 0.034, 0.72, 0.65);
+      addCrack(2650, 175, 0.36, 0.98, 0.48, 1.35);
+      addThump(170, 24, 0.3, 0.92, 'sine');
+      addThump(300, 56, 0.14, 0.4, 'triangle');
       const tEnd = Math.max(0.55, fireInterval);
-      addMechClick(tEnd * 0.2, 720, 1180, 0.055, 0.2); // unlock & lift bolt
-      addScrape(tEnd * 0.28, 1750, tEnd * 0.18, 0.16); // pull back
-      addMechClick(tEnd * 0.48, 2200, 1500, 0.04, 0.12); // brass shell ping
-      addScrape(tEnd * 0.58, 1520, tEnd * 0.2, 0.15); // push forward
-      addMechClick(tEnd * 0.84, 980, 420, 0.07, 0.24); // bolt lock down
+      addMechClick(tEnd * 0.2, 720, 1180, 0.055, 0.22); // unlock & lift bolt
+      addScrape(tEnd * 0.28, 1750, tEnd * 0.18, 0.18); // pull back
+      addMechClick(tEnd * 0.48, 2200, 1500, 0.04, 0.15); // brass shell ping
+      addScrape(tEnd * 0.58, 1520, tEnd * 0.2, 0.17); // push forward
+      addMechClick(tEnd * 0.84, 980, 420, 0.07, 0.26); // bolt lock down
       return;
     }
 
     if (weaponId === 'shotgun') {
-      // Punchy wide blast timed to fit cleanly inside fireInterval (0.34s)
-      addCrack(1200, 190, 0.16, 0.68, 0.52);
-      addThump(130, 34, 0.14, 0.58);
+      // Wide heavy boom + sharp scatter snap + deep chest kick + chunky pump rack
+      addSnap(3000, 0.03, 0.64, 0.6);
+      addCrack(1250, 155, 0.23, 0.96, 0.46, 1.15);
+      addThump(132, 28, 0.19, 0.88, 'sine');
+      addThump(220, 52, 0.1, 0.38, 'triangle');
       const tEnd = Math.max(0.28, fireInterval);
-      addScrape(tEnd * 0.28, 920, tEnd * 0.17, 0.22); // quick rack back
-      addMechClick(tEnd * 0.47, 640, 310, 0.042, 0.2); // rear stop clack
-      addScrape(tEnd * 0.6, 1180, tEnd * 0.17, 0.2); // rack forward
-      addMechClick(tEnd * 0.84, 820, 360, 0.048, 0.24); // chamber lock chunk
+      addScrape(tEnd * 0.28, 920, tEnd * 0.17, 0.24); // quick rack back
+      addMechClick(tEnd * 0.47, 640, 310, 0.042, 0.22); // rear stop clack
+      addScrape(tEnd * 0.6, 1180, tEnd * 0.17, 0.22); // rack forward
+      addMechClick(tEnd * 0.84, 820, 360, 0.048, 0.26); // chamber lock chunk
       return;
     }
 
-    // Default: Service Pistol
-    addCrack(1600, 420, 0.11, 0.55, 0.8);
-    addThump(185, 48, 0.09, 0.45);
+    // Default: Service Pistol (crisp snap + warm punch + light slide clack)
+    addSnap(3800, 0.02, 0.46, 0.9);
+    addCrack(1620, 380, 0.125, 0.68, 0.72, 0.72);
+    addThump(182, 44, 0.105, 0.56, 'sine');
+    addMechClick(0.036, 1520, 820, 0.022, 0.12);
   }
 
   public playDryFire(): void {

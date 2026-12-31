@@ -510,16 +510,35 @@ export function getWaveMilestoneHpBonus(wave: number): number {
   return 0;
 }
 
+const COOP_HP_SCALE: Record<1 | 2 | 3 | 4, number> = {
+  1: 1.0,
+  2: 1.25,
+  3: 1.45,
+  4: 1.65,
+};
+
+const COOP_WAVE_COUNT_SCALE: Record<1 | 2 | 3 | 4, number> = {
+  1: 1.0,
+  2: 1.45,
+  3: 1.85,
+  4: 2.2,
+};
+
+const COOP_SPAWN_INTERVAL_SCALE: Record<1 | 2 | 3 | 4, number> = {
+  1: 1.0,
+  2: 0.78,
+  3: 0.64,
+  4: 0.54,
+};
+
 export function getBaselineZombieHp(
   playerCount: 1 | 2 | 3 | 4 = 1,
   difficulty: DifficultyId = 'normal',
   wave = 1,
 ): number {
-  return (
-    DIFFICULTIES[difficulty].baseZombieHp +
-    (playerCount - 1) * 5 +
-    getWaveMilestoneHpBonus(wave)
-  );
+  const soloHp =
+    DIFFICULTIES[difficulty].baseZombieHp + getWaveMilestoneHpBonus(wave);
+  return Math.round(soloHp * (COOP_HP_SCALE[playerCount] ?? 1.0));
 }
 
 export interface ZombieTypeConfig {
@@ -1969,12 +1988,21 @@ export function applyDirectionalFog(mat: THREE.Material): void {
   };
 }
 
-export function getWaveZombieCount(wave: number): number {
-  return Math.round(5 + wave * 2.5);
+export function getWaveZombieCount(
+  wave: number,
+  playerCount: 1 | 2 | 3 | 4 = 1,
+): number {
+  return Math.round(
+    (5 + wave * 2.5) * (COOP_WAVE_COUNT_SCALE[playerCount] ?? 1.0),
+  );
 }
 
-export function getWaveSpawnInterval(wave: number): number {
-  return Math.max(0.65, 1.65 - (wave - 1) * 0.08);
+export function getWaveSpawnInterval(
+  wave: number,
+  playerCount: 1 | 2 | 3 | 4 = 1,
+): number {
+  const base = Math.max(0.65, 1.65 - (wave - 1) * 0.08);
+  return Math.max(0.28, base * (COOP_SPAWN_INTERVAL_SCALE[playerCount] ?? 1.0));
 }
 
 export function getWaveHpScale(wave: number): number {
@@ -1983,10 +2011,11 @@ export function getWaveHpScale(wave: number): number {
 
 export function getMaxSingleZombieValueForWave(
   wave: number,
-  playerCount: 1 | 2 | 3 | 4 = 1,
+  _playerCount: 1 | 2 | 3 | 4 = 1,
   difficulty: DifficultyId = 'normal',
 ): number {
-  const baseHp = getBaselineZombieHp(playerCount, difficulty, wave);
+  // Cash per kill is decoupled from player-count HP scaling (uses 1P base HP)
+  const baseHp = getBaselineZombieHp(1, difficulty, wave);
   let maxMult = ZOMBIE_TYPES.shambler.hpMultiplier;
   if (wave >= 2) maxMult = Math.max(maxMult, ZOMBIE_TYPES.runner.hpMultiplier);
   if (wave >= 3) maxMult = Math.max(maxMult, ZOMBIE_TYPES.brute.hpMultiplier);
@@ -2032,7 +2061,9 @@ export function getMaxPossibleCumulativeCash(
 ): number {
   let total = DIFFICULTIES[difficulty].startingCash;
   for (let w = 1; w <= completedWave; w++) {
-    total += getWaveZombieCount(w) * getMaxSingleZombieValueForWave(w, playerCount, difficulty);
+    total +=
+      getWaveZombieCount(w, playerCount) *
+      getMaxSingleZombieValueForWave(w, playerCount, difficulty);
   }
   return total;
 }
@@ -2099,9 +2130,10 @@ export function buildWaveSpawnQueue(
   wave: number,
   currentStop?: StopPair | null,
   nextStop?: StopPair | null,
+  playerCount: 1 | 2 | 3 | 4 = 1,
 ): ZombieSpawnEntry[] {
   if (isSafeZoneStop(wave) || isCityShelterStop(wave)) return [];
-  const count = getWaveZombieCount(wave);
+  const count = getWaveZombieCount(wave, playerCount);
   const giants: ZombieSpawnEntry[] = [];
   const rest: ZombieSpawnEntry[] = [];
 
@@ -2118,6 +2150,7 @@ export function buildWaveSpawnQueue(
   if (!leftWall) sideWeights.push({ side: 'left', weight: 0.36 });
   if (!rightWall) sideWeights.push({ side: 'right', weight: 0.36 });
   const totalSideWeight = sideWeights.reduce((acc, s) => acc + s.weight, 0);
+  const openSides: Array<'front' | 'left' | 'right'> = sideWeights.map((s) => s.side);
   const pickOpenSide = (): 'front' | 'left' | 'right' => {
     let r = Math.random() * totalSideWeight;
     for (let s = 0; s < sideWeights.length; s++) {
@@ -2125,6 +2158,65 @@ export function buildWaveSpawnQueue(
       if (r <= 0) return sideWeights[s].side;
     }
     return sideWeights[0].side;
+  };
+
+  const shuffle = <T,>(arr: T[]): T[] => {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  };
+
+  const buildSideSchedule = (
+    total: number,
+    sides: Array<'front' | 'left' | 'right'>,
+    equalTrickle: boolean,
+  ): { sides: Array<'front' | 'left' | 'right'>; isSurge: boolean } => {
+    if (sides.length <= 1) {
+      return {
+        sides: Array.from({ length: total }, () => sides[0] ?? 'front'),
+        isSurge: false,
+      };
+    }
+    // ~30% of stops use classic all-sides trickle so pacing stays unpredictable
+    if (Math.random() < 0.3) {
+      return {
+        sides: Array.from({ length: total }, () =>
+          equalTrickle ? sides[Math.floor(Math.random() * sides.length)] : pickOpenSide(),
+        ),
+        isSurge: false,
+      };
+    }
+    // ~70% of stops rotate focused hordes across shuffled sides.
+    // During each slice, the active side gets ~72% of spawns and the other sides split ~28%,
+    // so every open side still ends up attacked by roughly an equal share (~1/3 each).
+    const firstOrder = shuffle(sides.slice());
+    let phaseOrder = firstOrder;
+    if (total >= 24 && Math.random() < 0.35) {
+      const secondOrder = shuffle(sides.slice());
+      if (secondOrder[0] === firstOrder[firstOrder.length - 1] && secondOrder.length > 1) {
+        const swap = secondOrder[0];
+        secondOrder[0] = secondOrder[1];
+        secondOrder[1] = swap;
+      }
+      phaseOrder = firstOrder.concat(secondOrder);
+    }
+    const schedule: Array<'front' | 'left' | 'right'> = [];
+    const numPhases = phaseOrder.length;
+    for (let i = 0; i < total; i++) {
+      const phaseIdx = Math.min(numPhases - 1, Math.floor((i * numPhases) / Math.max(1, total)));
+      const hotSide = phaseOrder[phaseIdx];
+      if (Math.random() < 0.72) {
+        schedule.push(hotSide);
+      } else {
+        const others = sides.filter((sd) => sd !== hotSide);
+        schedule.push(others[Math.floor(Math.random() * others.length)]);
+      }
+    }
+    return { sides: schedule, isSurge: true };
   };
 
   // Front scout zombies hinted from the NEXT stop's buildings: 1 early, scaling up to 2–3 later
@@ -2160,7 +2252,9 @@ export function buildWaveSpawnQueue(
 
   // Stop 31+ Endless City Boulevard: no special buildings, 10–20% normal and 80–90% job/special/giant combos from all sides
   if (isCityBoulevardStop(wave)) {
-    const sides: Array<'front' | 'left' | 'right'> = ['front', 'left', 'right'];
+    const allSides: Array<'front' | 'left' | 'right'> = ['front', 'left', 'right'];
+    const { sides: citySchedule, isSurge } = buildSideSchedule(count, allSides, true);
+    const ordered: ZombieSpawnEntry[] = [];
     const jobPool: ZombieTypeId[] = [
       'police',
       'riot',
@@ -2173,7 +2267,7 @@ export function buildWaveSpawnQueue(
       'businessman',
     ];
     for (let i = 0; i < count; i++) {
-      const side = sides[Math.floor(Math.random() * sides.length)];
+      const side = citySchedule[i];
       const r = Math.random();
       let entry: ZombieSpawnEntry;
       if (r < 0.15) {
@@ -2195,17 +2289,21 @@ export function buildWaveSpawnQueue(
         const jType = jobPool[Math.floor(Math.random() * jobPool.length)];
         entry = { type: jType, sizeVariant: 'normal', forcedSide: side };
       }
-      if (entry.type === 'giant' || entry.sizeVariant === 'giant') {
+      if (isSurge) {
+        ordered.push(entry);
+      } else if (entry.type === 'giant' || entry.sizeVariant === 'giant') {
         giants.push(entry);
       } else {
         rest.push(entry);
       }
     }
-    return giants.concat(rest);
+    return isSurge ? ordered : giants.concat(rest);
   }
 
+  const { sides: sideSchedule, isSurge } = buildSideSchedule(count, openSides, false);
+  const ordered: ZombieSpawnEntry[] = [];
   for (let i = 0; i < count; i++) {
-    const side = pickOpenSide();
+    const side = sideSchedule[i];
     const sideLoc = side === 'left' ? leftLoc : side === 'right' ? rightLoc : null;
     let entry: ZombieSpawnEntry;
 
@@ -2233,12 +2331,16 @@ export function buildWaveSpawnQueue(
       };
     }
 
-    if (entry.type === 'giant' || entry.sizeVariant === 'giant') {
+    if (isSurge) {
+      ordered.push(entry);
+    } else if (entry.type === 'giant' || entry.sizeVariant === 'giant') {
       giants.push(entry);
     } else {
       rest.push(entry);
     }
   }
+
+  const result = isSurge ? ordered : giants.concat(rest);
 
   // Mix next-stop scouts into the middle of the wave (35%–68%) so they aren't always first to appear
   if (nextScouts.length > 0) {
@@ -2246,11 +2348,11 @@ export function buildWaveSpawnQueue(
       const frac = 0.35 + ((s + 0.5) / nextScouts.length) * 0.33 + (Math.random() - 0.5) * 0.08;
       const idx = Math.max(
         0,
-        Math.min(rest.length, Math.round(Math.max(0.28, Math.min(0.75, frac)) * rest.length)),
+        Math.min(result.length, Math.round(Math.max(0.28, Math.min(0.75, frac)) * result.length)),
       );
-      rest.splice(idx, 0, nextScouts[s]);
+      result.splice(idx, 0, nextScouts[s]);
     }
   }
 
-  return giants.concat(rest);
+  return result;
 }

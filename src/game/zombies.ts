@@ -832,7 +832,10 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
         z.hp = 0;
         z.state = 'dying';
         z.deathTimer = 0.22;
-        const cashEarned = Math.round(z.maxHp * (cfg.cashMultiplier ?? 1));
+        const cfgCashBase = getBaselineZombieHp(1, state.difficulty, state.wave);
+        const variantMult = getZombieVariantMultipliers(z.sizeVariant ?? 'normal');
+        const cashBaseHp = Math.round(cfgCashBase * cfg.hpMultiplier * variantMult.hp);
+        const cashEarned = Math.round(cashBaseHp * (cfg.cashMultiplier ?? 1));
         if (awardCash) {
           addCashWithMultiplier(state, cashEarned);
         }
@@ -968,9 +971,13 @@ export function createZombieManager(scene: THREE.Scene): ZombieManager {
                 z.hp = 0;
                 z.state = 'dying';
                 z.deathTimer = 0.22;
+                const tCfg = ZOMBIE_TYPES[z.type];
+                const tBase1p = getBaselineZombieHp(1, state.difficulty, state.wave);
+                const tVarMult = getZombieVariantMultipliers(z.sizeVariant ?? 'normal');
+                const tCashHp = Math.round(tBase1p * tCfg.hpMultiplier * tVarMult.hp);
                 addCashWithMultiplier(
                   state,
-                  Math.round(z.maxHp * (ZOMBIE_TYPES[z.type].cashMultiplier ?? 1)),
+                  Math.round(tCashHp * (tCfg.cashMultiplier ?? 1)),
                 );
                 state.kills += 1;
                 rig.headMesh.traverse((obj) => {

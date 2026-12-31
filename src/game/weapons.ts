@@ -1926,14 +1926,63 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
         rig.slideGroup.position.z = rig.slideBaseZ + rig.slideKick;
         if (rig.barrelSpinGroup) {
           if (rig.weaponId === 'chainsaw') {
+            const zBack = -0.21;
+            const zTip = -0.84;
+            const yMid = 0.005;
+            const barLen = zBack - zTip; // 0.63
+            const r = 0.063;
+            const arcLen = Math.PI * r;
+            const perim = 2 * barLen + 2 * arcLen;
+
+            let phase = Number(rig.barrelSpinGroup.userData.chainPhase) || 0;
             if (rig.spinSpeed > 0.05) {
-              const prevZ = rig.barrelSpinGroup.position.z;
-              let nextZ = prevZ - (rig.spinSpeed * 0.055) * dt;
-              while (nextZ < -0.078) nextZ += 0.078;
-              rig.barrelSpinGroup.position.z = nextZ;
-              rig.barrelSpinGroup.position.x = (Math.random() - 0.5) * 0.002 * (rig.spinSpeed / 26);
+              phase = (phase - rig.spinSpeed * 0.068 * dt) % perim;
+              if (phase < 0) phase += perim;
+              rig.barrelSpinGroup.userData.chainPhase = phase;
+              rig.barrelSpinGroup.position.x =
+                (Math.random() - 0.5) * 0.002 * (rig.spinSpeed / 26);
             } else {
               rig.barrelSpinGroup.position.x = 0;
+            }
+            rig.barrelSpinGroup.position.z = 0;
+
+            const teeth = rig.barrelSpinGroup.children;
+            const n = teeth.length;
+            if (n > 0) {
+              const step = perim / n;
+              for (let ti = 0; ti < n; ti++) {
+                let s = (phase + ti * step) % perim;
+                const mesh = teeth[ti];
+                let y = yMid;
+                let z = zBack;
+                let rotX = 0;
+                if (s < barLen) {
+                  // Bottom rail: travels outward (-Z) from zBack -> zTip
+                  y = yMid - r;
+                  z = zBack - s;
+                  rotX = 0;
+                } else if (s < barLen + arcLen) {
+                  // Front rounded tip: curves upward from bottom (-PI/2) around front to top (+PI/2)
+                  const a = -Math.PI / 2 + ((s - barLen) / arcLen) * Math.PI;
+                  y = yMid + Math.sin(a) * r;
+                  z = zTip - Math.cos(a) * r;
+                  rotX = a + Math.PI / 2;
+                } else if (s < 2 * barLen + arcLen) {
+                  // Top rail: travels inward (+Z) from zTip -> zBack
+                  const d = s - (barLen + arcLen);
+                  y = yMid + r;
+                  z = zTip + d;
+                  rotX = 0;
+                } else {
+                  // Rear semicircle (hidden inside engine body)
+                  const a = Math.PI / 2 + ((s - (2 * barLen + arcLen)) / arcLen) * Math.PI;
+                  y = yMid + Math.sin(a) * r;
+                  z = zBack - Math.cos(a) * r;
+                  rotX = a + Math.PI / 2;
+                }
+                mesh.position.set(0, y, z);
+                mesh.rotation.x = rotX;
+              }
             }
           } else if (rig.spinSpeed > 0.01) {
             rig.barrelSpinGroup.rotation.z += rig.spinSpeed * dt;

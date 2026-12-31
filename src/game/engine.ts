@@ -830,6 +830,7 @@ export function createGameEngine(
       waveNum,
       gameState.stops[0] ?? null,
       gameState.stops[1] ?? null,
+      gameState.playerCount,
     );
     gameState.waveTotalZombies = gameState.waveSpawnQueue.length;
     gameState.waveSpawnedZombies = 0;
@@ -5732,7 +5733,7 @@ export function createGameEngine(
         _fxEnd.set(fx.ex, fx.ey, fx.ez);
         if (kind === 'tracer') {
           weapons.spawnTracer(_fxStart, _fxEnd, false, fx.color);
-          if (fx.wid) audio.playGunshot(fx.wid, 0.2);
+          if (fx.wid) audio.playGunshot(fx.wid, 0.2, 0.58);
         } else if (kind === 'blast') {
           vfx.spawnBlastBall(
             _fxStart,
@@ -6024,9 +6025,17 @@ export function createGameEngine(
 
     if (net.role !== 'client' && gameState.phase === 'wave') {
       if (gameState.waveSpawnedZombies < gameState.waveTotalZombies) {
+        let aliveCount = 0;
+        for (let zi = 0; zi < gameState.zombies.length; zi++) {
+          if (gameState.zombies[zi].state !== 'dying') aliveCount += 1;
+        }
+        const maxActiveZombies = 38;
         gameState.waveSpawnTimer -= dt;
-        if (gameState.waveSpawnTimer <= 0) {
-          gameState.waveSpawnTimer = getWaveSpawnInterval(gameState.wave);
+        if (gameState.waveSpawnTimer <= 0 && aliveCount < maxActiveZombies) {
+          gameState.waveSpawnTimer = getWaveSpawnInterval(
+            gameState.wave,
+            gameState.playerCount,
+          );
           const nextEntry =
             gameState.waveSpawnQueue[gameState.waveSpawnedZombies] ??
             pickZombieSpawnForWave(gameState.wave);

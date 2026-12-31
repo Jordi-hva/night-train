@@ -710,13 +710,38 @@ export function buildWeaponRig(
       addBox(root, 0.024, 0.016, 0.64, chainSteelMat, 0, 0.056, -0.52, track);
       addBox(root, 0.024, 0.016, 0.64, chainSteelMat, 0, -0.046, -0.52, track);
 
-      // Moving chain teeth group (driven by spinSpeed in weapons.update without spinning the bar)
+      // Moving chain teeth group (driven along a closed bar+tip loop in weapons.update)
       meleeSpinGroup = new THREE.Group();
-      for (let i = 0; i < 8; i++) {
-        const tz = -0.24 - i * 0.078;
-        addBox(meleeSpinGroup, 0.026, 0.018, 0.024, toothMat, 0, 0.068, tz, track);
-        addBox(meleeSpinGroup, 0.026, 0.018, 0.024, toothMat, 0, -0.058, tz, track);
+      const toothGeo = track(new THREE.BoxGeometry(0.026, 0.018, 0.024));
+      const toothCount = 20;
+      const zBack = -0.21;
+      const zTip = -0.84;
+      const yMid = 0.005;
+      const barLen = zBack - zTip;
+      const r = 0.063;
+      const arcLen = Math.PI * r;
+      const perim = 2 * barLen + 2 * arcLen;
+      const step = perim / toothCount;
+      for (let i = 0; i < toothCount; i++) {
+        const tooth = new THREE.Mesh(toothGeo, toothMat);
+        const s = i * step;
+        if (s < barLen) {
+          tooth.position.set(0, yMid - r, zBack - s);
+        } else if (s < barLen + arcLen) {
+          const a = -Math.PI / 2 + ((s - barLen) / arcLen) * Math.PI;
+          tooth.position.set(0, yMid + Math.sin(a) * r, zTip - Math.cos(a) * r);
+          tooth.rotation.x = a + Math.PI / 2;
+        } else if (s < 2 * barLen + arcLen) {
+          const d = s - (barLen + arcLen);
+          tooth.position.set(0, yMid + r, zTip + d);
+        } else {
+          const a = Math.PI / 2 + ((s - (2 * barLen + arcLen)) / arcLen) * Math.PI;
+          tooth.position.set(0, yMid + Math.sin(a) * r, zBack - Math.cos(a) * r);
+          tooth.rotation.x = a + Math.PI / 2;
+        }
+        meleeSpinGroup.add(tooth);
       }
+      meleeSpinGroup.userData.chainPhase = 0;
       root.add(meleeSpinGroup);
 
       meleeTip.position.set(0, 0.005, -0.89);
