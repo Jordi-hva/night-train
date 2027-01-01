@@ -33,7 +33,9 @@ import type {
   GamePhase,
   GameState,
   GunData,
+  MagazineData,
   MagRoundStackEntry,
+  PedestalId,
   RackSlot,
   ShopOffer,
   SideShelfItem,
@@ -43,10 +45,30 @@ import type {
 } from './state';
 import {
   RACK_SLOTS,
+  REMOVER_PAD_COUNT,
   SIDE_SHELF_SLOT_COUNT,
   getMagLocForShelfSlot,
   getMagRounds,
 } from './state';
+
+export const ATT_BIT_LASER = 1;
+export const ATT_BIT_REFLEX = 2;
+export const ATT_BIT_BARREL = 4;
+export const ATT_BIT_FLASHLIGHT = 8;
+export const ATT_BIT_BAYONET = 16;
+export const ATT_BIT_QUICKMAG = 32;
+
+export function encodeGunAttachments(gun?: GunData | null): number {
+  if (!gun) return 0;
+  let bits = 0;
+  if (gun.hasLaser) bits |= ATT_BIT_LASER;
+  if (gun.hasReflex) bits |= ATT_BIT_REFLEX;
+  if (gun.hasExtendedBarrel) bits |= ATT_BIT_BARREL;
+  if (gun.hasFlashlight) bits |= ATT_BIT_FLASHLIGHT;
+  if (gun.hasBayonet) bits |= ATT_BIT_BAYONET;
+  if (gun.hasQuickMag) bits |= ATT_BIT_QUICKMAG;
+  return bits;
+}
 
 // User-provided client-side Firebase Realtime Database config (static build / GitHub Pages safe)
 const FIREBASE_CONFIG = {
@@ -125,10 +147,13 @@ export interface PlayerPose {
   hasRightHand: boolean;
   leftWeaponId?: WeaponId | null;
   rightWeaponId?: WeaponId | null;
+  leftAtts?: number;
+  rightAtts?: number;
   leftHeld?: HeldItemSnap | null;
   rightHeld?: HeldItemSnap | null;
   belt?: Array<BeltItemSnap | null>;
   holsters?: Array<WeaponId | null>;
+  holsterAtts?: number[];
 }
 
 export interface RemotePlayerRecord {
@@ -161,6 +186,35 @@ export interface SharedGunSnap {
   loadedMag?: SharedMagSnap | null;
   internalAmmo?: number;
   internalAmmoType?: AmmoTypeId;
+}
+
+export interface SharedPedestalSnap {
+  hasTurret: boolean;
+  gun: SharedGunSnap | null;
+  yaw: number;
+  pitch: number;
+  targetId: number | null;
+}
+
+export type SharedSlotKey =
+  | `shelf:${number}`
+  | `shelfMag:${number}`
+  | `rack:${RackSlot}`
+  | `pedestal:${PedestalId}`
+  | 'artillery'
+  | 'removerGun'
+  | `removerPad:${number}`
+  | 'scrapGun'
+  | 'scrapMag'
+  | 'scrapAtt';
+
+export interface NetAckEvent {
+  to: string;
+  opId: number;
+  slotKey: string;
+  ok: boolean;
+  reason?: string;
+  ts: number;
 }
 
 export interface NetThrowableSnap {
@@ -239,9 +293,16 @@ export interface NetWorldSnapshot {
   safeZoneOffersRight: ShopOffer[];
   safeZoneSoldRight: boolean[];
   stationStalls: boolean[][];
-  sideShelfSlots: Array<SideShelfItem | null>;
-  shelfMags: Array<SharedMagSnap | null>;
+  sideShelfSlots: Array<SideShelfItem | null> | Record<string, SideShelfItem | null>;
+  shelfMags: Array<SharedMagSnap | null> | Record<string, SharedMagSnap | null>;
   rackGuns: Record<RackSlot, SharedGunSnap | null>;
+  pedestals: Record<PedestalId, SharedPedestalSnap>;
+  removerGun: SharedGunSnap | null;
+  removerAttachments: Array<AttachmentId | null> | Record<string, AttachmentId | null>;
+  scrapGun: SharedGunSnap | null;
+  scrapMag: SharedMagSnap | null;
+  scrapAttachment: AttachmentId | null;
+  slotRevs?: Record<string, number>;
   activeThrowables: NetThrowableSnap[];
   hasTeslaCart: boolean;
   teslaEnabled: boolean;
@@ -297,13 +358,25 @@ export type NetClientEvent =
   | {
       type: 'shelfSet';
       from: string;
+      opId?: number;
+      expectedRev?: number;
       idx: number;
       item: SideShelfItem | null;
       ts: number;
     }
   | {
+      type: 'shelfAmmoDelta';
+      from: string;
+      idx: number;
+      ammoType: AmmoTypeId;
+      delta: number;
+      ts: number;
+    }
+  | {
       type: 'shelfMagSet';
       from: string;
+      opId?: number;
+      expectedRev?: number;
       idx: number;
       mag: SharedMagSnap | null;
       ts: number;
@@ -311,14 +384,62 @@ export type NetClientEvent =
   | {
       type: 'rackSet';
       from: string;
+      opId?: number;
+      expectedRev?: number;
       slot: RackSlot;
+      gun: SharedGunSnap | null;
+      ts: number;
+    }
+  | {
+      type: 'pedestalSet';
+      from: string;
+      opId?: number;
+      expectedRev?: number;
+      id: PedestalId;
+      hasTurret: boolean;
       gun: SharedGunSnap | null;
       ts: number;
     }
   | {
       type: 'artillerySet';
       from: string;
+      opId?: number;
+      expectedRev?: number;
       box: { id: ThrowableId; amount: number; isMachine?: boolean } | null;
+      ts: number;
+    }
+  | {
+      type: 'removerGunSet';
+      from: string;
+      opId?: number;
+      expectedRev?: number;
+      gun: SharedGunSnap | null;
+      ts: number;
+    }
+  | {
+      type: 'removerPadSet';
+      from: string;
+      opId?: number;
+      expectedRev?: number;
+      padIdx: number;
+      att: AttachmentId | null;
+      ts: number;
+    }
+  | {
+      type: 'scrapSet';
+      from: string;
+      opId?: number;
+      expectedRev?: number;
+      slot: 'scrapGun' | 'scrapMag' | 'scrapAtt';
+      gun?: SharedGunSnap | null;
+      mag?: SharedMagSnap | null;
+      att?: AttachmentId | null;
+      ts: number;
+    }
+  | {
+      type: 'slotRollback';
+      from: string;
+      slotKey: string;
       ts: number;
     }
   | {
@@ -453,7 +574,20 @@ export function serializeGunSnap(gun: GunData, state: GameState): SharedGunSnap 
   };
 }
 
-export function serializeSnapshot(state: GameState): NetWorldSnapshot {
+export function serializeMagSnap(mag: MagazineData): SharedMagSnap {
+  const stack = getMagRounds(mag).map((r) => ({ t: r.t, n: r.n }));
+  return {
+    ammo: mag.ammo,
+    maxAmmo: mag.maxAmmo,
+    ammoType: mag.ammoType,
+    ...(stack.length > 0 ? { rounds: stack } : {}),
+  };
+}
+
+export function serializeSnapshot(
+  state: GameState,
+  slotRevs?: Record<string, number>,
+): NetWorldSnapshot {
   const zombies: NetZombieSnap[] = state.zombies.map((z) => ({
     id: z.id,
     t: z.type,
@@ -500,15 +634,37 @@ export function serializeSnapshot(state: GameState): NetWorldSnapshot {
     const loc = getMagLocForShelfSlot(i);
     const m = state.magazines.find((item) => item.location === loc);
     if (m) {
-      const stack = getMagRounds(m).map((r) => ({ t: r.t, n: r.n }));
-      shelfMags[i] = {
-        ammo: m.ammo,
-        maxAmmo: m.maxAmmo,
-        ammoType: m.ammoType,
-        ...(stack.length > 0 ? { rounds: stack } : {}),
-      };
+      shelfMags[i] = serializeMagSnap(m);
     }
   }
+
+  const pedestals: Record<PedestalId, SharedPedestalSnap> = {
+    front: { hasTurret: false, gun: null, yaw: 0, pitch: 0, targetId: null },
+    left: { hasTurret: false, gun: null, yaw: 0, pitch: 0, targetId: null },
+    right: { hasTurret: false, gun: null, yaw: 0, pitch: 0, targetId: null },
+  };
+  for (const pid of ['front', 'left', 'right'] as const) {
+    const ped = state.pedestals[pid];
+    const tGun =
+      ped.hasTurret && ped.turretGunId !== null
+        ? state.guns.find((g) => g.id === ped.turretGunId)
+        : undefined;
+    pedestals[pid] = {
+      hasTurret: Boolean(ped.hasTurret),
+      gun: tGun ? serializeGunSnap(tGun, state) : null,
+      yaw: round3(ped.turretYaw),
+      pitch: round3(ped.turretPitch),
+      targetId: ped.turretTargetZombieId ?? null,
+    };
+  }
+
+  const removerGunData = state.guns.find((g) => g.location === 'remover');
+  const removerAttachments: Array<AttachmentId | null> = Array.from(
+    { length: REMOVER_PAD_COUNT },
+    (_, i) => state.removerAttachments[i] ?? null,
+  );
+  const scrapGunData = state.guns.find((g) => g.location === 'scrap');
+  const scrapMagData = state.magazines.find((m) => m.location === 'scrap');
 
   const activeThrowables: NetThrowableSnap[] = state.activeThrowables.map((t) => ({
     id: t.id,
@@ -562,6 +718,13 @@ export function serializeSnapshot(state: GameState): NetWorldSnapshot {
     sideShelfSlots: state.sideShelfSlots.map((s) => (s ? { ...s } : null)),
     shelfMags,
     rackGuns,
+    pedestals,
+    removerGun: removerGunData ? serializeGunSnap(removerGunData, state) : null,
+    removerAttachments,
+    scrapGun: scrapGunData ? serializeGunSnap(scrapGunData, state) : null,
+    scrapMag: scrapMagData ? serializeMagSnap(scrapMagData) : null,
+    scrapAttachment: state.scrapAttachment ?? null,
+    ...(slotRevs ? { slotRevs: { ...slotRevs } } : {}),
     activeThrowables,
     hasTeslaCart: state.hasTeslaCart,
     teslaEnabled: state.teslaEnabled,
@@ -601,11 +764,17 @@ export interface NetManager {
   joinRoom: (code: string, name?: string) => Promise<boolean>;
   leaveRoom: () => Promise<void>;
   publishPose: (pose: PlayerPose) => void;
-  publishSnapshot: (state: GameState, force?: boolean) => void;
+  publishSnapshot: (
+    state: GameState,
+    force?: boolean,
+    slotRevs?: Record<string, number>,
+  ) => void;
   sendEvent: (event: NetClientEvent) => void;
+  sendAck: (ack: Omit<NetAckEvent, 'ts'>) => void;
   sendFx: (fx: Omit<NetFxEvent, 'from' | 'ts'>) => void;
   consumeSnapshot: () => NetWorldSnapshot | null;
   consumeEvents: () => NetClientEvent[];
+  consumeAcks: () => NetAckEvent[];
   consumeFx: () => NetFxEvent[];
   getPlayerListForHud: () => Array<{
     id: string;
@@ -656,6 +825,7 @@ export function createNetManager(): NetManager {
 
   let pendingSnapshot: NetWorldSnapshot | null = null;
   const pendingEvents: NetClientEvent[] = [];
+  const pendingAcks: NetAckEvent[] = [];
   const pendingFx: NetFxEvent[] = [];
 
   let lastPoseSentMs = 0;
@@ -808,6 +978,7 @@ export function createNetManager(): NetManager {
     players.clear();
     pendingSnapshot = null;
     pendingEvents.length = 0;
+    pendingAcks.length = 0;
     pendingFx.length = 0;
     notify();
 
@@ -974,6 +1145,17 @@ export function createNetManager(): NetManager {
         }),
       );
 
+      const acksRef = ref(database, `rooms/${code}/acks/${playerId}`);
+      unsubs.push(
+        onChildAdded(acksRef, (snap: DataSnapshot) => {
+          const val = snap.val() as NetAckEvent | null;
+          if (val && typeof val === 'object' && val.to === playerId) {
+            pendingAcks.push(val);
+          }
+          void remove(snap.ref).catch(() => {});
+        }),
+      );
+
       status = 'connected';
       notify();
       return true;
@@ -1023,22 +1205,29 @@ export function createNetManager(): NetManager {
       hasRightHand: pose.hasRightHand,
       leftWeaponId: pose.leftWeaponId ?? null,
       rightWeaponId: pose.rightWeaponId ?? null,
+      ...(pose.leftAtts ? { leftAtts: pose.leftAtts } : {}),
+      ...(pose.rightAtts ? { rightAtts: pose.rightAtts } : {}),
       leftHeld: pose.leftHeld ?? null,
       rightHeld: pose.rightHeld ?? null,
       belt: pose.belt ?? [null, null, null],
       holsters: pose.holsters ?? [null, null],
+      ...(pose.holsterAtts ? { holsterAtts: pose.holsterAtts } : {}),
     };
     void update(ref(db, `rooms/${roomCode}/players/${playerId}`), {
       pose: compact,
     }).catch(() => {});
   };
 
-  const publishSnapshot = (state: GameState, force = false) => {
+  const publishSnapshot = (
+    state: GameState,
+    force = false,
+    slotRevs?: Record<string, number>,
+  ) => {
     if (role !== 'host' || !roomCode || !db || status !== 'connected') return;
     const now = performance.now();
     if (!force && now - lastSnapSentMs < 95) return; // ~10.5 Hz
     lastSnapSentMs = now;
-    const snap = serializeSnapshot(state);
+    const snap = serializeSnapshot(state, slotRevs);
     void set(ref(db, `rooms/${roomCode}/state`), snap).catch(() => {});
     publishRoomListing(db, roomCode, state, force);
   };
@@ -1046,6 +1235,20 @@ export function createNetManager(): NetManager {
   const sendEvent = (event: NetClientEvent) => {
     if (role !== 'client' || !roomCode || !db || status !== 'connected') return;
     void push(ref(db, `rooms/${roomCode}/events`), event).catch(() => {});
+  };
+
+  const sendAck = (ack: Omit<NetAckEvent, 'ts'>) => {
+    if (role !== 'host' || !roomCode || !db || status !== 'connected') return;
+    const payload: NetAckEvent = { ...ack, ts: Date.now() };
+    const ackRef = ref(db, `rooms/${roomCode}/acks/${ack.to}`);
+    const created = push(ackRef);
+    void set(created, payload)
+      .then(() => {
+        window.setTimeout(() => {
+          void remove(created).catch(() => {});
+        }, 4000);
+      })
+      .catch(() => {});
   };
 
   const lastSfxSentAt = new Map<string, number>();
@@ -1118,6 +1321,7 @@ export function createNetManager(): NetManager {
     publishPose,
     publishSnapshot,
     sendEvent,
+    sendAck,
     sendFx,
     consumeSnapshot() {
       const s = pendingSnapshot;
@@ -1128,6 +1332,12 @@ export function createNetManager(): NetManager {
       if (pendingEvents.length === 0) return [];
       const out = pendingEvents.slice();
       pendingEvents.length = 0;
+      return out;
+    },
+    consumeAcks() {
+      if (pendingAcks.length === 0) return [];
+      const out = pendingAcks.slice();
+      pendingAcks.length = 0;
       return out;
     },
     consumeFx() {

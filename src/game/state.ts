@@ -167,18 +167,23 @@ export interface MagazineData {
 
 export function getMagRounds(mag: MagazineData): MagRoundStackEntry[] {
   let raw: MagRoundStackEntry[];
-  if (mag.rounds && mag.rounds.length > 0) {
+  if (Array.isArray(mag.rounds) && mag.rounds.length > 0) {
     raw = mag.rounds;
-  } else if (mag.ammo > 0) {
+  } else if (mag.rounds && typeof mag.rounds === 'object') {
+    const vals = Object.values(mag.rounds as unknown as Record<string, MagRoundStackEntry>);
+    raw = vals.length > 0 ? vals : [];
+  } else if (Number.isFinite(mag.ammo) && mag.ammo > 0) {
     raw = [{ t: mag.ammoType, n: mag.ammo }];
   } else {
     mag.rounds = [];
+    mag.ammo = 0;
     return mag.rounds;
   }
   const merged: MagRoundStackEntry[] = [];
   let total = 0;
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i];
+    if (!entry || !Number.isFinite(entry.n)) continue;
     const count = Math.max(0, Math.floor(entry.n));
     if (count <= 0) continue;
     const room = mag.maxAmmo - total;
@@ -213,7 +218,7 @@ export function pushMagRounds(
   ammoType: AmmoTypeId,
   count: number,
 ): number {
-  const want = Math.max(0, Math.floor(count));
+  const want = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
   if (want <= 0) return 0;
   const stack = getMagRounds(mag);
   let total = 0;
@@ -236,7 +241,7 @@ export function popMagRounds(
   mag: MagazineData,
   count: number,
 ): { ammoType: AmmoTypeId; removed: number } {
-  const want = Math.max(0, Math.floor(count));
+  const want = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
   const stack = getMagRounds(mag);
   if (want <= 0 || stack.length === 0) {
     syncMagDerivedFields(mag);
@@ -271,11 +276,19 @@ export function setMagRoundsFromSnap(
   rounds?: MagRoundStackEntry[],
 ): void {
   mag.maxAmmo = maxAmmo;
-  if (rounds && rounds.length > 0) {
-    mag.rounds = rounds.map((r) => ({ t: r.t, n: Math.max(0, Math.floor(r.n)) }));
+  const roundList = Array.isArray(rounds)
+    ? rounds
+    : rounds && typeof rounds === 'object'
+      ? Object.values(rounds as unknown as Record<string, MagRoundStackEntry>)
+      : [];
+  if (roundList.length > 0) {
+    mag.rounds = roundList
+      .filter((r): r is MagRoundStackEntry => Boolean(r) && Number.isFinite(r.n))
+      .map((r) => ({ t: r.t, n: Math.max(0, Math.floor(r.n)) }));
     syncMagDerivedFields(mag);
   } else {
-    const clamped = Math.max(0, Math.min(maxAmmo, Math.floor(ammo)));
+    const safeAmmo = Number.isFinite(ammo) ? ammo : 0;
+    const clamped = Math.max(0, Math.min(maxAmmo, Math.floor(safeAmmo)));
     mag.ammo = clamped;
     mag.ammoType = ammoType;
     mag.rounds = clamped > 0 ? [{ t: ammoType, n: clamped }] : [];

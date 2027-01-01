@@ -17,9 +17,20 @@ const ATTACHMENT_ORDER: AttachmentId[] = [
   'quickMag',
 ];
 import type { AmmoTypeId } from './state';
-import type { BeltItemSnap, HeldItemSnap, RemotePlayerRecord } from './net';
+import {
+  ATT_BIT_BARREL,
+  ATT_BIT_BAYONET,
+  ATT_BIT_FLASHLIGHT,
+  ATT_BIT_LASER,
+  ATT_BIT_QUICKMAG,
+  ATT_BIT_REFLEX,
+  type BeltItemSnap,
+  type HeldItemSnap,
+  type RemotePlayerRecord,
+} from './net';
 import {
   VR_REST_PITCH,
+  type WeaponRig,
   buildAttachmentPuckMesh,
   buildWeaponRig,
   createWeaponMaterials,
@@ -28,8 +39,15 @@ import {
 
 interface HeldWeaponVisual {
   weaponId: WeaponId;
+  atts: number;
   root: THREE.Group;
+  rig: WeaponRig;
   disposables: Array<{ dispose: () => void }>;
+}
+
+export interface RemoteFlashlightRay {
+  origin: THREE.Vector3;
+  dir: THREE.Vector3;
 }
 
 interface AvatarHandItemVisual {
@@ -102,12 +120,14 @@ export interface AvatarSystem {
     players: Map<string, RemotePlayerRecord>,
     localPlayerId: string,
   ) => void;
+  getRemoteFlashlightRays: (out: RemoteFlashlightRay[], maxCount: number) => number;
   setPinkGuns: (enabled: boolean) => void;
   clear: () => void;
   dispose: () => void;
 }
 
 const _fwd = new THREE.Vector3();
+const _rayQuat = new THREE.Quaternion();
 
 function getAmmoColor(ammoType: AmmoTypeId): number {
   const cfg = AMMO_TYPES[ammoType];
@@ -456,15 +476,37 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
     return null;
   };
 
+  const applyRigAttachments = (rig: WeaponRig, atts: number) => {
+    rig.laserModule.visible = Boolean(atts & ATT_BIT_LASER);
+    rig.reflexGroup.visible = Boolean(atts & ATT_BIT_REFLEX);
+    rig.extBarrelGroup.visible = Boolean(atts & ATT_BIT_BARREL);
+    rig.flashlightGroup.visible = Boolean(atts & ATT_BIT_FLASHLIGHT);
+    rig.bayonetGroup.visible = Boolean(atts & ATT_BIT_BAYONET);
+    rig.quickMagGroup.visible = Boolean(atts & ATT_BIT_QUICKMAG);
+    rig.bayonetGroup.position.z =
+      atts & ATT_BIT_BARREL ? rig.bayonetBaseZ - 0.08 : rig.bayonetBaseZ;
+    const muzzleZ =
+      atts & ATT_BIT_BARREL ? rig.extBarrelMuzzleZ : rig.baseMuzzleZ;
+    rig.muzzlePoint.position.z = muzzleZ;
+    rig.flashGroup.position.z = muzzleZ;
+  };
+
   const syncHeldWeapon = (
     parent: THREE.Object3D,
     current: HeldWeaponVisual | null,
     weaponId: WeaponId | null | undefined,
+    atts: number,
     applyVrPitch: boolean,
     scale = 1,
   ): HeldWeaponVisual | null => {
     const desired = weaponId ?? null;
-    if (current?.weaponId === desired) return current;
+    if (current?.weaponId === desired) {
+      if (current && current.atts !== atts) {
+        current.atts = atts;
+        applyRigAttachments(current.rig, atts);
+      }
+      return current;
+    }
     disposeHeldWeapon(parent, current);
     if (!desired) return null;
 
@@ -482,10 +524,13 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
       if (scale !== 1) {
         built.root.scale.setScalar(scale);
       }
+      applyRigAttachments(built, atts);
       parent.add(built.root);
       return {
         weaponId: desired,
+        atts,
         root: built.root,
+        rig: built,
         disposables,
       };
     } catch {
@@ -770,12 +815,14 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
           rig.leftHand,
           rig.leftWeapon,
           pose.leftWeaponId,
+          pose.leftAtts ?? 0,
           Boolean(pose.inVR),
         );
         rig.rightWeapon = syncHeldWeapon(
           rig.rightHand,
           rig.rightWeapon,
           pose.rightWeaponId,
+          pose.rightAtts ?? 0,
           Boolean(pose.inVR),
         );
         syncHandItem(rig.leftItem, pose.leftWeaponId ? null : pose.leftHeld);
@@ -789,6 +836,7 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
             rig.holsterAnchors[hi],
             rig.holsterWeapons[hi],
             pose.holsters?.[hi] ?? null,
+            pose.holsterAtts?.[hi] ?? 0,
             false,
             0.88,
           );
@@ -830,6 +878,26 @@ export function createAvatarSystem(scene: THREE.Scene): AvatarSystem {
           removeRig(id);
         }
       }
+    },
+
+    getRemoteFlashlightRays(out: RemoteFlashlightRay[], maxCount: number): number {
+      let count = 0;
+      for (const rig of rigs.values()) {
+        if (count >= maxCount) break;
+        for (const hw of [rig.rightWeapon, rig.leftWeapon]) {
+          if (count >= maxCount) break;
+          if (!hw || !(hw.atts & ATT_BIT_FLASHLIGHT)) continue;
+          if (!hw.root.parent || !hw.root.parent.visible) continue;
+          hw.rig.root.updateMatrixWorld(true);
+          const slot = out[count];
+          if (!slot) break;
+          hw.rig.muzzlePoint.getWorldPosition(slot.origin);
+          hw.rig.root.getWorldQuaternion(_rayQuat);
+          slot.dir.set(0, 0, -1).applyQuaternion(_rayQuat).normalize();
+          count += 1;
+        }
+      }
+      return count;
     },
 
     setPinkGuns(enabled: boolean) {

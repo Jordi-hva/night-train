@@ -126,17 +126,21 @@ import { computeThrowVelocity, createVfxSystem } from './vfx';
 import { createWeaponSystem } from './weapons';
 import { createWorld } from './world';
 import { createZombieManager } from './zombies';
-import { createAvatarSystem } from './avatars';
+import { createAvatarSystem, type RemoteFlashlightRay } from './avatars';
 import {
   BeltItemSnap,
   HeldItemSnap,
+  NetAckEvent,
   NetThrowableSnap,
   NetWorldSnapshot,
   PlayerPose,
   SharedGunSnap,
   SharedMagSnap,
+  SharedPedestalSnap,
   createNetManager,
+  encodeGunAttachments,
   serializeGunSnap,
+  serializeMagSnap,
 } from './net';
 
 export interface GameEngine {
@@ -329,7 +333,7 @@ export function createGameEngine(
         if (gameState.phase === 'station') {
           world.refreshStationStalls(gameState);
         }
-        net.publishSnapshot(gameState, true);
+        publishHostSnapshot(true);
       }
     }
     emitHudNow();
@@ -353,8 +357,128 @@ export function createGameEngine(
   let lastAppliedRemoteSnap: NetWorldSnapshot | null = null;
   let prevDriveDistClient = 0;
 
+  // RTDB strips null entries from arrays (turning sparse arrays into plain objects or undefined)
+  const readSlotAt = <T,>(
+    container: Array<T | null> | Record<string, T | null> | null | undefined,
+    idx: number,
+  ): T | null => {
+    if (!container) return null;
+    if (Array.isArray(container)) return container[idx] ?? null;
+    const v = (container as Record<string, T | null>)[String(idx)];
+    return v ?? null;
+  };
+  const readBoolArray = (
+    container: boolean[] | Record<string, boolean> | null | undefined,
+    minLen = 0,
+  ): boolean[] => {
+    if (Array.isArray(container)) return container.map((v) => Boolean(v));
+    if (!container || typeof container !== 'object') {
+      return Array.from({ length: minLen }, () => false);
+    }
+    const keys = Object.keys(container)
+      .map((k) => Number(k))
+      .filter((n) => Number.isInteger(n) && n >= 0);
+    const maxIdx = keys.length > 0 ? Math.max(...keys) : -1;
+    const len = Math.max(minLen, maxIdx + 1);
+    const out: boolean[] = Array.from({ length: len }, () => false);
+    for (const k of keys) {
+      out[k] = Boolean((container as Record<string, boolean>)[String(k)]);
+    }
+    return out;
+  };
+
+  // Per-slot monotonic revisions (host-authoritative) prevent concurrent grab/move duplication
+  const hostSlotRevs: Record<string, number> = {};
+  const lastHostSlotJson: Record<string, string> = {};
+  const remoteSlotRevs: Record<string, number> = {};
+  let nextClientOpId = 1;
+
+  interface PendingSlotOp {
+    opId: number;
+    slotKey: string;
+    expectedRev: number;
+    sentAtMs: number;
+    sourceOpId?: number;
+    rollback: () => void;
+  }
+  const pendingSlotOps = new Map<number, PendingSlotOp>();
+  const slotOpInFlight = new Map<string, number>();
+  // Track which pending opId originated the item currently held in each hand (for grab->place race safety)
+  const handSourceOpId: Record<HandSide, number | null> = {
+    'hand-left': null,
+    'hand-right': null,
+  };
+  const placedSlotBySourceOp = new Map<number, string>();
+  const pendingShelfAmmoDeltas: Array<{ ammoType: AmmoTypeId; delta: number; lastSentMs: number }> =
+    Array.from({ length: SIDE_SHELF_SLOT_COUNT }, () => ({
+      ammoType: 'standard' as AmmoTypeId,
+      delta: 0,
+      lastSentMs: 0,
+    }));
+
+  const getHostSlotRev = (key: string): number => hostSlotRevs[key] ?? 0;
+  const bumpHostSlotRev = (key: string): number => {
+    const next = (hostSlotRevs[key] ?? 0) + 1;
+    hostSlotRevs[key] = next;
+    return next;
+  };
+  const getExpectedRev = (key: string): number => remoteSlotRevs[key] ?? 0;
+
+  const computeSharedSlotJsonMap = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+      out[`shelf:${i}`] = JSON.stringify(gameState.sideShelfSlots[i] ?? null);
+      const m = getMagAtLocation(gameState, getMagLocForShelfSlot(i));
+      out[`shelfMag:${i}`] = JSON.stringify(m ? serializeMagSnap(m) : null);
+    }
+    for (const slot of RACK_SLOTS) {
+      const g = getGunAtLocation(gameState, slot);
+      out[`rack:${slot}`] = JSON.stringify(g ? serializeGunSnap(g, gameState) : null);
+    }
+    for (const pid of ['front', 'left', 'right'] as const) {
+      const ped = gameState.pedestals[pid];
+      const g =
+        ped.hasTurret && ped.turretGunId !== null
+          ? gameState.guns.find((item) => item.id === ped.turretGunId)
+          : undefined;
+      out[`pedestal:${pid}`] = JSON.stringify({
+        hasTurret: Boolean(ped.hasTurret),
+        gun: g ? serializeGunSnap(g, gameState) : null,
+      });
+    }
+    out.artillery = JSON.stringify(gameState.artilleryBox ?? null);
+    const rGun = getGunAtLocation(gameState, 'remover');
+    out.removerGun = JSON.stringify(rGun ? serializeGunSnap(rGun, gameState) : null);
+    for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+      out[`removerPad:${i}`] = JSON.stringify(gameState.removerAttachments[i] ?? null);
+    }
+    const sGun = getGunAtLocation(gameState, 'scrap');
+    out.scrapGun = JSON.stringify(sGun ? serializeGunSnap(sGun, gameState) : null);
+    const sMag = getMagAtLocation(gameState, 'scrap');
+    out.scrapMag = JSON.stringify(sMag ? serializeMagSnap(sMag) : null);
+    out.scrapAtt = JSON.stringify(gameState.scrapAttachment ?? null);
+    return out;
+  };
+
+  const refreshHostSlotRevs = () => {
+    if (net.role !== 'host') return;
+    const nowMap = computeSharedSlotJsonMap();
+    for (const [k, v] of Object.entries(nowMap)) {
+      if (lastHostSlotJson[k] !== undefined && lastHostSlotJson[k] !== v) {
+        bumpHostSlotRev(k);
+      }
+      lastHostSlotJson[k] = v;
+    }
+  };
+
+  const publishHostSnapshot = (force = false) => {
+    if (net.role !== 'host') return;
+    refreshHostSlotRevs();
+    net.publishSnapshot(gameState, force, hostSlotRevs);
+  };
+
   // Per-slot grace timers + last-synced JSON caches prevent echo loops & stale-snapshot flicker
-  const SHARED_SYNC_GRACE_MS = 650;
+  const SHARED_SYNC_GRACE_MS = 900;
   const lastShelfJson: string[] = Array.from({ length: SIDE_SHELF_SLOT_COUNT }, () => 'null');
   const shelfGraceUntil: number[] = Array.from({ length: SIDE_SHELF_SLOT_COUNT }, () => 0);
   const lastShelfMagJson: string[] = Array.from({ length: SIDE_SHELF_SLOT_COUNT }, () => 'null');
@@ -377,22 +501,45 @@ export function createGameEngine(
     'rack-2': 0,
     'rack-3': 0,
   };
+  const lastPedestalJson: Record<PedestalId, string> = {
+    front: 'null',
+    left: 'null',
+    right: 'null',
+  };
+  const pedestalGraceUntil: Record<PedestalId, number> = {
+    front: 0,
+    left: 0,
+    right: 0,
+  };
+  let lastRemoverGunJson = 'null';
+  let removerGunGraceUntil = 0;
+  const lastRemoverPadJson: string[] = Array.from({ length: REMOVER_PAD_COUNT }, () => 'null');
+  const removerPadGraceUntil: number[] = Array.from({ length: REMOVER_PAD_COUNT }, () => 0);
+  let lastScrapGunJson = 'null';
+  let scrapGunGraceUntil = 0;
+  let lastScrapMagJson = 'null';
+  let scrapMagGraceUntil = 0;
+  let lastScrapAttJson = 'null';
+  let scrapAttGraceUntil = 0;
   let hasInitialSharedSync = false;
+
+  const _remoteFlashRays: RemoteFlashlightRay[] = Array.from(
+    { length: MAX_FOG_BEAMS },
+    () => ({
+      origin: new THREE.Vector3(),
+      dir: new THREE.Vector3(0, 0, -1),
+    }),
+  );
 
   const getShelfMagSnap = (idx: number): SharedMagSnap | null => {
     const m = getMagAtLocation(gameState, getMagLocForShelfSlot(idx));
-    if (!m) return null;
-    const stack = getMagRounds(m).map((r) => ({ t: r.t, n: r.n }));
-    return {
-      ammo: m.ammo,
-      maxAmmo: m.maxAmmo,
-      ammoType: m.ammoType,
-      ...(stack.length > 0 ? { rounds: stack } : {}),
-    };
+    return m ? serializeMagSnap(m) : null;
   };
 
-  const applySharedShelfMag = (idx: number, snap: SharedMagSnap | null) => {
-    const loc = getMagLocForShelfSlot(idx);
+  const applySharedMagAtLoc = (
+    loc: MagLocation,
+    snap: SharedMagSnap | null,
+  ) => {
     const existing = getMagAtLocation(gameState, loc);
     if (!snap) {
       if (existing) {
@@ -414,6 +561,10 @@ export function createGameEngine(
     };
     setMagRoundsFromSnap(created, snap.ammo, snap.maxAmmo, snap.ammoType, snap.rounds);
     gameState.magazines.push(created);
+  };
+
+  const applySharedShelfMag = (idx: number, snap: SharedMagSnap | null) => {
+    applySharedMagAtLoc(getMagLocForShelfSlot(idx), snap);
   };
 
   const applyRemoteThrowables = (list: NetThrowableSnap[] | undefined) => {
@@ -463,9 +614,17 @@ export function createGameEngine(
   const resetClientSharedCaches = () => {
     hasInitialSharedSync = false;
     clientPredThrowExpires.clear();
+    pendingSlotOps.clear();
+    slotOpInFlight.clear();
+    placedSlotBySourceOp.clear();
+    handSourceOpId['hand-left'] = null;
+    handSourceOpId['hand-right'] = null;
+    for (const k of Object.keys(remoteSlotRevs)) delete remoteSlotRevs[k];
     for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
       lastShelfJson[i] = JSON.stringify(gameState.sideShelfSlots[i] ?? null);
       shelfGraceUntil[i] = 0;
+      pendingShelfAmmoDeltas[i].delta = 0;
+      pendingShelfAmmoDeltas[i].lastSentMs = 0;
       const mSnap = getShelfMagSnap(i);
       lastShelfMagJson[i] = JSON.stringify(mSnap);
       lastShelfMagKey[i] = mSnap ? `${mSnap.ammoType}:${mSnap.maxAmmo}` : 'null';
@@ -479,10 +638,40 @@ export function createGameEngine(
       lastRackJson[slot] = JSON.stringify(g ? serializeGunSnap(g, gameState) : null);
       rackGraceUntil[slot] = 0;
     }
+    for (const pid of ['front', 'left', 'right'] as const) {
+      const ped = gameState.pedestals[pid];
+      const g =
+        ped.hasTurret && ped.turretGunId !== null
+          ? gameState.guns.find((item) => item.id === ped.turretGunId)
+          : undefined;
+      lastPedestalJson[pid] = JSON.stringify({
+        hasTurret: Boolean(ped.hasTurret),
+        gun: g ? serializeGunSnap(g, gameState) : null,
+      });
+      pedestalGraceUntil[pid] = 0;
+    }
+    const rGun = getGunAtLocation(gameState, 'remover');
+    lastRemoverGunJson = JSON.stringify(rGun ? serializeGunSnap(rGun, gameState) : null);
+    removerGunGraceUntil = 0;
+    for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+      lastRemoverPadJson[i] = JSON.stringify(gameState.removerAttachments[i] ?? null);
+      removerPadGraceUntil[i] = 0;
+    }
+    const sGun = getGunAtLocation(gameState, 'scrap');
+    lastScrapGunJson = JSON.stringify(sGun ? serializeGunSnap(sGun, gameState) : null);
+    scrapGunGraceUntil = 0;
+    const sMag = getMagAtLocation(gameState, 'scrap');
+    lastScrapMagJson = JSON.stringify(sMag ? serializeMagSnap(sMag) : null);
+    scrapMagGraceUntil = 0;
+    lastScrapAttJson = JSON.stringify(gameState.scrapAttachment ?? null);
+    scrapAttGraceUntil = 0;
   };
 
-  const applySharedRackGun = (slot: RackSlot, snap: SharedGunSnap | null) => {
-    const existing = getGunAtLocation(gameState, slot);
+  const applySharedGunAtLocation = (
+    loc: GunData['location'],
+    snap: SharedGunSnap | null,
+  ): number | null => {
+    const existing = getGunAtLocation(gameState, loc);
     if (!snap) {
       if (existing) {
         if (existing.loadedMagId !== null) {
@@ -493,12 +682,65 @@ export function createGameEngine(
           gameState.activeGunId = gameState.guns[0]?.id ?? 0;
         }
       }
-      return;
+      return null;
     }
 
-    const existingJson = existing ? JSON.stringify(serializeGunSnap(existing, gameState)) : 'null';
-    const nextJson = JSON.stringify(snap);
-    if (existingJson === nextJson) return;
+    // Fast path: if the same weapon type is already mounted, update attachments & loaded mag in-place
+    // so turret recoil / barrel spin / gun rig object stays smooth without flicker
+    if (existing && existing.weaponId === snap.weaponId) {
+      existing.hasLaser = snap.hasLaser;
+      existing.hasReflex = snap.hasReflex;
+      existing.hasExtendedBarrel = snap.hasExtendedBarrel;
+      existing.hasFlashlight = snap.hasFlashlight;
+      existing.hasBayonet = snap.hasBayonet;
+      existing.hasQuickMag = snap.hasQuickMag;
+      if (snap.internalAmmo !== undefined) existing.internalAmmo = snap.internalAmmo;
+      if (snap.internalAmmoType !== undefined) existing.internalAmmoType = snap.internalAmmoType;
+
+      if (!snap.loadedMag) {
+        if (existing.loadedMagId !== null) {
+          gameState.magazines = gameState.magazines.filter((m) => m.id !== existing.loadedMagId);
+          existing.loadedMagId = null;
+        }
+      } else {
+        const curMag =
+          existing.loadedMagId !== null
+            ? gameState.magazines.find((m) => m.id === existing.loadedMagId)
+            : undefined;
+        if (curMag && curMag.maxAmmo === snap.loadedMag.maxAmmo) {
+          setMagRoundsFromSnap(
+            curMag,
+            snap.loadedMag.ammo,
+            snap.loadedMag.maxAmmo,
+            snap.loadedMag.ammoType,
+            snap.loadedMag.rounds,
+          );
+        } else {
+          if (curMag) {
+            gameState.magazines = gameState.magazines.filter((m) => m.id !== curMag.id);
+          }
+          const createdId = gameState.nextMagId++;
+          const created: (typeof gameState.magazines)[number] = {
+            id: createdId,
+            ammo: 0,
+            maxAmmo: snap.loadedMag.maxAmmo,
+            ammoType: snap.loadedMag.ammoType,
+            location: 'gun',
+            refillAccum: 0,
+          };
+          setMagRoundsFromSnap(
+            created,
+            snap.loadedMag.ammo,
+            snap.loadedMag.maxAmmo,
+            snap.loadedMag.ammoType,
+            snap.loadedMag.rounds,
+          );
+          gameState.magazines.push(created);
+          existing.loadedMagId = createdId;
+        }
+      }
+      return existing.id;
+    }
 
     if (existing) {
       if (existing.loadedMagId !== null) {
@@ -532,7 +774,7 @@ export function createGameEngine(
     gameState.guns.push({
       id: newGunId,
       weaponId: snap.weaponId,
-      location: slot,
+      location: loc,
       loadedMagId,
       hasLaser: snap.hasLaser,
       hasReflex: snap.hasReflex,
@@ -549,6 +791,80 @@ export function createGameEngine(
         ? { internalAmmoType: snap.internalAmmoType }
         : {}),
     });
+    return newGunId;
+  };
+
+  const applySharedRackGun = (slot: RackSlot, snap: SharedGunSnap | null) => {
+    applySharedGunAtLocation(slot, snap);
+  };
+
+  const applySharedPedestal = (pid: PedestalId, snap: SharedPedestalSnap | null) => {
+    const ped = gameState.pedestals[pid];
+    const loc = getTurretLocationForPedestal(pid);
+    if (!snap || !snap.hasTurret) {
+      ped.hasTurret = false;
+      ped.turretGunId = null;
+      ped.turretTargetZombieId = null;
+      ped.turretBurstRemaining = 0;
+      applySharedGunAtLocation(loc, null);
+      return;
+    }
+    ped.hasTurret = true;
+    ped.turretYaw = snap.yaw;
+    ped.turretPitch = snap.pitch;
+    ped.turretTargetZombieId = snap.targetId ?? null;
+    ped.turretGunId = applySharedGunAtLocation(loc, snap.gun ?? null);
+  };
+
+  const registerClientSlotOp = (
+    slotKey: string,
+    rollback: () => void,
+    sourceOpId?: number,
+  ): { opId: number; expectedRev: number } => {
+    const opId = nextClientOpId++;
+    const expectedRev = getExpectedRev(slotKey);
+    pendingSlotOps.set(opId, {
+      opId,
+      slotKey,
+      expectedRev,
+      sentAtMs: performance.now(),
+      sourceOpId,
+      rollback,
+    });
+    slotOpInFlight.set(slotKey, opId);
+    if (sourceOpId !== undefined) {
+      placedSlotBySourceOp.set(sourceOpId, slotKey);
+    }
+    return { opId, expectedRev };
+  };
+
+  const clearSlotGrace = (slotKey: string) => {
+    if (slotKey.startsWith('shelf:')) {
+      const i = Number(slotKey.slice(6));
+      if (i >= 0 && i < SIDE_SHELF_SLOT_COUNT) shelfGraceUntil[i] = 0;
+    } else if (slotKey.startsWith('shelfMag:')) {
+      const i = Number(slotKey.slice(9));
+      if (i >= 0 && i < SIDE_SHELF_SLOT_COUNT) shelfMagGraceUntil[i] = 0;
+    } else if (slotKey.startsWith('rack:')) {
+      const slot = slotKey.slice(5) as RackSlot;
+      if (slot in rackGraceUntil) rackGraceUntil[slot] = 0;
+    } else if (slotKey.startsWith('pedestal:')) {
+      const pid = slotKey.slice(9) as PedestalId;
+      if (pid in pedestalGraceUntil) pedestalGraceUntil[pid] = 0;
+    } else if (slotKey === 'artillery') {
+      artilleryGraceUntil = 0;
+    } else if (slotKey === 'removerGun') {
+      removerGunGraceUntil = 0;
+    } else if (slotKey.startsWith('removerPad:')) {
+      const i = Number(slotKey.slice(11));
+      if (i >= 0 && i < REMOVER_PAD_COUNT) removerPadGraceUntil[i] = 0;
+    } else if (slotKey === 'scrapGun') {
+      scrapGunGraceUntil = 0;
+    } else if (slotKey === 'scrapMag') {
+      scrapMagGraceUntil = 0;
+    } else if (slotKey === 'scrapAtt') {
+      scrapAttGraceUntil = 0;
+    }
   };
 
   const applyRemoteSnapshot = (snap: NetWorldSnapshot, dt: number) => {
@@ -598,41 +914,68 @@ export function createGameEngine(
     gameState.teslaOnCooldown = snap.teslaOnCooldown;
     gameState.hasArtilleryCart = snap.hasArtilleryCart;
     gameState.artilleryEnabled = snap.artilleryEnabled;
+    // Record authoritative host slot revisions
+    if (snap.slotRevs && typeof snap.slotRevs === 'object') {
+      for (const [k, v] of Object.entries(snap.slotRevs)) {
+        if (typeof v === 'number') remoteSlotRevs[k] = v;
+      }
+    }
+
     const nowMs = performance.now();
+    // Apply side shelves using RTDB-safe reader (handles sparse objects when slots are null!)
+    let shelfChanged = false;
+    for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+      if (nowMs < shelfGraceUntil[i]) continue;
+      const raw = readSlotAt(snap.sideShelfSlots, i);
+      const incoming = raw ? { ...raw } : null;
+      const incomingJson = JSON.stringify(incoming);
+      if (incomingJson !== lastShelfJson[i]) {
+        const pendingDelta = pendingShelfAmmoDeltas[i].delta;
+        // Preserve in-flight local refill delta if box still exists with same ammo type
+        if (
+          incoming &&
+          incoming.kind === 'ammo' &&
+          !incoming.isMachine &&
+          pendingDelta < 0 &&
+          incoming.id === pendingShelfAmmoDeltas[i].ammoType
+        ) {
+          incoming.amount = Math.max(0, incoming.amount + pendingDelta);
+          gameState.sideShelfSlots[i] = incoming;
+          lastShelfJson[i] = incomingJson;
+        } else {
+          if (!incoming || incoming.kind !== 'ammo' || incoming.isMachine) {
+            pendingShelfAmmoDeltas[i].delta = 0;
+          }
+          gameState.sideShelfSlots[i] = incoming;
+          lastShelfJson[i] = incomingJson;
+        }
+        shelfChanged = true;
+      }
+    }
+    if (shelfChanged || !hasInitialSharedSync) {
+      syncTotalsFromShelves(gameState);
+    }
+
+    // Apply shelf magazines using RTDB-safe reader
+    for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+      if (nowMs < shelfMagGraceUntil[i]) continue;
+      const incoming = readSlotAt(snap.shelfMags, i);
+      const incomingJson = JSON.stringify(incoming);
+      if (incomingJson !== lastShelfMagJson[i]) {
+        applySharedShelfMag(i, incoming);
+        lastShelfMagJson[i] = incomingJson;
+        lastShelfMagKey[i] = incoming ? `${incoming.ammoType}:${incoming.maxAmmo}` : 'null';
+      }
+    }
+
     if (nowMs >= artilleryGraceUntil) {
       const nextArtillery = snap.artilleryBox ? { ...snap.artilleryBox } : null;
       gameState.artilleryBox = nextArtillery;
       lastArtilleryJson = JSON.stringify(nextArtillery);
     }
-    if (Array.isArray(snap.sideShelfSlots)) {
-      let shelfChanged = false;
-      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
-        if (nowMs < shelfGraceUntil[i]) continue;
-        const incoming = snap.sideShelfSlots[i] ? { ...snap.sideShelfSlots[i]! } : null;
-        const incomingJson = JSON.stringify(incoming);
-        if (incomingJson !== lastShelfJson[i]) {
-          gameState.sideShelfSlots[i] = incoming;
-          lastShelfJson[i] = incomingJson;
-          shelfChanged = true;
-        }
-      }
-      if (shelfChanged || !hasInitialSharedSync) {
-        syncTotalsFromShelves(gameState);
-      }
-    }
-    if (Array.isArray(snap.shelfMags)) {
-      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
-        if (nowMs < shelfMagGraceUntil[i]) continue;
-        const incoming = snap.shelfMags[i] ?? null;
-        const incomingJson = JSON.stringify(incoming);
-        if (incomingJson !== lastShelfMagJson[i]) {
-          applySharedShelfMag(i, incoming);
-          lastShelfMagJson[i] = incomingJson;
-          lastShelfMagKey[i] = incoming ? `${incoming.ammoType}:${incoming.maxAmmo}` : 'null';
-        }
-      }
-    }
+
     applyRemoteThrowables(snap.activeThrowables);
+
     if (snap.rackGuns) {
       for (const slot of RACK_SLOTS) {
         if (nowMs < rackGraceUntil[slot]) continue;
@@ -644,6 +987,80 @@ export function createGameEngine(
         }
       }
     }
+
+    // Sync turret pedestals (base + mounted gun + loaded mag + aim yaw/pitch)
+    if (snap.pedestals) {
+      for (const pid of ['front', 'left', 'right'] as const) {
+        const pSnap = snap.pedestals[pid] ?? null;
+        if (nowMs < pedestalGraceUntil[pid]) {
+          // Still update aim tracking smoothly even during brief grace window
+          if (pSnap && pSnap.hasTurret) {
+            gameState.pedestals[pid].turretYaw = pSnap.yaw;
+            gameState.pedestals[pid].turretPitch = pSnap.pitch;
+            gameState.pedestals[pid].turretTargetZombieId = pSnap.targetId ?? null;
+          }
+          continue;
+        }
+        const stateJson = JSON.stringify({
+          hasTurret: Boolean(pSnap?.hasTurret),
+          gun: pSnap?.gun ?? null,
+        });
+        if (stateJson !== lastPedestalJson[pid]) {
+          applySharedPedestal(pid, pSnap);
+          lastPedestalJson[pid] = stateJson;
+        } else if (pSnap && pSnap.hasTurret) {
+          gameState.pedestals[pid].turretYaw = pSnap.yaw;
+          gameState.pedestals[pid].turretPitch = pSnap.pitch;
+          gameState.pedestals[pid].turretTargetZombieId = pSnap.targetId ?? null;
+        }
+      }
+    }
+
+    // Sync Mod Remover docked gun & 6 attachment pads
+    if (nowMs >= removerGunGraceUntil) {
+      const rGun = snap.removerGun ?? null;
+      const rGunJson = JSON.stringify(rGun);
+      if (rGunJson !== lastRemoverGunJson) {
+        applySharedGunAtLocation('remover', rGun);
+        lastRemoverGunJson = rGunJson;
+      }
+    }
+    for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+      if (nowMs < removerPadGraceUntil[i]) continue;
+      const att = readSlotAt(snap.removerAttachments, i);
+      const attJson = JSON.stringify(att);
+      if (attJson !== lastRemoverPadJson[i]) {
+        gameState.removerAttachments[i] = att;
+        lastRemoverPadJson[i] = attJson;
+      }
+    }
+
+    // Sync Scrap/Unload Tray items
+    if (nowMs >= scrapGunGraceUntil) {
+      const sGun = snap.scrapGun ?? null;
+      const sGunJson = JSON.stringify(sGun);
+      if (sGunJson !== lastScrapGunJson) {
+        applySharedGunAtLocation('scrap', sGun);
+        lastScrapGunJson = sGunJson;
+      }
+    }
+    if (nowMs >= scrapMagGraceUntil) {
+      const sMag = snap.scrapMag ?? null;
+      const sMagJson = JSON.stringify(sMag);
+      if (sMagJson !== lastScrapMagJson) {
+        applySharedMagAtLoc('scrap', sMag);
+        lastScrapMagJson = sMagJson;
+      }
+    }
+    if (nowMs >= scrapAttGraceUntil) {
+      const sAtt = snap.scrapAttachment ?? null;
+      const sAttJson = JSON.stringify(sAtt);
+      if (sAttJson !== lastScrapAttJson) {
+        gameState.scrapAttachment = sAtt;
+        lastScrapAttJson = sAttJson;
+      }
+    }
+
     hasInitialSharedSync = true;
     gameState.hasSpotlightCart = snap.hasSpotlightCart;
     gameState.hasRailMap = snap.hasRailMap;
@@ -737,38 +1154,56 @@ export function createGameEngine(
       world.openTruckShop(snap.truckSide);
     }
 
-    const stationKey = JSON.stringify(snap.stationStalls ?? []);
+    const normStalls: boolean[][] = Array.isArray(snap.stationStalls)
+      ? snap.stationStalls.map((r) => readBoolArray(r as any, STATION_STALL_ITEMS.length))
+      : snap.stationStalls && typeof snap.stationStalls === 'object'
+        ? Object.keys(snap.stationStalls)
+            .map((k) => Number(k))
+            .filter((n) => Number.isInteger(n) && n >= 0)
+            .sort((a, b) => a - b)
+            .map((k) => readBoolArray((snap.stationStalls as any)[k], STATION_STALL_ITEMS.length))
+        : [];
+    const stationKey = JSON.stringify(normStalls);
     if (stationKey !== lastAppliedStationKey) {
       lastAppliedStationKey = stationKey;
-      gameState.stationStalls = (snap.stationStalls ?? []).map((r) => r.slice());
+      gameState.stationStalls = normStalls;
       ensureStationStallsForPlayerCount();
       world.refreshStationStalls(gameState);
     }
 
+    const normSold = readBoolArray(snap.soldOffers, (snap.shopOffers ?? []).length);
     const shopKey = JSON.stringify({
       o: snap.shopOffers ?? [],
-      s: snap.soldOffers ?? [],
+      s: normSold,
       t: snap.activeTraderType,
     });
     if (shopKey !== lastAppliedShopKey) {
       lastAppliedShopKey = shopKey;
       gameState.shopOffers = (snap.shopOffers ?? []).slice();
-      gameState.soldOffers = (snap.soldOffers ?? []).slice();
+      gameState.soldOffers = normSold;
       world.refreshShopBoard(gameState);
     }
 
+    const normSzLeft = readBoolArray(
+      snap.safeZoneSoldLeft,
+      (snap.safeZoneOffersLeft ?? []).length,
+    );
+    const normSzRight = readBoolArray(
+      snap.safeZoneSoldRight,
+      (snap.safeZoneOffersRight ?? []).length,
+    );
     const szKey = JSON.stringify({
       lo: snap.safeZoneOffersLeft ?? [],
-      ls: snap.safeZoneSoldLeft ?? [],
+      ls: normSzLeft,
       ro: snap.safeZoneOffersRight ?? [],
-      rs: snap.safeZoneSoldRight ?? [],
+      rs: normSzRight,
     });
     if (szKey !== lastAppliedSafeZoneKey) {
       lastAppliedSafeZoneKey = szKey;
       gameState.safeZoneOffersLeft = (snap.safeZoneOffersLeft ?? []).slice();
-      gameState.safeZoneSoldLeft = (snap.safeZoneSoldLeft ?? []).slice();
+      gameState.safeZoneSoldLeft = normSzLeft;
       gameState.safeZoneOffersRight = (snap.safeZoneOffersRight ?? []).slice();
-      gameState.safeZoneSoldRight = (snap.safeZoneSoldRight ?? []).slice();
+      gameState.safeZoneSoldRight = normSzRight;
       if (snap.inSafeZone) world.refreshSafeZoneBoards(gameState);
     }
 
@@ -891,7 +1326,7 @@ export function createGameEngine(
     }
     audio.setWindIntensity(0.08);
     if (net.role === 'host') {
-      net.publishSnapshot(gameState, true);
+      publishHostSnapshot(true);
     }
     emitHudNow();
   };
@@ -1233,7 +1668,7 @@ export function createGameEngine(
           ts: Date.now(),
         });
       } else {
-        net.publishSnapshot(gameState, true);
+        publishHostSnapshot(true);
       }
       emitHudNow();
       return;
@@ -1277,7 +1712,7 @@ export function createGameEngine(
         ts: Date.now(),
       });
     } else {
-      net.publishSnapshot(gameState, true);
+      publishHostSnapshot(true);
     }
     emitHudNow();
   };
@@ -1853,7 +2288,7 @@ export function createGameEngine(
           ts: Date.now(),
         });
       } else {
-        net.publishSnapshot(gameState, true);
+        publishHostSnapshot(true);
       }
     }
   };
@@ -3566,7 +4001,18 @@ export function createGameEngine(
             ? chargeMachineAmmoRounds(boxType, Math.min(need, wantAdd))
             : Math.min(need, wantAdd, s.amount);
           if (added > 0) {
-            if (!isMach) s.amount -= added;
+            if (!isMach) {
+              s.amount -= added;
+              if (net.role === 'client') {
+                const pd = pendingShelfAmmoDeltas[i];
+                if (pd.ammoType !== boxType) {
+                  pd.ammoType = boxType;
+                  pd.delta = 0;
+                }
+                pd.delta -= added;
+                lastShelfJson[i] = JSON.stringify(s);
+              }
+            }
             pushMagRounds(mag, boxType, added);
             if (!isMach) syncTotalsFromShelves(gameState);
             audio.playAmmoTick();
@@ -3627,7 +4073,18 @@ export function createGameEngine(
             ? chargeMachineAmmoRounds(boxType, Math.min(need, wantAdd))
             : Math.min(need, wantAdd, s.amount);
           if (added > 0) {
-            if (!isMach) s.amount -= added;
+            if (!isMach) {
+              s.amount -= added;
+              if (net.role === 'client') {
+                const pd = pendingShelfAmmoDeltas[i];
+                if (pd.ammoType !== boxType) {
+                  pd.ammoType = boxType;
+                  pd.delta = 0;
+                }
+                pd.delta -= added;
+                lastShelfJson[i] = JSON.stringify(s);
+              }
+            }
             if (curAmmo === 0) gun.internalAmmoType = boxType;
             gun.internalAmmo = curAmmo + added;
             if (!isMach) syncTotalsFromShelves(gameState);
@@ -4500,12 +4957,13 @@ export function createGameEngine(
       gun.internalAmmo = cur - consumed;
     } else if (gameState.inVR) {
       const loadedMag = getLoadedMagForGun(gameState, gun);
-      if (!loadedMag || loadedMag.ammo <= 0) {
+      if (!loadedMag || !Number.isFinite(loadedMag.ammo) || loadedMag.ammo <= 0) {
         return false;
       }
       const popped = popMagRounds(loadedMag, ammoCost);
       ammoType = popped.ammoType;
       consumed = popped.removed;
+      if (!Number.isFinite(consumed) || consumed <= 0) return false;
     } else {
       // Desktop consumes finite standard ammo OR finite special ammo reserve when toggled via Tab
       if (gameState.desktopAmmoType !== 'standard') {
@@ -5075,7 +5533,7 @@ export function createGameEngine(
             ts: Date.now(),
           });
         } else {
-          net.publishSnapshot(gameState, true);
+          publishHostSnapshot(true);
         }
       }
       return true;
@@ -5358,7 +5816,7 @@ export function createGameEngine(
               ez: 0,
               color: 0,
             });
-            net.publishSnapshot(gameState, true);
+            publishHostSnapshot(true);
           }
         }
         audio.playGrenadeThrow();
@@ -5826,28 +6284,188 @@ export function createGameEngine(
             }
             dirtyHud = true;
           }
-        } else if (ev.type === 'shelfSet') {
-          if (ev.idx >= 0 && ev.idx < SIDE_SHELF_SLOT_COUNT) {
-            gameState.sideShelfSlots[ev.idx] = ev.item ? { ...ev.item } : null;
-            syncTotalsFromShelves(gameState);
-            net.publishSnapshot(gameState, true);
+        } else if (
+          ev.type === 'shelfSet' ||
+          ev.type === 'shelfMagSet' ||
+          ev.type === 'rackSet' ||
+          ev.type === 'pedestalSet' ||
+          ev.type === 'artillerySet' ||
+          ev.type === 'removerGunSet' ||
+          ev.type === 'removerPadSet' ||
+          ev.type === 'scrapSet'
+        ) {
+          refreshHostSlotRevs();
+          const slotKey =
+            ev.type === 'shelfSet'
+              ? `shelf:${ev.idx}`
+              : ev.type === 'shelfMagSet'
+                ? `shelfMag:${ev.idx}`
+                : ev.type === 'rackSet'
+                  ? `rack:${ev.slot}`
+                  : ev.type === 'pedestalSet'
+                    ? `pedestal:${ev.id}`
+                    : ev.type === 'artillerySet'
+                      ? 'artillery'
+                      : ev.type === 'removerGunSet'
+                        ? 'removerGun'
+                        : ev.type === 'removerPadSet'
+                          ? `removerPad:${ev.padIdx}`
+                          : ev.slot;
+
+          const curRev = getHostSlotRev(slotKey);
+          const hasConflict = ev.expectedRev !== undefined && ev.expectedRev !== curRev;
+          if (hasConflict) {
+            if (ev.opId !== undefined) {
+              net.sendAck({
+                to: ev.from,
+                opId: ev.opId,
+                slotKey,
+                ok: false,
+                reason: 'conflict',
+              });
+            }
+            publishHostSnapshot(true);
             dirtyHud = true;
+          } else {
+            let applied = false;
+            if (ev.type === 'shelfSet') {
+              if (ev.idx >= 0 && ev.idx < SIDE_SHELF_SLOT_COUNT) {
+                gameState.sideShelfSlots[ev.idx] = ev.item ? { ...ev.item } : null;
+                syncTotalsFromShelves(gameState);
+                applied = true;
+              }
+            } else if (ev.type === 'shelfMagSet') {
+              if (ev.idx >= 0 && ev.idx < SIDE_SHELF_SLOT_COUNT) {
+                applySharedShelfMag(ev.idx, ev.mag);
+                applied = true;
+              }
+            } else if (ev.type === 'rackSet') {
+              if (RACK_SLOTS.includes(ev.slot)) {
+                applySharedRackGun(ev.slot, ev.gun);
+                applied = true;
+              }
+            } else if (ev.type === 'pedestalSet') {
+              if (ev.id === 'front' || ev.id === 'left' || ev.id === 'right') {
+                const ped = gameState.pedestals[ev.id];
+                const tLoc = getTurretLocationForPedestal(ev.id);
+                if (!ev.hasTurret) {
+                  ped.hasTurret = false;
+                  ped.turretGunId = null;
+                  ped.turretTargetZombieId = null;
+                  ped.turretBurstRemaining = 0;
+                  applySharedGunAtLocation(tLoc, null);
+                } else {
+                  if (!ped.hasTurret) {
+                    ped.hasTurret = true;
+                    ped.turretYaw = TURRET_CONFIG.baseYaw[ev.id];
+                    ped.turretPitch = 0;
+                    ped.turretTargetZombieId = null;
+                    ped.turretCooldown = 0.25;
+                    ped.turretBurstRemaining = 0;
+                    ped.turretBurstTimer = 0;
+                  }
+                  ped.turretGunId = applySharedGunAtLocation(tLoc, ev.gun ?? null);
+                }
+                applied = true;
+              }
+            } else if (ev.type === 'artillerySet') {
+              gameState.artilleryBox = ev.box ? { ...ev.box } : null;
+              applied = true;
+            } else if (ev.type === 'removerGunSet') {
+              applySharedGunAtLocation('remover', ev.gun ?? null);
+              applied = true;
+            } else if (ev.type === 'removerPadSet') {
+              if (ev.padIdx >= 0 && ev.padIdx < REMOVER_PAD_COUNT) {
+                gameState.removerAttachments[ev.padIdx] = ev.att ?? null;
+                applied = true;
+              }
+            } else if (ev.type === 'scrapSet') {
+              if (ev.slot === 'scrapGun') {
+                applySharedGunAtLocation('scrap', ev.gun ?? null);
+                applied = true;
+              } else if (ev.slot === 'scrapMag') {
+                applySharedMagAtLoc('scrap', ev.mag ?? null);
+                applied = true;
+              } else if (ev.slot === 'scrapAtt') {
+                gameState.scrapAttachment = ev.att ?? null;
+                applied = true;
+              }
+            }
+            if (applied) {
+              bumpHostSlotRev(slotKey);
+              lastHostSlotJson[slotKey] = computeSharedSlotJsonMap()[slotKey] ?? 'null';
+              if (ev.opId !== undefined) {
+                net.sendAck({
+                  to: ev.from,
+                  opId: ev.opId,
+                  slotKey,
+                  ok: true,
+                });
+              }
+              publishHostSnapshot(true);
+              dirtyHud = true;
+            }
           }
-        } else if (ev.type === 'shelfMagSet') {
-          if (ev.idx >= 0 && ev.idx < SIDE_SHELF_SLOT_COUNT) {
-            applySharedShelfMag(ev.idx, ev.mag);
-            net.publishSnapshot(gameState, true);
-            dirtyHud = true;
+        } else if (ev.type === 'shelfAmmoDelta') {
+          if (ev.idx >= 0 && ev.idx < SIDE_SHELF_SLOT_COUNT && ev.delta !== 0) {
+            const slot = gameState.sideShelfSlots[ev.idx];
+            if (slot && slot.kind === 'ammo' && !slot.isMachine && slot.id === ev.ammoType) {
+              slot.amount = Math.max(0, slot.amount + ev.delta);
+              if (
+                slot.amount <= 0 &&
+                !getMagAtLocation(gameState, getMagLocForShelfSlot(ev.idx))
+              ) {
+                gameState.sideShelfSlots[ev.idx] = null;
+              }
+              syncTotalsFromShelves(gameState);
+              refreshHostSlotRevs();
+              publishHostSnapshot(true);
+              dirtyHud = true;
+            }
           }
-        } else if (ev.type === 'rackSet') {
-          if (RACK_SLOTS.includes(ev.slot)) {
-            applySharedRackGun(ev.slot, ev.gun);
-            net.publishSnapshot(gameState, true);
-            dirtyHud = true;
+        } else if (ev.type === 'slotRollback') {
+          const sk = ev.slotKey;
+          if (sk.startsWith('shelf:')) {
+            const idx = Number(sk.slice(6));
+            if (idx >= 0 && idx < SIDE_SHELF_SLOT_COUNT) {
+              gameState.sideShelfSlots[idx] = null;
+              syncTotalsFromShelves(gameState);
+            }
+          } else if (sk.startsWith('shelfMag:')) {
+            const idx = Number(sk.slice(9));
+            if (idx >= 0 && idx < SIDE_SHELF_SLOT_COUNT) {
+              applySharedShelfMag(idx, null);
+            }
+          } else if (sk.startsWith('rack:')) {
+            const rs = sk.slice(5) as RackSlot;
+            if (RACK_SLOTS.includes(rs)) applySharedRackGun(rs, null);
+          } else if (sk.startsWith('pedestal:')) {
+            const pid = sk.slice(9) as PedestalId;
+            if (pid === 'front' || pid === 'left' || pid === 'right') {
+              const ped = gameState.pedestals[pid];
+              if (ped.turretGunId !== null) {
+                applySharedGunAtLocation(getTurretLocationForPedestal(pid), null);
+                ped.turretGunId = null;
+              } else {
+                ped.hasTurret = false;
+              }
+            }
+          } else if (sk === 'artillery') {
+            gameState.artilleryBox = null;
+          } else if (sk === 'removerGun') {
+            applySharedGunAtLocation('remover', null);
+          } else if (sk.startsWith('removerPad:')) {
+            const p = Number(sk.slice(11));
+            if (p >= 0 && p < REMOVER_PAD_COUNT) gameState.removerAttachments[p] = null;
+          } else if (sk === 'scrapGun') {
+            applySharedGunAtLocation('scrap', null);
+          } else if (sk === 'scrapMag') {
+            applySharedMagAtLoc('scrap', null);
+          } else if (sk === 'scrapAtt') {
+            gameState.scrapAttachment = null;
           }
-        } else if (ev.type === 'artillerySet') {
-          gameState.artilleryBox = ev.box ? { ...ev.box } : null;
-          net.publishSnapshot(gameState, true);
+          refreshHostSlotRevs();
+          publishHostSnapshot(true);
           dirtyHud = true;
         } else if (ev.type === 'throw') {
           const cfg = THROWABLES[ev.throwType];
@@ -5878,7 +6496,7 @@ export function createGameEngine(
               ez: 0,
               color: 0,
             });
-            net.publishSnapshot(gameState, true);
+            publishHostSnapshot(true);
             dirtyHud = true;
           }
         } else if (ev.type === 'buyStation') {
@@ -5953,8 +6571,48 @@ export function createGameEngine(
       }
     }
 
-    // Client consumes latest authoritative host snapshot
+    // Client consumes authoritative host snapshots and conflict-rejection acks
     if (net.role === 'client') {
+      const acks = net.consumeAcks();
+      if (acks.length > 0) {
+        let needsResync = false;
+        for (let ai = 0; ai < acks.length; ai++) {
+          const ack: NetAckEvent = acks[ai];
+          const op = pendingSlotOps.get(ack.opId);
+          pendingSlotOps.delete(ack.opId);
+          if (slotOpInFlight.get(ack.slotKey) === ack.opId) {
+            slotOpInFlight.delete(ack.slotKey);
+          }
+          if (ack.ok) {
+            clearSlotGrace(ack.slotKey);
+            if (handSourceOpId['hand-left'] === ack.opId) handSourceOpId['hand-left'] = null;
+            if (handSourceOpId['hand-right'] === ack.opId) handSourceOpId['hand-right'] = null;
+            placedSlotBySourceOp.delete(ack.opId);
+          } else {
+            // Host rejected our optimistic edit (another player modified the slot first!)
+            clearSlotGrace(ack.slotKey);
+            if (op) {
+              op.rollback();
+            }
+            const placedAt = placedSlotBySourceOp.get(ack.opId);
+            if (placedAt) {
+              placedSlotBySourceOp.delete(ack.opId);
+              net.sendEvent({
+                type: 'slotRollback',
+                from: net.playerId,
+                slotKey: placedAt,
+                ts: Date.now(),
+              });
+              clearSlotGrace(placedAt);
+            }
+            audio.playErrorBuzz();
+            needsResync = true;
+          }
+        }
+        if (needsResync && lastAppliedRemoteSnap) {
+          applyRemoteSnapshot(lastAppliedRemoteSnap, dt);
+        }
+      }
       const snap = net.consumeSnapshot();
       if (snap) {
         lastAppliedRemoteSnap = snap;
@@ -6672,6 +7330,23 @@ export function createGameEngine(
           pushFogBeam(_flashOrigin, _flashDir, 0.955, 0.98, 65, 0.82);
         }
       }
+      // Teammate gun flashlight fog-cutting beams (shares MAX_FOG_BEAMS budget; zero dynamic lights!)
+      if (net.role !== 'solo' && beamIdx < MAX_FOG_BEAMS) {
+        const remCount = avatars.getRemoteFlashlightRays(
+          _remoteFlashRays,
+          MAX_FOG_BEAMS - beamIdx,
+        );
+        for (let ri = 0; ri < remCount; ri++) {
+          pushFogBeam(
+            _remoteFlashRays[ri].origin,
+            _remoteFlashRays[ri].dir,
+            0.955,
+            0.98,
+            65,
+            0.82,
+          );
+        }
+      }
     }
 
     for (let i = beamIdx; i < MAX_FOG_BEAMS; i++) {
@@ -6852,12 +7527,13 @@ export function createGameEngine(
       const tStats = cfg.turret;
       if (!tStats) return false;
       const loadedMag = getLoadedMagForGun(gameState, gun);
-      if (!loadedMag || loadedMag.ammo <= 0) return false;
+      if (!loadedMag || !Number.isFinite(loadedMag.ammo) || loadedMag.ammo <= 0) return false;
 
       const ammoCost = cfg.ammoPerShot ?? 1;
       const popped = popMagRounds(loadedMag, ammoCost);
       const consumed = popped.removed;
       const ammoType = popped.ammoType;
+      if (!Number.isFinite(consumed) || consumed <= 0) return false;
 
       weapons.triggerRecoilAndFlash(gun.id);
       audio.playGunshot(cfg.id, tStats.fireInterval);
@@ -7200,26 +7876,134 @@ export function createGameEngine(
         hasRightHand: hasR,
         leftWeaponId: leftGun?.weaponId ?? null,
         rightWeaponId: rightGun?.weaponId ?? null,
+        leftAtts: encodeGunAttachments(leftGun),
+        rightAtts: encodeGunAttachments(rightGun),
         leftHeld: buildHeldItemSnap('hand-left'),
         rightHeld: buildHeldItemSnap('hand-right'),
         belt,
         holsters,
+        holsterAtts: [
+          encodeGunAttachments(getGunInHolster(gameState, 'holster-left')),
+          encodeGunAttachments(getGunInHolster(gameState, 'holster-right')),
+        ],
       };
       net.publishPose(pose);
       avatars.update(dt, net.players, net.playerId);
 
-      // Push any client-side changes to shared shelves, shelf mags, artillery box, and weapon racks
+      // Push any client-side changes to ALL shared world slots with revision guards & rollback handlers
       if (net.role === 'client' && hasInitialSharedSync) {
         const nowMs = performance.now();
+
+        // Expire stale pending ops so a lost ack never wedges a slot forever
+        for (const [opId, op] of pendingSlotOps.entries()) {
+          if (nowMs - op.sentAtMs > 2500) {
+            pendingSlotOps.delete(opId);
+            if (slotOpInFlight.get(op.slotKey) === opId) slotOpInFlight.delete(op.slotKey);
+            placedSlotBySourceOp.delete(opId);
+          }
+        }
+
+        // Flush batched ammo refill deltas (never overwrites/resurrects a box moved by host!)
+        for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+          const pd = pendingShelfAmmoDeltas[i];
+          if (pd.delta < 0 && nowMs - pd.lastSentMs >= 120) {
+            const deltaToSend = pd.delta;
+            pd.delta = 0;
+            pd.lastSentMs = nowMs;
+            net.sendEvent({
+              type: 'shelfAmmoDelta',
+              from: net.playerId,
+              idx: i,
+              ammoType: pd.ammoType,
+              delta: deltaToSend,
+              ts: Date.now(),
+            });
+          }
+        }
+
+        const makeShelfRollback = (slotIdx: number, prevJson: string, nextItem: typeof gameState.sideShelfSlots[number]) => {
+          const prevParsed = JSON.parse(prevJson) as typeof gameState.sideShelfSlots[number];
+          return () => {
+            if (!nextItem && prevParsed) {
+              // We took an item from slot -> drop duplicate from whichever hand holds it
+              for (const h of ['hand-left', 'hand-right'] as const) {
+                if (prevParsed.kind === 'attachment' && gameState.heldAttachments[h]?.id === prevParsed.id) {
+                  gameState.heldAttachments[h] = null;
+                  weapons.triggerHandShake(h);
+                  break;
+                }
+                if (
+                  (prevParsed.kind === 'ammo' || prevParsed.kind === 'throwable') &&
+                  gameState.heldBoxes[h]?.kind === prevParsed.kind &&
+                  gameState.heldBoxes[h]?.id === prevParsed.id
+                ) {
+                  gameState.heldBoxes[h] = null;
+                  weapons.triggerHandShake(h);
+                  break;
+                }
+              }
+            } else if (nextItem && !prevParsed) {
+              // Host rejected placing item into occupied slot -> return it to an empty hand
+              const h = (['hand-right', 'hand-left'] as const).find((hd) => isHandEmpty(gameState, hd));
+              if (h) {
+                if (nextItem.kind === 'attachment') {
+                  gameState.heldAttachments[h] = { id: nextItem.id, originSlot: null };
+                } else {
+                  gameState.heldBoxes[h] = {
+                    kind: nextItem.kind,
+                    id: nextItem.id,
+                    amount: nextItem.amount,
+                    originSlot: null,
+                    ...(nextItem.large ? { large: true } : {}),
+                    ...(nextItem.isMachine ? { isMachine: true } : {}),
+                  } as any;
+                }
+                weapons.triggerHandShake(h);
+              }
+            }
+            shelfGraceUntil[slotIdx] = 0;
+          };
+        };
+
         for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
           const item = gameState.sideShelfSlots[i] ?? null;
           const j = JSON.stringify(item);
           if (j !== lastShelfJson[i]) {
+            const prevJ = lastShelfJson[i];
             lastShelfJson[i] = j;
             shelfGraceUntil[i] = nowMs + SHARED_SYNC_GRACE_MS;
+            const prevParsed = JSON.parse(prevJ);
+            const activeHand: HandSide | null =
+              item && !prevParsed
+                ? (handSourceOpId['hand-right'] !== null ? 'hand-right' : handSourceOpId['hand-left'] !== null ? 'hand-left' : null)
+                : null;
+            const sourceOp = activeHand ? (handSourceOpId[activeHand] ?? undefined) : undefined;
+            const { opId, expectedRev } = registerClientSlotOp(
+              `shelf:${i}`,
+              makeShelfRollback(i, prevJ, item),
+              sourceOp,
+            );
+            if (!item && prevParsed) {
+              // Taking item from shelf -> tag empty-ish hand as originating from this opId
+              for (const h of ['hand-right', 'hand-left'] as const) {
+                if (
+                  (prevParsed.kind === 'attachment' && gameState.heldAttachments[h]?.id === prevParsed.id) ||
+                  ((prevParsed.kind === 'ammo' || prevParsed.kind === 'throwable') &&
+                    gameState.heldBoxes[h]?.kind === prevParsed.kind &&
+                    gameState.heldBoxes[h]?.id === prevParsed.id)
+                ) {
+                  handSourceOpId[h] = opId;
+                  break;
+                }
+              }
+            } else if (activeHand) {
+              handSourceOpId[activeHand] = null;
+            }
             net.sendEvent({
               type: 'shelfSet',
               from: net.playerId,
+              opId,
+              expectedRev,
               idx: i,
               item: item ? { ...item } : null,
               ts: Date.now(),
@@ -7232,13 +8016,33 @@ export function createGameEngine(
             const mKey = mSnap ? `${mSnap.ammoType}:${mSnap.maxAmmo}` : 'null';
             const structuralChange = mKey !== lastShelfMagKey[i];
             if (structuralChange || nowMs - lastShelfMagSentMs[i] >= 120) {
+              const prevMj = lastShelfMagJson[i];
+              const prevMParsed = JSON.parse(prevMj) as SharedMagSnap | null;
               lastShelfMagJson[i] = mj;
               lastShelfMagKey[i] = mKey;
               lastShelfMagSentMs[i] = nowMs;
               shelfMagGraceUntil[i] = nowMs + SHARED_SYNC_GRACE_MS;
+              const rollback = () => {
+                if (!mSnap && prevMParsed) {
+                  // Took a mag that host already took -> remove duplicate from hand/belt
+                  const dup = gameState.magazines.find(
+                    (m) =>
+                      (m.location === 'hand-left' || m.location === 'hand-right') &&
+                      m.maxAmmo === prevMParsed.maxAmmo &&
+                      m.ammo === prevMParsed.ammo,
+                  );
+                  if (dup) {
+                    gameState.magazines = gameState.magazines.filter((m) => m.id !== dup.id);
+                  }
+                }
+                shelfMagGraceUntil[i] = 0;
+              };
+              const { opId, expectedRev } = registerClientSlotOp(`shelfMag:${i}`, rollback);
               net.sendEvent({
                 type: 'shelfMagSet',
                 from: net.playerId,
+                opId,
+                expectedRev,
                 idx: i,
                 mag: mSnap,
                 ts: Date.now(),
@@ -7246,35 +8050,265 @@ export function createGameEngine(
             }
           }
         }
+
         const artJ = JSON.stringify(gameState.artilleryBox ?? null);
         if (artJ !== lastArtilleryJson) {
+          const prevArtJ = lastArtilleryJson;
+          const prevArt = JSON.parse(prevArtJ) as typeof gameState.artilleryBox;
+          const nextArt = gameState.artilleryBox ? { ...gameState.artilleryBox } : null;
           lastArtilleryJson = artJ;
           artilleryGraceUntil = nowMs + SHARED_SYNC_GRACE_MS;
+          const rollback = () => {
+            if (!nextArt && prevArt) {
+              for (const h of ['hand-left', 'hand-right'] as const) {
+                if (gameState.heldBoxes[h]?.kind === 'throwable' && gameState.heldBoxes[h]?.id === prevArt.id) {
+                  gameState.heldBoxes[h] = null;
+                  weapons.triggerHandShake(h);
+                  break;
+                }
+              }
+            } else if (nextArt && !prevArt) {
+              const h = (['hand-right', 'hand-left'] as const).find((hd) => isHandEmpty(gameState, hd));
+              if (h) {
+                gameState.heldBoxes[h] = {
+                  kind: 'throwable',
+                  id: nextArt.id,
+                  amount: nextArt.amount,
+                  originSlot: null,
+                  ...(nextArt.isMachine ? { isMachine: true, large: true } : {}),
+                };
+                weapons.triggerHandShake(h);
+              }
+            }
+            artilleryGraceUntil = 0;
+          };
+          const { opId, expectedRev } = registerClientSlotOp('artillery', rollback);
           net.sendEvent({
             type: 'artillerySet',
             from: net.playerId,
-            box: gameState.artilleryBox ? { ...gameState.artilleryBox } : null,
+            opId,
+            expectedRev,
+            box: nextArt,
             ts: Date.now(),
           });
         }
+
         for (const slot of RACK_SLOTS) {
           const g = getGunAtLocation(gameState, slot);
           const snapGun = g ? serializeGunSnap(g, gameState) : null;
           const j = JSON.stringify(snapGun);
           if (j !== lastRackJson[slot]) {
+            const prevG = JSON.parse(lastRackJson[slot]) as SharedGunSnap | null;
             lastRackJson[slot] = j;
             rackGraceUntil[slot] = nowMs + SHARED_SYNC_GRACE_MS;
+            const rollback = () => {
+              if (!snapGun && prevG) {
+                const dup = gameState.guns.find(
+                  (cg) =>
+                    (cg.location === 'hand-left' || cg.location === 'hand-right') &&
+                    cg.weaponId === prevG.weaponId,
+                );
+                if (dup) {
+                  if (dup.loadedMagId !== null) {
+                    gameState.magazines = gameState.magazines.filter((m) => m.id !== dup.loadedMagId);
+                  }
+                  gameState.guns = gameState.guns.filter((cg) => cg.id !== dup.id);
+                }
+              }
+              rackGraceUntil[slot] = 0;
+            };
+            const { opId, expectedRev } = registerClientSlotOp(`rack:${slot}`, rollback);
             net.sendEvent({
               type: 'rackSet',
               from: net.playerId,
+              opId,
+              expectedRev,
               slot,
               gun: snapGun,
               ts: Date.now(),
             });
           }
         }
+
+        // Sync client pedestal changes (turret bases, mounted guns, and turret mag swaps!)
+        for (const pid of ['front', 'left', 'right'] as const) {
+          const ped = gameState.pedestals[pid];
+          const tGun =
+            ped.hasTurret && ped.turretGunId !== null
+              ? gameState.guns.find((item) => item.id === ped.turretGunId)
+              : undefined;
+          const pedState = {
+            hasTurret: Boolean(ped.hasTurret),
+            gun: tGun ? serializeGunSnap(tGun, gameState) : null,
+          };
+          const pj = JSON.stringify(pedState);
+          if (pj !== lastPedestalJson[pid]) {
+            const prevP = JSON.parse(lastPedestalJson[pid]) as {
+              hasTurret: boolean;
+              gun: SharedGunSnap | null;
+            };
+            lastPedestalJson[pid] = pj;
+            pedestalGraceUntil[pid] = nowMs + SHARED_SYNC_GRACE_MS;
+            const rollback = () => {
+              if (!pedState.hasTurret && prevP.hasTurret) {
+                for (const h of ['hand-left', 'hand-right'] as const) {
+                  if (gameState.heldDeployables[h] === 'turret') {
+                    gameState.heldDeployables[h] = null;
+                    weapons.triggerHandShake(h);
+                    break;
+                  }
+                }
+              } else if (pedState.hasTurret && !prevP.hasTurret) {
+                const h = (['hand-right', 'hand-left'] as const).find((hd) => isHandEmpty(gameState, hd));
+                if (h) {
+                  gameState.heldDeployables[h] = 'turret';
+                  weapons.triggerHandShake(h);
+                }
+              } else if (!pedState.gun && prevP.gun) {
+                const dup = gameState.guns.find(
+                  (cg) =>
+                    (cg.location === 'hand-left' || cg.location === 'hand-right') &&
+                    cg.weaponId === prevP.gun!.weaponId,
+                );
+                if (dup) {
+                  if (dup.loadedMagId !== null) {
+                    gameState.magazines = gameState.magazines.filter((m) => m.id !== dup.loadedMagId);
+                  }
+                  gameState.guns = gameState.guns.filter((cg) => cg.id !== dup.id);
+                }
+              }
+              pedestalGraceUntil[pid] = 0;
+            };
+            const { opId, expectedRev } = registerClientSlotOp(`pedestal:${pid}`, rollback);
+            net.sendEvent({
+              type: 'pedestalSet',
+              from: net.playerId,
+              opId,
+              expectedRev,
+              id: pid,
+              hasTurret: pedState.hasTurret,
+              gun: pedState.gun,
+              ts: Date.now(),
+            });
+          }
+        }
+
+        // Sync Mod Remover docked gun & 6 pads
+        const rGun = getGunAtLocation(gameState, 'remover');
+        const rGunSnap = rGun ? serializeGunSnap(rGun, gameState) : null;
+        const rGunJ = JSON.stringify(rGunSnap);
+        if (rGunJ !== lastRemoverGunJson) {
+          lastRemoverGunJson = rGunJ;
+          removerGunGraceUntil = nowMs + SHARED_SYNC_GRACE_MS;
+          const { opId, expectedRev } = registerClientSlotOp('removerGun', () => {
+            removerGunGraceUntil = 0;
+          });
+          net.sendEvent({
+            type: 'removerGunSet',
+            from: net.playerId,
+            opId,
+            expectedRev,
+            gun: rGunSnap,
+            ts: Date.now(),
+          });
+        }
+        for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
+          const att = gameState.removerAttachments[i] ?? null;
+          const aj = JSON.stringify(att);
+          if (aj !== lastRemoverPadJson[i]) {
+            const prevAtt = JSON.parse(lastRemoverPadJson[i]) as AttachmentId | null;
+            lastRemoverPadJson[i] = aj;
+            removerPadGraceUntil[i] = nowMs + SHARED_SYNC_GRACE_MS;
+            const rollback = () => {
+              if (!att && prevAtt) {
+                for (const h of ['hand-left', 'hand-right'] as const) {
+                  if (gameState.heldAttachments[h]?.id === prevAtt) {
+                    gameState.heldAttachments[h] = null;
+                    weapons.triggerHandShake(h);
+                    break;
+                  }
+                }
+              }
+              removerPadGraceUntil[i] = 0;
+            };
+            const { opId, expectedRev } = registerClientSlotOp(`removerPad:${i}`, rollback);
+            net.sendEvent({
+              type: 'removerPadSet',
+              from: net.playerId,
+              opId,
+              expectedRev,
+              padIdx: i,
+              att,
+              ts: Date.now(),
+            });
+          }
+        }
+
+        // Sync Scrap/Unload Tray
+        const sGun = getGunAtLocation(gameState, 'scrap');
+        const sGunSnap = sGun ? serializeGunSnap(sGun, gameState) : null;
+        const sGunJ = JSON.stringify(sGunSnap);
+        if (sGunJ !== lastScrapGunJson) {
+          lastScrapGunJson = sGunJ;
+          scrapGunGraceUntil = nowMs + SHARED_SYNC_GRACE_MS;
+          const { opId, expectedRev } = registerClientSlotOp('scrapGun', () => {
+            scrapGunGraceUntil = 0;
+          });
+          net.sendEvent({
+            type: 'scrapSet',
+            from: net.playerId,
+            opId,
+            expectedRev,
+            slot: 'scrapGun',
+            gun: sGunSnap,
+            ts: Date.now(),
+          });
+        }
+        const sMag = getMagAtLocation(gameState, 'scrap');
+        const sMagSnap = sMag ? serializeMagSnap(sMag) : null;
+        const sMagJ = JSON.stringify(sMagSnap);
+        if (sMagJ !== lastScrapMagJson) {
+          const prevSMag = JSON.parse(lastScrapMagJson) as SharedMagSnap | null;
+          const structural =
+            (sMagSnap ? `${sMagSnap.ammoType}:${sMagSnap.maxAmmo}` : 'null') !==
+            (prevSMag ? `${prevSMag.ammoType}:${prevSMag.maxAmmo}` : 'null');
+          if (structural || nowMs - scrapMagGraceUntil > -780) {
+            lastScrapMagJson = sMagJ;
+            scrapMagGraceUntil = nowMs + SHARED_SYNC_GRACE_MS;
+            const { opId, expectedRev } = registerClientSlotOp('scrapMag', () => {
+              scrapMagGraceUntil = 0;
+            });
+            net.sendEvent({
+              type: 'scrapSet',
+              from: net.playerId,
+              opId,
+              expectedRev,
+              slot: 'scrapMag',
+              mag: sMagSnap,
+              ts: Date.now(),
+            });
+          }
+        }
+        const sAtt = gameState.scrapAttachment ?? null;
+        const sAttJ = JSON.stringify(sAtt);
+        if (sAttJ !== lastScrapAttJson) {
+          lastScrapAttJson = sAttJ;
+          scrapAttGraceUntil = nowMs + SHARED_SYNC_GRACE_MS;
+          const { opId, expectedRev } = registerClientSlotOp('scrapAtt', () => {
+            scrapAttGraceUntil = 0;
+          });
+          net.sendEvent({
+            type: 'scrapSet',
+            from: net.playerId,
+            opId,
+            expectedRev,
+            slot: 'scrapAtt',
+            att: sAtt,
+            ts: Date.now(),
+          });
+        }
       } else if (net.role === 'host') {
-        net.publishSnapshot(gameState, false);
+        publishHostSnapshot(false);
       }
     }
 
@@ -7481,7 +8515,7 @@ export function createGameEngine(
         if (gameState.phase === 'title') {
           startNewRun();
         } else {
-          net.publishSnapshot(gameState, true);
+          publishHostSnapshot(true);
         }
       } else if (gameState.phase === 'title') {
         await renderer.xr.getSession()?.end().catch(() => {});

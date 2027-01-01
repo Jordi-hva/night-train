@@ -919,9 +919,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       rim.rotation.x = Math.PI / 2;
       rim.position.set(0, -0.068, 0.018);
       group.add(drum, rim);
-      fillTopY = 0.034;
-      fillFullHeight = 0.125;
-      fillZ = 0.026;
+      // Keep entire bar on the exposed front face of the drum (below gun magwell collar)
+      fillTopY = -0.032;
+      fillFullHeight = 0.072;
+      fillZ = 0.028;
     } else if (capacity === 100) {
       // 100-rd double saddle drum mag
       for (const dx of [-0.035, 0.035]) {
@@ -936,9 +937,10 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       );
       bridge.position.set(0, -0.046, 0);
       group.add(bridge);
-      fillTopY = 0.034;
-      fillFullHeight = 0.12;
-      fillZ = 0.024;
+      // Keep entire bar on the exposed front face of the double drum (below gun magwell collar)
+      fillTopY = -0.035;
+      fillFullHeight = 0.068;
+      fillZ = 0.025;
     } else {
       // 200-rd heavy steel belt box styled cleanly to match the 10/20/30/50/100 magazines
       const box = new THREE.Mesh(
@@ -971,12 +973,23 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
       feedChute.rotation.z = 0.34;
       group.add(box, basePlate, topCollar, feedChute);
 
-      fillTopY = 0.032;
-      fillFullHeight = 0.145;
-      fillZ = 0.042;
+      // Keep 100% of the 200-rd gauge on the exposed front face of the belt box
+      // so remaining top rounds are never buried inside the minigun feed collar
+      fillTopY = -0.04;
+      fillFullHeight = 0.08;
+      fillZ = 0.043;
     }
 
-    const segGeo = track(new THREE.BoxGeometry(0.009, 1, 0.009));
+    // Dark recessed gauge backing so empty lower space is clearly readable when draining bottom-up
+    const barW = capacity >= 200 ? 0.013 : capacity >= 50 ? 0.011 : 0.009;
+    const backing = new THREE.Mesh(
+      track(new THREE.BoxGeometry(barW + 0.004, fillFullHeight + 0.004, 0.004)),
+      track(new THREE.MeshBasicMaterial({ color: 0x0f172a })),
+    );
+    backing.position.set(0, fillTopY - fillFullHeight * 0.5, fillZ - 0.0025);
+    group.add(backing);
+
+    const segGeo = track(new THREE.BoxGeometry(barW, 1, 0.009));
     const fillBars: THREE.Mesh[] = [];
     const fillMats: THREE.MeshBasicMaterial[] = [];
     for (let si = 0; si < MAX_MAG_BAR_SEGMENTS; si++) {
@@ -1701,6 +1714,7 @@ export function createWeaponSystem(scene: THREE.Scene): WeaponSystem {
                 mv.group.rotation.set(0, 0, 0);
               }
               mv.group.visible = true;
+              updateMagVisualFill(mv, loaded);
             }
           }
         }
