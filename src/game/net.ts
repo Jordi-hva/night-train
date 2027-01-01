@@ -214,6 +214,8 @@ export interface NetAckEvent {
   slotKey: string;
   ok: boolean;
   reason?: string;
+  newRev?: number;
+  currentRev?: number;
   ts: number;
 }
 

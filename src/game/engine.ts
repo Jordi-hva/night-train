@@ -962,9 +962,18 @@ export function createGameEngine(
       const incoming = readSlotAt(snap.shelfMags, i);
       const incomingJson = JSON.stringify(incoming);
       if (incomingJson !== lastShelfMagJson[i]) {
+        const prevMag = getMagAtLocation(gameState, getMagLocForShelfSlot(i));
+        const shouldTick =
+          Boolean(prevMag) &&
+          Boolean(incoming) &&
+          prevMag!.maxAmmo === incoming!.maxAmmo &&
+          incoming!.ammo > prevMag!.ammo;
         applySharedShelfMag(i, incoming);
         lastShelfMagJson[i] = incomingJson;
         lastShelfMagKey[i] = incoming ? `${incoming.ammoType}:${incoming.maxAmmo}` : 'null';
+        if (shouldTick) {
+          audio.playAmmoTick();
+        }
       }
     }
 
@@ -3846,26 +3855,28 @@ export function createGameEngine(
     const getMagTransferRate = (maxAmmo: keyof typeof MAG_TIERS): number =>
       maxAmmo / MAG_TIERS[maxAmmo].fillDurationSeconds;
 
-    // Auto-clear depleted side-shelf boxes (unless a mag is still resting on an ammo box)
-    let shelfChanged = false;
-    for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
-      const s = gameState.sideShelfSlots[i];
-      if (!s || s.kind === 'attachment') continue;
-      if (s.amount > 0) continue;
-      if (s.kind === 'ammo' && getMagAtLocation(gameState, getMagLocForShelfSlot(i))) {
-        continue;
+    // Auto-clear depleted side-shelf boxes (host-authoritative in MP so client & host never fight)
+    if (net.role !== 'client') {
+      let shelfChanged = false;
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        const s = gameState.sideShelfSlots[i];
+        if (!s || s.kind === 'attachment') continue;
+        if (s.amount > 0) continue;
+        if (s.kind === 'ammo' && getMagAtLocation(gameState, getMagLocForShelfSlot(i))) {
+          continue;
+        }
+        gameState.sideShelfSlots[i] = null;
+        shelfChanged = true;
       }
-      gameState.sideShelfSlots[i] = null;
-      shelfChanged = true;
-    }
-    if (shelfChanged) {
-      syncTotalsFromShelves(gameState);
-      dirtyHud = true;
+      if (shelfChanged) {
+        syncTotalsFromShelves(gameState);
+        dirtyHud = true;
+      }
     }
 
-    // Auto-unload any clip sitting in the rear scrap/unload tray at capacity-scaled speed
+    // Auto-unload any clip sitting in the rear scrap/unload tray (host-authoritative in MP)
     const scrapUnloadMag = getMagAtLocation(gameState, 'scrap');
-    if (scrapUnloadMag && scrapUnloadMag.ammo > 0) {
+    if (net.role !== 'client' && scrapUnloadMag && scrapUnloadMag.ammo > 0) {
       scrapUnloadMag.refillAccum += getMagTransferRate(scrapUnloadMag.maxAmmo) * dt;
       const wantRemove = Math.floor(scrapUnloadMag.refillAccum);
       if (wantRemove > 0) {
@@ -3887,6 +3898,15 @@ export function createGameEngine(
           scrapUnloadMag.ammoType = 'standard';
           scrapUnloadMag.rounds = [];
           scrapUnloadMag.refillAccum = 0;
+        }
+        if (net.role === 'host') {
+          lastHostSlotJson.scrapMag = JSON.stringify(serializeMagSnap(scrapUnloadMag));
+          for (let si = 0; si < SIDE_SHELF_SLOT_COUNT; si++) {
+            const sl = gameState.sideShelfSlots[si];
+            if (sl && sl.kind === 'ammo' && !sl.isMachine) {
+              lastHostSlotJson[`shelf:${si}`] = JSON.stringify(sl);
+            }
+          }
         }
         audio.playAmmoTick();
         dirtyHud = true;
@@ -3992,6 +4012,13 @@ export function createGameEngine(
           continue;
         }
 
+        // In multiplayer, host authoritatively refills mags resting directly on shelf boxes
+        // so host and client never double-drain or fight over magazine revisions.
+        if (net.role === 'client' && inBox) {
+          shelfRefilling[i] = true;
+          continue;
+        }
+
         mag.refillAccum += magRate * dt;
         const wantAdd = Math.floor(mag.refillAccum);
         if (wantAdd > 0) {
@@ -4014,6 +4041,15 @@ export function createGameEngine(
               }
             }
             pushMagRounds(mag, boxType, added);
+            if (net.role === 'host') {
+              // Pure ammo transfer must NOT bump slot revisions (only place/move/remove should!)
+              if (!isMach && s.amount > 0) {
+                lastHostSlotJson[`shelf:${i}`] = JSON.stringify(s);
+              }
+              if (inBox) {
+                lastHostSlotJson[`shelfMag:${i}`] = JSON.stringify(serializeMagSnap(mag));
+              }
+            }
             if (!isMach) syncTotalsFromShelves(gameState);
             audio.playAmmoTick();
             dirtyHud = true;
@@ -4083,6 +4119,8 @@ export function createGameEngine(
                 }
                 pd.delta -= added;
                 lastShelfJson[i] = JSON.stringify(s);
+              } else if (net.role === 'host' && s.amount > 0) {
+                lastHostSlotJson[`shelf:${i}`] = JSON.stringify(s);
               }
             }
             if (curAmmo === 0) gun.internalAmmoType = boxType;
@@ -6322,6 +6360,7 @@ export function createGameEngine(
                 slotKey,
                 ok: false,
                 reason: 'conflict',
+                currentRev: curRev,
               });
             }
             publishHostSnapshot(true);
@@ -6392,7 +6431,7 @@ export function createGameEngine(
               }
             }
             if (applied) {
-              bumpHostSlotRev(slotKey);
+              const newRev = bumpHostSlotRev(slotKey);
               lastHostSlotJson[slotKey] = computeSharedSlotJsonMap()[slotKey] ?? 'null';
               if (ev.opId !== undefined) {
                 net.sendAck({
@@ -6400,6 +6439,7 @@ export function createGameEngine(
                   opId: ev.opId,
                   slotKey,
                   ok: true,
+                  newRev,
                 });
               }
               publishHostSnapshot(true);
@@ -6416,6 +6456,9 @@ export function createGameEngine(
                 !getMagAtLocation(gameState, getMagLocForShelfSlot(ev.idx))
               ) {
                 gameState.sideShelfSlots[ev.idx] = null;
+              } else {
+                // Bullet draw alone shouldn't bump box rev (avoids false move conflicts!)
+                lastHostSlotJson[`shelf:${ev.idx}`] = JSON.stringify(slot);
               }
               syncTotalsFromShelves(gameState);
               refreshHostSlotRevs();
@@ -6584,12 +6627,23 @@ export function createGameEngine(
             slotOpInFlight.delete(ack.slotKey);
           }
           if (ack.ok) {
-            clearSlotGrace(ack.slotKey);
+            if (typeof ack.newRev === 'number') {
+              remoteSlotRevs[ack.slotKey] = Math.max(
+                remoteSlotRevs[ack.slotKey] ?? 0,
+                ack.newRev,
+              );
+            }
+            if (!slotOpInFlight.has(ack.slotKey)) {
+              clearSlotGrace(ack.slotKey);
+            }
             if (handSourceOpId['hand-left'] === ack.opId) handSourceOpId['hand-left'] = null;
             if (handSourceOpId['hand-right'] === ack.opId) handSourceOpId['hand-right'] = null;
             placedSlotBySourceOp.delete(ack.opId);
           } else {
             // Host rejected our optimistic edit (another player modified the slot first!)
+            if (typeof ack.currentRev === 'number') {
+              remoteSlotRevs[ack.slotKey] = ack.currentRev;
+            }
             clearSlotGrace(ack.slotKey);
             if (op) {
               op.rollback();
@@ -8015,7 +8069,8 @@ export function createGameEngine(
           if (mj !== lastShelfMagJson[i]) {
             const mKey = mSnap ? `${mSnap.ammoType}:${mSnap.maxAmmo}` : 'null';
             const structuralChange = mKey !== lastShelfMagKey[i];
-            if (structuralChange || nowMs - lastShelfMagSentMs[i] >= 120) {
+            // Host owns in-box refilling; client only sends structural place/remove/swap events
+            if (structuralChange) {
               const prevMj = lastShelfMagJson[i];
               const prevMParsed = JSON.parse(prevMj) as SharedMagSnap | null;
               lastShelfMagJson[i] = mj;
@@ -8272,7 +8327,8 @@ export function createGameEngine(
           const structural =
             (sMagSnap ? `${sMagSnap.ammoType}:${sMagSnap.maxAmmo}` : 'null') !==
             (prevSMag ? `${prevSMag.ammoType}:${prevSMag.maxAmmo}` : 'null');
-          if (structural || nowMs - scrapMagGraceUntil > -780) {
+          // Host owns scrap tray unloading; client only sends structural place/remove/swap events
+          if (structural) {
             lastScrapMagJson = sMagJ;
             scrapMagGraceUntil = nowMs + SHARED_SYNC_GRACE_MS;
             const { opId, expectedRev } = registerClientSlotOp('scrapMag', () => {
