@@ -29,10 +29,12 @@ import type {
 import type {
   AmmoTypeId,
   ArmorPlateState,
+  BeltMagSlot,
   CartDefenseSide,
   GamePhase,
   GameState,
   GunData,
+  HandSide,
   MagazineData,
   MagRoundStackEntry,
   PedestalId,
@@ -196,26 +198,135 @@ export interface SharedPedestalSnap {
   targetId: number | null;
 }
 
-export type SharedSlotKey =
-  | `shelf:${number}`
-  | `shelfMag:${number}`
-  | `rack:${RackSlot}`
-  | `pedestal:${PedestalId}`
-  | 'artillery'
-  | 'removerGun'
-  | `removerPad:${number}`
-  | 'scrapGun'
-  | 'scrapMag'
-  | 'scrapAtt';
+export type HeldBoxSnap =
+  | {
+      kind: 'ammo';
+      id: AmmoTypeId;
+      amount: number;
+      originSlot: number | null;
+      large?: boolean;
+      isMachine?: boolean;
+    }
+  | {
+      kind: 'throwable';
+      id: ThrowableId;
+      amount: number;
+      originSlot: number | null;
+      originArtillery?: boolean;
+      large?: boolean;
+      isMachine?: boolean;
+    };
 
-export interface NetAckEvent {
+export interface HeldAttSnap {
+  id: AttachmentId;
+  originSlot: number | null;
+  originRemoverPad?: number;
+  fromScrap?: boolean;
+}
+
+export type SlotCmdSfx =
+  | 'holster'
+  | 'magIn'
+  | 'magOut'
+  | 'machineDispense'
+  | 'scrapCrush'
+  | 'error';
+
+export type SlotCmdPayload =
+  | {
+      kind: 'sideShelf';
+      idx: number;
+      topGrab: boolean;
+      heldBox?: HeldBoxSnap;
+      heldAtt?: HeldAttSnap;
+      heldThrow?: ThrowableId;
+      heldMag?: SharedMagSnap;
+      emptyHand: boolean;
+      freeBeltSlot: BeltMagSlot | null;
+      otherHandEmpty: boolean;
+    }
+  | {
+      kind: 'artillerySlot';
+      topGrab: boolean;
+      heldBox?: HeldBoxSnap;
+      heldThrow?: ThrowableId;
+      emptyHand: boolean;
+    }
+  | {
+      kind: 'rack';
+      slot: RackSlot;
+      heldGun?: SharedGunSnap;
+      emptyHand: boolean;
+    }
+  | {
+      kind: 'pedestal';
+      id: PedestalId;
+      heldDep?: DeployableId;
+      heldGun?: SharedGunSnap;
+      emptyHand: boolean;
+    }
+  | {
+      kind: 'turretMagWell';
+      pid: PedestalId;
+      heldMag?: SharedMagSnap;
+    }
+  | {
+      kind: 'quickAmmoSwap';
+      shelfIdx: number;
+      gunMag: SharedMagSnap | null;
+    }
+  | {
+      kind: 'removerGun';
+      heldGun?: SharedGunSnap;
+      emptyHand: boolean;
+    }
+  | {
+      kind: 'removerPad';
+      padIdx: number;
+      heldAtt?: HeldAttSnap;
+      emptyHand: boolean;
+    }
+  | {
+      kind: 'scrap';
+      heldAtt?: HeldAttSnap;
+      heldGun?: SharedGunSnap;
+      heldMag?: SharedMagSnap;
+      emptyHand: boolean;
+    }
+  | {
+      kind: 'returnBox';
+      heldBox: HeldBoxSnap;
+    }
+  | {
+      kind: 'returnAtt';
+      heldAtt: HeldAttSnap;
+    }
+  | {
+      kind: 'crushScrap';
+      freeBeltSlot: BeltMagSlot | null;
+      otherHandEmpty: boolean;
+      clientGunCount: number;
+    };
+
+export interface SlotCmdAck {
   to: string;
-  opId: number;
-  slotKey: string;
+  cmdId: number;
+  hand: HandSide;
   ok: boolean;
-  reason?: string;
-  newRev?: number;
-  currentRev?: number;
+  sfx?: SlotCmdSfx;
+  shake?: boolean;
+  clearHand?: boolean;
+  setHeldBoxAmount?: number;
+  giveGun?: SharedGunSnap;
+  giveMag?: SharedMagSnap;
+  giveBox?: HeldBoxSnap;
+  giveAtt?: HeldAttSnap;
+  giveDep?: DeployableId;
+  giveThrow?: ThrowableId;
+  tuckMag?: { dest: BeltMagSlot | 'otherHand'; mag: SharedMagSnap };
+  hasApplyGunMag?: boolean;
+  applyGunMag?: SharedMagSnap | null;
+  refreshShop?: boolean;
   ts: number;
 }
 
@@ -304,7 +415,6 @@ export interface NetWorldSnapshot {
   scrapGun: SharedGunSnap | null;
   scrapMag: SharedMagSnap | null;
   scrapAttachment: AttachmentId | null;
-  slotRevs?: Record<string, number>;
   debugJumpSeq?: number;
   activeThrowables: NetThrowableSnap[];
   hasTeslaCart: boolean;
@@ -359,12 +469,11 @@ export type NetClientEvent =
       ts: number;
     }
   | {
-      type: 'shelfSet';
+      type: 'slotCmd';
       from: string;
-      opId?: number;
-      expectedRev?: number;
-      idx: number;
-      item: SideShelfItem | null;
+      cmdId: number;
+      hand: HandSide;
+      payload: SlotCmdPayload;
       ts: number;
     }
   | {
@@ -373,76 +482,6 @@ export type NetClientEvent =
       idx: number;
       ammoType: AmmoTypeId;
       delta: number;
-      ts: number;
-    }
-  | {
-      type: 'shelfMagSet';
-      from: string;
-      opId?: number;
-      expectedRev?: number;
-      idx: number;
-      mag: SharedMagSnap | null;
-      ts: number;
-    }
-  | {
-      type: 'rackSet';
-      from: string;
-      opId?: number;
-      expectedRev?: number;
-      slot: RackSlot;
-      gun: SharedGunSnap | null;
-      ts: number;
-    }
-  | {
-      type: 'pedestalSet';
-      from: string;
-      opId?: number;
-      expectedRev?: number;
-      id: PedestalId;
-      hasTurret: boolean;
-      gun: SharedGunSnap | null;
-      ts: number;
-    }
-  | {
-      type: 'artillerySet';
-      from: string;
-      opId?: number;
-      expectedRev?: number;
-      box: { id: ThrowableId; amount: number; isMachine?: boolean } | null;
-      ts: number;
-    }
-  | {
-      type: 'removerGunSet';
-      from: string;
-      opId?: number;
-      expectedRev?: number;
-      gun: SharedGunSnap | null;
-      ts: number;
-    }
-  | {
-      type: 'removerPadSet';
-      from: string;
-      opId?: number;
-      expectedRev?: number;
-      padIdx: number;
-      att: AttachmentId | null;
-      ts: number;
-    }
-  | {
-      type: 'scrapSet';
-      from: string;
-      opId?: number;
-      expectedRev?: number;
-      slot: 'scrapGun' | 'scrapMag' | 'scrapAtt';
-      gun?: SharedGunSnap | null;
-      mag?: SharedMagSnap | null;
-      att?: AttachmentId | null;
-      ts: number;
-    }
-  | {
-      type: 'slotRollback';
-      from: string;
-      slotKey: string;
       ts: number;
     }
   | {
@@ -592,9 +631,22 @@ export function serializeMagSnap(mag: MagazineData): SharedMagSnap {
   };
 }
 
+function stripUndefined<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((v) => (v === undefined ? null : stripUndefined(v))) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) {
+      out[k] = stripUndefined(v);
+    }
+  }
+  return out as T;
+}
+
 export function serializeSnapshot(
   state: GameState,
-  slotRevs?: Record<string, number>,
   debugJumpSeq?: number,
 ): NetWorldSnapshot {
   const zombies: NetZombieSnap[] = state.zombies.map((z) => ({
@@ -733,7 +785,6 @@ export function serializeSnapshot(
     scrapGun: scrapGunData ? serializeGunSnap(scrapGunData, state) : null,
     scrapMag: scrapMagData ? serializeMagSnap(scrapMagData) : null,
     scrapAttachment: state.scrapAttachment ?? null,
-    ...(slotRevs ? { slotRevs: { ...slotRevs } } : {}),
     ...(debugJumpSeq ? { debugJumpSeq } : {}),
     activeThrowables,
     hasTeslaCart: state.hasTeslaCart,
@@ -777,15 +828,14 @@ export interface NetManager {
   publishSnapshot: (
     state: GameState,
     force?: boolean,
-    slotRevs?: Record<string, number>,
     debugJumpSeq?: number,
   ) => void;
   sendEvent: (event: NetClientEvent) => void;
-  sendAck: (ack: Omit<NetAckEvent, 'ts'>) => void;
+  sendAck: (ack: Omit<SlotCmdAck, 'ts'>) => void;
   sendFx: (fx: Omit<NetFxEvent, 'from' | 'ts'>) => void;
   consumeSnapshot: () => NetWorldSnapshot | null;
   consumeEvents: () => NetClientEvent[];
-  consumeAcks: () => NetAckEvent[];
+  consumeAcks: () => SlotCmdAck[];
   consumeFx: () => NetFxEvent[];
   getPlayerListForHud: () => Array<{
     id: string;
@@ -836,7 +886,7 @@ export function createNetManager(): NetManager {
 
   let pendingSnapshot: NetWorldSnapshot | null = null;
   const pendingEvents: NetClientEvent[] = [];
-  const pendingAcks: NetAckEvent[] = [];
+  const pendingAcks: SlotCmdAck[] = [];
   const pendingFx: NetFxEvent[] = [];
 
   let lastPoseSentMs = 0;
@@ -1159,7 +1209,7 @@ export function createNetManager(): NetManager {
       const acksRef = ref(database, `rooms/${code}/acks/${playerId}`);
       unsubs.push(
         onChildAdded(acksRef, (snap: DataSnapshot) => {
-          const val = snap.val() as NetAckEvent | null;
+          const val = snap.val() as SlotCmdAck | null;
           if (val && typeof val === 'object' && val.to === playerId) {
             pendingAcks.push(val);
           }
@@ -1232,26 +1282,25 @@ export function createNetManager(): NetManager {
   const publishSnapshot = (
     state: GameState,
     force = false,
-    slotRevs?: Record<string, number>,
     debugJumpSeq?: number,
   ) => {
     if (role !== 'host' || !roomCode || !db || status !== 'connected') return;
     const now = performance.now();
     if (!force && now - lastSnapSentMs < 95) return; // ~10.5 Hz
     lastSnapSentMs = now;
-    const snap = serializeSnapshot(state, slotRevs, debugJumpSeq);
+    const snap = serializeSnapshot(state, debugJumpSeq);
     void set(ref(db, `rooms/${roomCode}/state`), snap).catch(() => {});
     publishRoomListing(db, roomCode, state, force);
   };
 
   const sendEvent = (event: NetClientEvent) => {
     if (role !== 'client' || !roomCode || !db || status !== 'connected') return;
-    void push(ref(db, `rooms/${roomCode}/events`), event).catch(() => {});
+    void push(ref(db, `rooms/${roomCode}/events`), stripUndefined(event)).catch(() => {});
   };
 
-  const sendAck = (ack: Omit<NetAckEvent, 'ts'>) => {
+  const sendAck = (ack: Omit<SlotCmdAck, 'ts'>) => {
     if (role !== 'host' || !roomCode || !db || status !== 'connected') return;
-    const payload: NetAckEvent = { ...ack, ts: Date.now() };
+    const payload: SlotCmdAck = stripUndefined({ ...ack, ts: Date.now() });
     const ackRef = ref(db, `rooms/${roomCode}/acks/${ack.to}`);
     const created = push(ackRef);
     void set(created, payload)
