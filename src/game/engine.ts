@@ -426,6 +426,24 @@ export function createGameEngine(
   };
   const getExpectedRev = (key: string): number => remoteSlotRevs[key] ?? 0;
 
+  const remoteTurretTargets: Record<PedestalId, { yaw: number; pitch: number; has: boolean }> = {
+    front: { yaw: TURRET_CONFIG.baseYaw.front, pitch: -0.05, has: false },
+    left: { yaw: TURRET_CONFIG.baseYaw.left, pitch: -0.05, has: false },
+    right: { yaw: TURRET_CONFIG.baseYaw.right, pitch: -0.05, has: false },
+  };
+
+  // Canonical JSON helper so Firebase RTDB reordered object keys never trigger fake diff-watcher echoes
+  const stableJson = (value: unknown): string => {
+    if (value === null || value === undefined) return 'null';
+    if (typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map((v) => stableJson(v)).join(',')}]`;
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj)
+      .filter((k) => obj[k] !== undefined)
+      .sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(',')}}`;
+  };
+
   const computeSharedSlotJsonMap = (): Record<string, string> => {
     const out: Record<string, string> = {};
     for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
@@ -811,9 +829,15 @@ export function createGameEngine(
       applySharedGunAtLocation(loc, null);
       return;
     }
+    const wasTurret = ped.hasTurret;
     ped.hasTurret = true;
-    ped.turretYaw = snap.yaw;
-    ped.turretPitch = snap.pitch;
+    remoteTurretTargets[pid].yaw = snap.yaw;
+    remoteTurretTargets[pid].pitch = snap.pitch;
+    remoteTurretTargets[pid].has = true;
+    if (!wasTurret) {
+      ped.turretYaw = snap.yaw;
+      ped.turretPitch = snap.pitch;
+    }
     ped.turretTargetZombieId = snap.targetId ?? null;
     ped.turretGunId = applySharedGunAtLocation(loc, snap.gun ?? null);
   };
@@ -933,16 +957,15 @@ export function createGameEngine(
     }
 
     const nowMs = performance.now();
-    // Apply side shelves using RTDB-safe reader (handles sparse objects when slots are null!)
+    // Apply side shelves using RTDB-safe reader and canonical local JSON caches
     let shelfChanged = false;
     for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
       if (nowMs < shelfGraceUntil[i]) continue;
       const raw = readSlotAt(snap.sideShelfSlots, i);
       const incoming = raw ? { ...raw } : null;
-      const incomingJson = JSON.stringify(incoming);
-      if (incomingJson !== lastShelfJson[i]) {
+      const localNow = gameState.sideShelfSlots[i] ?? null;
+      if (stableJson(incoming) !== stableJson(localNow)) {
         const pendingDelta = pendingShelfAmmoDeltas[i].delta;
-        // Preserve in-flight local refill delta if box still exists with same ammo type
         if (
           incoming &&
           incoming.kind === 'ammo' &&
@@ -952,27 +975,26 @@ export function createGameEngine(
         ) {
           incoming.amount = Math.max(0, incoming.amount + pendingDelta);
           gameState.sideShelfSlots[i] = incoming;
-          lastShelfJson[i] = incomingJson;
         } else {
           if (!incoming || incoming.kind !== 'ammo' || incoming.isMachine) {
             pendingShelfAmmoDeltas[i].delta = 0;
           }
           gameState.sideShelfSlots[i] = incoming;
-          lastShelfJson[i] = incomingJson;
         }
         shelfChanged = true;
       }
+      lastShelfJson[i] = JSON.stringify(gameState.sideShelfSlots[i] ?? null);
     }
     if (shelfChanged || !hasInitialSharedSync) {
       syncTotalsFromShelves(gameState);
     }
 
-    // Apply shelf magazines using RTDB-safe reader
+    // Apply shelf magazines using RTDB-safe reader and local serializer cache
     for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
       if (nowMs < shelfMagGraceUntil[i]) continue;
       const incoming = readSlotAt(snap.shelfMags, i);
-      const incomingJson = JSON.stringify(incoming);
-      if (incomingJson !== lastShelfMagJson[i]) {
+      const localSnap = getShelfMagSnap(i);
+      if (stableJson(incoming) !== stableJson(localSnap)) {
         const prevMag = getMagAtLocation(gameState, getMagLocForShelfSlot(i));
         const shouldTick =
           Boolean(prevMag) &&
@@ -980,12 +1002,13 @@ export function createGameEngine(
           prevMag!.maxAmmo === incoming!.maxAmmo &&
           incoming!.ammo > prevMag!.ammo;
         applySharedShelfMag(i, incoming);
-        lastShelfMagJson[i] = incomingJson;
-        lastShelfMagKey[i] = incoming ? `${incoming.ammoType}:${incoming.maxAmmo}` : 'null';
         if (shouldTick) {
           audio.playAmmoTick();
         }
       }
+      const afterSnap = getShelfMagSnap(i);
+      lastShelfMagJson[i] = JSON.stringify(afterSnap);
+      lastShelfMagKey[i] = afterSnap ? `${afterSnap.ammoType}:${afterSnap.maxAmmo}` : 'null';
     }
 
     if (nowMs >= artilleryGraceUntil) {
@@ -1000,85 +1023,102 @@ export function createGameEngine(
       for (const slot of RACK_SLOTS) {
         if (nowMs < rackGraceUntil[slot]) continue;
         const incoming = snap.rackGuns[slot] ?? null;
-        const incomingJson = JSON.stringify(incoming);
-        if (incomingJson !== lastRackJson[slot]) {
+        const curG = getGunAtLocation(gameState, slot);
+        const curSnap = curG ? serializeGunSnap(curG, gameState) : null;
+        if (stableJson(incoming) !== stableJson(curSnap)) {
           applySharedRackGun(slot, incoming);
-          lastRackJson[slot] = incomingJson;
         }
+        const afterG = getGunAtLocation(gameState, slot);
+        lastRackJson[slot] = JSON.stringify(afterG ? serializeGunSnap(afterG, gameState) : null);
       }
     }
 
-    // Sync turret pedestals (base + mounted gun + loaded mag + aim yaw/pitch)
+    // Sync turret pedestals (base + mounted gun + loaded mag + smooth aim targets)
     if (snap.pedestals) {
       for (const pid of ['front', 'left', 'right'] as const) {
         const pSnap = snap.pedestals[pid] ?? null;
+        if (pSnap && pSnap.hasTurret) {
+          remoteTurretTargets[pid].yaw = pSnap.yaw;
+          remoteTurretTargets[pid].pitch = pSnap.pitch;
+          remoteTurretTargets[pid].has = true;
+          gameState.pedestals[pid].turretTargetZombieId = pSnap.targetId ?? null;
+        } else {
+          remoteTurretTargets[pid].has = false;
+        }
         if (nowMs < pedestalGraceUntil[pid]) {
-          // Still update aim tracking smoothly even during brief grace window
-          if (pSnap && pSnap.hasTurret) {
-            gameState.pedestals[pid].turretYaw = pSnap.yaw;
-            gameState.pedestals[pid].turretPitch = pSnap.pitch;
-            gameState.pedestals[pid].turretTargetZombieId = pSnap.targetId ?? null;
-          }
           continue;
         }
-        const stateJson = JSON.stringify({
+        const curPed = gameState.pedestals[pid];
+        const curG =
+          curPed.hasTurret && curPed.turretGunId !== null
+            ? gameState.guns.find((item) => item.id === curPed.turretGunId)
+            : undefined;
+        const curStateObj = {
+          hasTurret: Boolean(curPed.hasTurret),
+          gun: curG ? serializeGunSnap(curG, gameState) : null,
+        };
+        const incomingStateObj = {
           hasTurret: Boolean(pSnap?.hasTurret),
           gun: pSnap?.gun ?? null,
-        });
-        if (stateJson !== lastPedestalJson[pid]) {
+        };
+        if (stableJson(incomingStateObj) !== stableJson(curStateObj)) {
           applySharedPedestal(pid, pSnap);
-          lastPedestalJson[pid] = stateJson;
-        } else if (pSnap && pSnap.hasTurret) {
-          gameState.pedestals[pid].turretYaw = pSnap.yaw;
-          gameState.pedestals[pid].turretPitch = pSnap.pitch;
-          gameState.pedestals[pid].turretTargetZombieId = pSnap.targetId ?? null;
         }
+        const afterPed = gameState.pedestals[pid];
+        const afterG =
+          afterPed.hasTurret && afterPed.turretGunId !== null
+            ? gameState.guns.find((item) => item.id === afterPed.turretGunId)
+            : undefined;
+        lastPedestalJson[pid] = JSON.stringify({
+          hasTurret: Boolean(afterPed.hasTurret),
+          gun: afterG ? serializeGunSnap(afterG, gameState) : null,
+        });
       }
     }
 
     // Sync Mod Remover docked gun & 6 attachment pads
     if (nowMs >= removerGunGraceUntil) {
       const rGun = snap.removerGun ?? null;
-      const rGunJson = JSON.stringify(rGun);
-      if (rGunJson !== lastRemoverGunJson) {
+      const curRGun = getGunAtLocation(gameState, 'remover');
+      const curRSnap = curRGun ? serializeGunSnap(curRGun, gameState) : null;
+      if (stableJson(rGun) !== stableJson(curRSnap)) {
         applySharedGunAtLocation('remover', rGun);
-        lastRemoverGunJson = rGunJson;
       }
+      const afterRGun = getGunAtLocation(gameState, 'remover');
+      lastRemoverGunJson = JSON.stringify(afterRGun ? serializeGunSnap(afterRGun, gameState) : null);
     }
     for (let i = 0; i < REMOVER_PAD_COUNT; i++) {
       if (nowMs < removerPadGraceUntil[i]) continue;
       const att = readSlotAt(snap.removerAttachments, i);
-      const attJson = JSON.stringify(att);
-      if (attJson !== lastRemoverPadJson[i]) {
-        gameState.removerAttachments[i] = att;
-        lastRemoverPadJson[i] = attJson;
-      }
+      gameState.removerAttachments[i] = att;
+      lastRemoverPadJson[i] = JSON.stringify(att);
     }
 
     // Sync Scrap/Unload Tray items
     if (nowMs >= scrapGunGraceUntil) {
       const sGun = snap.scrapGun ?? null;
-      const sGunJson = JSON.stringify(sGun);
-      if (sGunJson !== lastScrapGunJson) {
+      const curSGun = getGunAtLocation(gameState, 'scrap');
+      const curSSnap = curSGun ? serializeGunSnap(curSGun, gameState) : null;
+      if (stableJson(sGun) !== stableJson(curSSnap)) {
         applySharedGunAtLocation('scrap', sGun);
-        lastScrapGunJson = sGunJson;
       }
+      const afterSGun = getGunAtLocation(gameState, 'scrap');
+      lastScrapGunJson = JSON.stringify(afterSGun ? serializeGunSnap(afterSGun, gameState) : null);
     }
     if (nowMs >= scrapMagGraceUntil) {
       const sMag = snap.scrapMag ?? null;
-      const sMagJson = JSON.stringify(sMag);
-      if (sMagJson !== lastScrapMagJson) {
+      const curSMag = getMagAtLocation(gameState, 'scrap');
+      const curSMagSnap = curSMag ? serializeMagSnap(curSMag) : null;
+      if (stableJson(sMag) !== stableJson(curSMagSnap)) {
         applySharedMagAtLoc('scrap', sMag);
-        lastScrapMagJson = sMagJson;
       }
+      const afterSMag = getMagAtLocation(gameState, 'scrap');
+      lastScrapMagJson = JSON.stringify(afterSMag ? serializeMagSnap(afterSMag) : null);
     }
     if (nowMs >= scrapAttGraceUntil) {
       const sAtt = snap.scrapAttachment ?? null;
-      const sAttJson = JSON.stringify(sAtt);
-      if (sAttJson !== lastScrapAttJson) {
-        gameState.scrapAttachment = sAtt;
-        lastScrapAttJson = sAttJson;
-      }
+      gameState.scrapAttachment = sAtt;
+      lastScrapAttJson = JSON.stringify(sAtt);
     }
 
     hasInitialSharedSync = true;
@@ -7753,6 +7793,15 @@ export function createGameEngine(
       const ammoType = popped.ammoType;
       if (!Number.isFinite(consumed) || consumed <= 0) return false;
 
+      if (net.role === 'host' && isTurretLocation(gun.location)) {
+        // Pure turret ammo consumption must NOT bump pedestal rev (avoids rejecting client mag swaps!)
+        const tPid = gun.location.slice(7) as PedestalId;
+        lastHostSlotJson[`pedestal:${tPid}`] = JSON.stringify({
+          hasTurret: Boolean(gameState.pedestals[tPid].hasTurret),
+          gun: serializeGunSnap(gun, gameState),
+        });
+      }
+
       weapons.triggerRecoilAndFlash(gun.id);
       audio.playGunshot(cfg.id, tStats.fireInterval);
 
@@ -7957,6 +8006,21 @@ export function createGameEngine(
       let desiredYaw = TURRET_CONFIG.baseYaw[pid];
       let desiredPitch = -0.05;
       let yawErr = 999;
+      if (net.role === 'client' && remoteTurretTargets[pid].has) {
+        desiredYaw = remoteTurretTargets[pid].yaw;
+        desiredPitch = remoteTurretTargets[pid].pitch;
+        yawErr = wrapTurretAngle(desiredYaw, ped.turretYaw);
+        if (Math.abs(yawErr) > 1.2) {
+          ped.turretYaw = desiredYaw;
+          ped.turretPitch = desiredPitch;
+        } else {
+          const maxStep = TURRET_CONFIG.turnSpeedRad * dt;
+          ped.turretYaw +=
+            Math.abs(yawErr) <= maxStep ? yawErr : Math.sign(yawErr) * maxStep;
+          ped.turretPitch = THREE.MathUtils.damp(ped.turretPitch, desiredPitch, 8.5, dt);
+        }
+        continue;
+      }
       if (targetZ) {
         const dx = targetZ.x - _slotPos.x;
         const dz = targetZ.z - _slotPos.z;
@@ -8253,6 +8317,30 @@ export function createGameEngine(
                   if (dup) {
                     gameState.magazines = gameState.magazines.filter((m) => m.id !== dup.id);
                   }
+                } else if (mSnap && !prevMParsed) {
+                  // Placing onto a slot that host already filled -> return placed mag to a hand
+                  const h = (['hand-right', 'hand-left'] as const).find((hd) =>
+                    isHandEmpty(gameState, hd),
+                  );
+                  if (h) {
+                    const restored: (typeof gameState.magazines)[number] = {
+                      id: gameState.nextMagId++,
+                      ammo: 0,
+                      maxAmmo: mSnap.maxAmmo,
+                      ammoType: mSnap.ammoType,
+                      location: h,
+                      refillAccum: 0,
+                    };
+                    setMagRoundsFromSnap(
+                      restored,
+                      mSnap.ammo,
+                      mSnap.maxAmmo,
+                      mSnap.ammoType,
+                      mSnap.rounds,
+                    );
+                    gameState.magazines.push(restored);
+                    weapons.triggerHandShake(h);
+                  }
                 }
                 shelfMagGraceUntil[i] = 0;
               };
@@ -8394,6 +8482,53 @@ export function createGameEngine(
                     gameState.magazines = gameState.magazines.filter((m) => m.id !== dup.loadedMagId);
                   }
                   gameState.guns = gameState.guns.filter((cg) => cg.id !== dup.id);
+                }
+              } else if (
+                pedState.gun &&
+                prevP.gun &&
+                pedState.gun.weaponId === prevP.gun.weaponId
+              ) {
+                // Mag swap rejected -> drop duplicated old mag from hand and restore our swapped-in mag
+                const oldMag = prevP.gun.loadedMag ?? null;
+                const newMag = pedState.gun.loadedMag ?? null;
+                let restoreHand: HandSide | null = null;
+                if (oldMag) {
+                  const dupMag = gameState.magazines.find(
+                    (m) =>
+                      (m.location === 'hand-left' || m.location === 'hand-right') &&
+                      m.maxAmmo === oldMag.maxAmmo &&
+                      m.ammo === oldMag.ammo,
+                  );
+                  if (dupMag) {
+                    restoreHand = dupMag.location as HandSide;
+                    gameState.magazines = gameState.magazines.filter((m) => m.id !== dupMag.id);
+                  }
+                }
+                if (newMag) {
+                  const targetHand =
+                    restoreHand ??
+                    (['hand-right', 'hand-left'] as const).find((hd) =>
+                      isHandEmpty(gameState, hd),
+                    );
+                  if (targetHand) {
+                    const restored: (typeof gameState.magazines)[number] = {
+                      id: gameState.nextMagId++,
+                      ammo: 0,
+                      maxAmmo: newMag.maxAmmo,
+                      ammoType: newMag.ammoType,
+                      location: targetHand,
+                      refillAccum: 0,
+                    };
+                    setMagRoundsFromSnap(
+                      restored,
+                      newMag.ammo,
+                      newMag.maxAmmo,
+                      newMag.ammoType,
+                      newMag.rounds,
+                    );
+                    gameState.magazines.push(restored);
+                    weapons.triggerHandShake(targetHand);
+                  }
                 }
               }
               pedestalGraceUntil[pid] = 0;
