@@ -4039,6 +4039,71 @@ export function createGameEngine(
       }
     }
 
+    const shelfRefilling = new Array<boolean>(SIDE_SHELF_SLOT_COUNT).fill(false);
+
+    const chargeMachineAmmoRounds = (ammoType: AmmoTypeId, wantRounds: number): number => {
+      const unitCost = ammoType === 'standard' ? 0.5 : 1.0; // $1->2 std, $1->1 special
+      const availableFunds = gameState.cash + gameState.cashRemainder;
+      const maxAffordable = Math.floor(availableFunds / unitCost + 1e-6);
+      const bought = Math.min(wantRounds, Math.max(0, maxAffordable));
+      if (bought <= 0) return 0;
+      const totalFunds = Math.max(0, availableFunds - bought * unitCost);
+      gameState.cash = Math.floor(totalFunds + 1e-6);
+      gameState.cashRemainder = Math.max(0, totalFunds - gameState.cash);
+      return bought;
+    };
+
+    // Host-authoritative in-box shelf mag refilling runs even when the host is on desktop (!inVR)
+    if (gameState.phase !== 'title' && gameState.phase !== 'gameover') {
+      for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
+        const s = gameState.sideShelfSlots[i];
+        if (!s || s.kind !== 'ammo') continue;
+        const boxType = s.id;
+        const isMach = Boolean(s.isMachine);
+        const magLoc = getMagLocForShelfSlot(i);
+        const boxHasRounds = isMach
+          ? gameState.cash + gameState.cashRemainder >= (boxType === 'standard' ? 0.5 : 1)
+          : s.amount > 0;
+
+        for (const mag of gameState.magazines) {
+          if (mag.location !== magLoc) continue;
+          if (mag.ammo >= mag.maxAmmo || (!isMach && s.amount <= 0) || !boxHasRounds) {
+            mag.refillAccum = 0;
+            continue;
+          }
+          if (net.role === 'client') {
+            shelfRefilling[i] = true;
+            continue;
+          }
+          const magRate = getMagTransferRate(mag.maxAmmo);
+          mag.refillAccum += magRate * dt;
+          const wantAdd = Math.floor(mag.refillAccum);
+          if (wantAdd > 0) {
+            mag.refillAccum -= wantAdd;
+            const need = mag.maxAmmo - mag.ammo;
+            const added = isMach
+              ? chargeMachineAmmoRounds(boxType, Math.min(need, wantAdd))
+              : Math.min(need, wantAdd, s.amount);
+            if (added > 0) {
+              if (!isMach) s.amount -= added;
+              pushMagRounds(mag, boxType, added);
+              if (net.role === 'host') {
+                // Pure ammo transfer must NOT bump slot revisions (only place/move/remove should!)
+                if (!isMach && s.amount > 0) {
+                  lastHostSlotJson[`shelf:${i}`] = JSON.stringify(s);
+                }
+                lastHostSlotJson[`shelfMag:${i}`] = JSON.stringify(serializeMagSnap(mag));
+              }
+              if (!isMach) syncTotalsFromShelves(gameState);
+              audio.playAmmoTick();
+              dirtyHud = true;
+            }
+          }
+          shelfRefilling[i] = true;
+        }
+      }
+    }
+
     const padHighlightsEmpty = new Array<boolean>(REMOVER_PAD_COUNT).fill(false);
 
     if (!gameState.inVR || gameState.phase === 'title' || gameState.phase === 'gameover') {
@@ -4053,7 +4118,7 @@ export function createGameEngine(
       }
       world.setDefenseGhosts('none', gameState, null);
       for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
-        world.setSideShelfHighlight(i, 'none');
+        world.setSideShelfHighlight(i, shelfRefilling[i] ? 'refill' : 'none');
       }
       world.setRemoverHighlight(false, false, padHighlightsEmpty);
       world.setScrapHighlight(false, false);
@@ -4098,50 +4163,28 @@ export function createGameEngine(
       ? findClosestAmmoSlot(_rightHandPos, AMMO_BOX_CONFIG.interactRadius * 1.2)
       : -1;
 
-    const shelfRefilling = new Array<boolean>(SIDE_SHELF_SLOT_COUNT).fill(false);
-
-    const chargeMachineAmmoRounds = (ammoType: AmmoTypeId, wantRounds: number): number => {
-      const unitCost = ammoType === 'standard' ? 0.5 : 1.0; // $1->2 std, $1->1 special
-      const availableFunds = gameState.cash + gameState.cashRemainder;
-      const maxAffordable = Math.floor(availableFunds / unitCost + 1e-6);
-      const bought = Math.min(wantRounds, Math.max(0, maxAffordable));
-      if (bought <= 0) return 0;
-      const totalFunds = Math.max(0, availableFunds - bought * unitCost);
-      gameState.cash = Math.floor(totalFunds + 1e-6);
-      gameState.cashRemainder = Math.max(0, totalFunds - gameState.cash);
-      return bought;
-    };
-
-    // 1. Placed side-shelf ammo boxes & ammo machines refill mags sitting on them, mags held nearby, and revolvers held nearby
+    // 1. Placed side-shelf ammo boxes & ammo machines refill mags & revolvers held nearby in VR
+    // (Mags resting directly on boxes are handled above so desktop hosts also drive refills.)
     for (let i = 0; i < SIDE_SHELF_SLOT_COUNT; i++) {
       const s = gameState.sideShelfSlots[i];
       if (!s || s.kind !== 'ammo') continue;
       const boxType = s.id;
       const isMach = Boolean(s.isMachine);
-      const magLoc = getMagLocForShelfSlot(i);
       const boxHasRounds = isMach
         ? gameState.cash + gameState.cashRemainder >= (boxType === 'standard' ? 0.5 : 1)
         : s.amount > 0;
 
       for (const mag of gameState.magazines) {
-        const inBox = mag.location === magLoc;
         const heldNearBox =
           (mag.location === 'hand-left' && leftClosestSlot === i) ||
           (mag.location === 'hand-right' && rightClosestSlot === i);
-        if (!(inBox || heldNearBox)) continue;
+        if (!heldNearBox) continue;
 
         const magRate = getMagTransferRate(mag.maxAmmo);
 
         // Mixed-ammo LIFO magazines: keep existing rounds and top off with boxType on top
         if (mag.ammo >= mag.maxAmmo || (!isMach && s.amount <= 0) || !boxHasRounds) {
           mag.refillAccum = 0;
-          continue;
-        }
-
-        // In multiplayer, host authoritatively refills mags resting directly on shelf boxes
-        // so host and client never double-drain or fight over magazine revisions.
-        if (net.role === 'client' && inBox) {
-          shelfRefilling[i] = true;
           continue;
         }
 
@@ -4164,18 +4207,11 @@ export function createGameEngine(
                 }
                 pd.delta -= added;
                 lastShelfJson[i] = JSON.stringify(s);
+              } else if (net.role === 'host' && s.amount > 0) {
+                lastHostSlotJson[`shelf:${i}`] = JSON.stringify(s);
               }
             }
             pushMagRounds(mag, boxType, added);
-            if (net.role === 'host') {
-              // Pure ammo transfer must NOT bump slot revisions (only place/move/remove should!)
-              if (!isMach && s.amount > 0) {
-                lastHostSlotJson[`shelf:${i}`] = JSON.stringify(s);
-              }
-              if (inBox) {
-                lastHostSlotJson[`shelfMag:${i}`] = JSON.stringify(serializeMagSnap(mag));
-              }
-            }
             if (!isMach) syncTotalsFromShelves(gameState);
             audio.playAmmoTick();
             dirtyHud = true;
