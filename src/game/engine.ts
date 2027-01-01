@@ -355,6 +355,8 @@ export function createGameEngine(
   let lastAppliedStationKey = '';
   let lastAppliedSafeZoneKey = '';
   let lastAppliedRemoteSnap: NetWorldSnapshot | null = null;
+  let hostDebugJumpSeq = 0;
+  let lastAppliedDebugJumpSeq = 0;
   let prevDriveDistClient = 0;
 
   // RTDB strips null entries from arrays (turning sparse arrays into plain objects or undefined)
@@ -474,7 +476,7 @@ export function createGameEngine(
   const publishHostSnapshot = (force = false) => {
     if (net.role !== 'host') return;
     refreshHostSlotRevs();
-    net.publishSnapshot(gameState, force, hostSlotRevs);
+    net.publishSnapshot(gameState, force, hostSlotRevs, hostDebugJumpSeq);
   };
 
   // Per-slot grace timers + last-synced JSON caches prevent echo loops & stale-snapshot flicker
@@ -885,6 +887,15 @@ export function createGameEngine(
       lastAppliedStationKey = '';
       lastAppliedSafeZoneKey = '';
       lastAppliedTruckDispatched = false;
+    }
+
+    const triggeredDebugJump =
+      typeof snap.debugJumpSeq === 'number' && snap.debugJumpSeq > lastAppliedDebugJumpSeq;
+    if (triggeredDebugJump) {
+      lastAppliedDebugJumpSeq = snap.debugJumpSeq!;
+      resetClientSharedCaches();
+      grantPersonalStop27Loadout();
+      audio.playRoundClear();
     }
 
     gameState.difficulty = snap.difficulty;
@@ -1340,7 +1351,121 @@ export function createGameEngine(
     emitHudNow();
   };
 
+  const grantPersonalStop27Loadout = () => {
+    // Replace ONLY personal guns/mags (hands, holsters, belt); leave all shared train slots untouched
+    const sharedGunIds = new Set<number>();
+    const sharedMagIds = new Set<number>();
+    for (const g of gameState.guns) {
+      if (
+        g.location === 'rack-0' ||
+        g.location === 'rack-1' ||
+        g.location === 'rack-2' ||
+        g.location === 'rack-3' ||
+        g.location === 'remover' ||
+        g.location === 'scrap' ||
+        isTurretLocation(g.location)
+      ) {
+        sharedGunIds.add(g.id);
+        if (g.loadedMagId !== null) sharedMagIds.add(g.loadedMagId);
+      }
+    }
+    for (const m of gameState.magazines) {
+      if (m.location === 'scrap' || isShelfMagLocation(m.location)) {
+        sharedMagIds.add(m.id);
+      }
+    }
+    gameState.guns = gameState.guns.filter((g) => sharedGunIds.has(g.id));
+    gameState.magazines = gameState.magazines.filter((m) => sharedMagIds.has(m.id));
+    gameState.heldBoxes = { 'hand-left': null, 'hand-right': null };
+    gameState.heldAttachments = { 'hand-left': null, 'hand-right': null };
+    gameState.heldDeployables = { 'hand-left': null, 'hand-right': null };
+    gameState.heldThrowables = { 'hand-left': null, 'hand-right': null };
+    gameState.beltThrowables = { 'belt-0': null, 'belt-1': null, 'belt-2': null };
+
+    const addPersonalGun = (
+      weaponId: GameState['guns'][number]['weaponId'],
+      location: GameState['guns'][number]['location'],
+      magCap: GameState['magazines'][number]['maxAmmo'],
+      ammoType: AmmoTypeId,
+    ): number => {
+      const gunId = gameState.nextGunId++;
+      const cfg = WEAPONS[weaponId];
+      let loadedMagId: number | null = null;
+      if (!cfg.isMelee) {
+        const magId = gameState.nextMagId++;
+        gameState.magazines.push({
+          id: magId,
+          ammo: magCap,
+          maxAmmo: magCap,
+          ammoType,
+          location: 'gun',
+          refillAccum: 0,
+        });
+        loadedMagId = magId;
+      }
+      gameState.guns.push({
+        id: gunId,
+        weaponId,
+        location,
+        loadedMagId,
+        hasLaser: !cfg.isMelee,
+        hasReflex: !cfg.isMelee,
+        hasExtendedBarrel: !cfg.isMelee && !cfg.onlySightAttachment,
+        hasFlashlight: !cfg.isMelee && !cfg.onlySightAttachment,
+        hasBayonet: !cfg.isMelee && !cfg.noBayonet && !cfg.onlySightAttachment,
+        hasQuickMag: !cfg.isMelee && !cfg.onlySightAttachment,
+        cooldownTimer: 0,
+        burstRemaining: 0,
+        burstTimer: 0,
+        meleeCooldown: 0,
+      });
+      return gunId;
+    };
+
+    const primaryId = addPersonalGun(
+      'minigun',
+      gameState.inVR ? 'hand-right' : 'holster-right',
+      200,
+      'explosive',
+    );
+    addPersonalGun(
+      'sniper',
+      gameState.inVR ? 'hand-left' : 'holster-left',
+      50,
+      'ap',
+    );
+
+    const beltTypes: AmmoTypeId[] = ['standard', 'explosive', 'toxic'];
+    (['belt-0', 'belt-1', 'belt-2'] as const).forEach((slot, idx) => {
+      gameState.magazines.push({
+        id: gameState.nextMagId++,
+        ammo: 100,
+        maxAmmo: 100,
+        ammoType: beltTypes[idx],
+        location: slot,
+        refillAccum: 0,
+      });
+    });
+
+    gameState.activeGunId = primaryId;
+    gameState.magSize = 200;
+    gameState.ammo = 200;
+    gameState.desktopAmmoType = 'explosive';
+    gameState.desktopThrowable = 'frag';
+    gameState.playerHp = gameState.maxPlayerHp;
+    gameState.unarmedWarningTimer = 0;
+  };
+
   const debugJumpToStop27 = () => {
+    if (net.role === 'client') {
+      // Never mutate shared shelves/racks/pedestals locally on clients — ask the host to run it!
+      net.sendEvent({
+        type: 'debugJump',
+        from: net.playerId,
+        ts: Date.now(),
+      });
+      return;
+    }
     zombies.clearAll(gameState);
     damageNumbers.clear();
     vfx.clear();
@@ -1499,6 +1624,7 @@ export function createGameEngine(
     gameState.ammo = 200;
     gameState.desktopAmmoType = 'explosive';
     gameState.desktopThrowable = 'frag';
+    hostDebugJumpSeq += 1;
     beginWave(27);
     audio.playRoundClear();
     emitHudNow();
@@ -6608,6 +6734,8 @@ export function createGameEngine(
           startNextWave();
         } else if (ev.type === 'overdrive') {
           triggerOverdrive();
+        } else if (ev.type === 'debugJump') {
+          debugJumpToStop27();
         } else if (ev.type === 'restart') {
           startNewRun();
         }

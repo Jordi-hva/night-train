@@ -305,6 +305,7 @@ export interface NetWorldSnapshot {
   scrapMag: SharedMagSnap | null;
   scrapAttachment: AttachmentId | null;
   slotRevs?: Record<string, number>;
+  debugJumpSeq?: number;
   activeThrowables: NetThrowableSnap[];
   hasTeslaCart: boolean;
   teslaEnabled: boolean;
@@ -442,6 +443,11 @@ export type NetClientEvent =
       type: 'slotRollback';
       from: string;
       slotKey: string;
+      ts: number;
+    }
+  | {
+      type: 'debugJump';
+      from: string;
       ts: number;
     }
   | {
@@ -589,6 +595,7 @@ export function serializeMagSnap(mag: MagazineData): SharedMagSnap {
 export function serializeSnapshot(
   state: GameState,
   slotRevs?: Record<string, number>,
+  debugJumpSeq?: number,
 ): NetWorldSnapshot {
   const zombies: NetZombieSnap[] = state.zombies.map((z) => ({
     id: z.id,
@@ -727,6 +734,7 @@ export function serializeSnapshot(
     scrapMag: scrapMagData ? serializeMagSnap(scrapMagData) : null,
     scrapAttachment: state.scrapAttachment ?? null,
     ...(slotRevs ? { slotRevs: { ...slotRevs } } : {}),
+    ...(debugJumpSeq ? { debugJumpSeq } : {}),
     activeThrowables,
     hasTeslaCart: state.hasTeslaCart,
     teslaEnabled: state.teslaEnabled,
@@ -770,6 +778,7 @@ export interface NetManager {
     state: GameState,
     force?: boolean,
     slotRevs?: Record<string, number>,
+    debugJumpSeq?: number,
   ) => void;
   sendEvent: (event: NetClientEvent) => void;
   sendAck: (ack: Omit<NetAckEvent, 'ts'>) => void;
@@ -1224,12 +1233,13 @@ export function createNetManager(): NetManager {
     state: GameState,
     force = false,
     slotRevs?: Record<string, number>,
+    debugJumpSeq?: number,
   ) => {
     if (role !== 'host' || !roomCode || !db || status !== 'connected') return;
     const now = performance.now();
     if (!force && now - lastSnapSentMs < 95) return; // ~10.5 Hz
     lastSnapSentMs = now;
-    const snap = serializeSnapshot(state, slotRevs);
+    const snap = serializeSnapshot(state, slotRevs, debugJumpSeq);
     void set(ref(db, `rooms/${roomCode}/state`), snap).catch(() => {});
     publishRoomListing(db, roomCode, state, force);
   };
